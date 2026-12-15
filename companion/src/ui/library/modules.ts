@@ -23,9 +23,10 @@ export function ModuleShelf(root: HTMLElement, act: (intent: Intent) => void) {
     node.className = className
     return node
   }
-  function source(item: ModuleSummary) {
+  function source(item: ModuleSummary & { connector?: unknown }) {
+    const execution = item.connector ? 'Runs local code' : 'Data only'
     return (item.origin === 'local' ? 'Unverified local copy' : 'Verified catalog release') +
-      ' · ' + item.qualifiedId + ' · Edition ' + item.edition
+      ' · ' + execution + ' · ' + item.qualifiedId + ' · Edition ' + item.edition
   }
   function facts(item: ModuleSummary) {
     const details = el('div', '', 'library-details')

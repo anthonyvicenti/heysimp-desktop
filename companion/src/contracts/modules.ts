@@ -42,6 +42,8 @@ export interface Recipe {
   readonly context: string
   readonly feedback: string
   readonly references?: readonly string[]
+  /** Controls when an external adviser speaks unasked: 'rules' (default for generic modules) or 'changes' (ongoing commentary). */
+  readonly proactive?: 'rules' | 'changes'
   readonly rules: readonly RecipeRule[]
 }
 export interface SampleStep {
@@ -269,6 +271,7 @@ export interface RunView extends OverlayRun {
   readonly canChoosePicture?: boolean
   readonly adviserLabel?: string
   readonly externalAdviser?: boolean
+  readonly offline?: boolean
   readonly framesRead?: number
 }
 export interface ModulesView {

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { activityManager } from './activity.ts'
 import { fetchGithubModule, parseGithubRepo } from './githubInstall.ts'
+import { openModuleLibrary } from '../library/modules.ts'
+import { openSceneStore } from '../storage/index.ts'
 
 test('parseGithubRepo accepts owner/repo and GitHub HTTPS URLs and rejects unsafe inputs', () => {
   assert.deepEqual(parseGithubRepo('anthonyvicenti/heysimp-battlegrounds'), {
@@ -67,4 +73,281 @@ test('fetchGithubModule falls back to raw main dist/<short>.heymod when no GitHu
   const result = await fetchGithubModule('anthonyvicenti/heysimp-cooking', fakeFetch)
   assert.equal(result.filename, 'cooking.heymod')
   assert.deepEqual(Buffer.from(result.bytes), heymodBytes)
+})
+
+test('fetchGithubModule matches connector by moduleId and rejects multiple .heymod or mismatched connector assets', async () => {
+  const speedrunBytes = Buffer.from(JSON.stringify({ format: 'heysimp.module', version: 2, moduleId: 'speedrun' }), 'utf8')
+
+  // Multiple .heymod files in one release -> rejected.
+  await assert.rejects(
+    () => fetchGithubModule('acme/mod', (async () => new Response(JSON.stringify({
+      tag_name: 'v1.0.0',
+      assets: [
+        { name: 'a.heymod', browser_download_url: 'https://github.com/acme/mod/releases/download/v1.0.0/a.heymod', size: 10 },
+        { name: 'b.heymod', browser_download_url: 'https://github.com/acme/mod/releases/download/v1.0.0/b.heymod', size: 10 },
+      ],
+    }), { status: 200 })) as typeof fetch),
+    /multiple \.heymod files/i,
+  )
+
+  // Stale my-game-connector.cjs alongside speedrun-connector.cjs -> picks speedrun-connector.cjs.
+  const picked = await fetchGithubModule('acme/speedrun', (async (url: string | URL) => {
+    const href = String(url)
+    if (href.endsWith('/releases/latest')) {
+      return new Response(JSON.stringify({
+        tag_name: 'v1.0.0',
+        assets: [
+          { name: 'speedrun.heymod', browser_download_url: 'https://github.com/acme/speedrun/releases/download/v1.0.0/speedrun.heymod', size: speedrunBytes.length },
+          { name: 'my-game-connector.cjs', browser_download_url: 'https://github.com/acme/speedrun/releases/download/v1.0.0/my-game-connector.cjs', size: 100 },
+          { name: 'speedrun-connector.cjs', browser_download_url: 'https://github.com/acme/speedrun/releases/download/v1.0.0/speedrun-connector.cjs', size: 100 },
+        ],
+      }), { status: 200 })
+    }
+    return new Response(speedrunBytes, { status: 200 })
+  }) as typeof fetch)
+  assert.equal(picked.connectorAsset?.name, 'speedrun-connector.cjs')
+
+  // Only mismatched connector asset -> rejected.
+  await assert.rejects(
+    () => fetchGithubModule('acme/speedrun', (async (url: string | URL) => {
+      const href = String(url)
+      if (href.endsWith('/releases/latest')) {
+        return new Response(JSON.stringify({
+          tag_name: 'v1.0.0',
+          assets: [
+            { name: 'speedrun.heymod', browser_download_url: 'https://github.com/acme/speedrun/releases/download/v1.0.0/speedrun.heymod', size: speedrunBytes.length },
+            { name: 'my-game-connector.cjs', browser_download_url: 'https://github.com/acme/speedrun/releases/download/v1.0.0/my-game-connector.cjs', size: 100 },
+          ],
+        }), { status: 200 })
+      }
+      return new Response(speedrunBytes, { status: 200 })
+    }) as typeof fetch),
+    /does not match module ID/i,
+  )
+})
+
+test('activityManager updates an existing local module in place instead of creating duplicates when importing a newer edition', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-inplace-update-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const base = JSON.parse(readFileSync('examples/cooking/cooking.heymod', 'utf8')) as Record<string, unknown>
+  const v1Path = join(dir, 'v1.heymod')
+  const v2Path = join(dir, 'v2.heymod')
+  writeFileSync(v1Path, JSON.stringify({ ...base, edition: '1.0.0' }), 'utf8')
+  writeFileSync(v2Path, JSON.stringify({ ...base, edition: '1.1.0' }), 'utf8')
+
+  const store = openSceneStore(':memory:')
+  t.after(() => store.close())
+  const library = openModuleLibrary(store)
+  const queue = [v1Path, v2Path]
+  const mgr = activityManager(library, () => {}, {
+    choose: async () => queue.shift(),
+    confirmAssets: async () => false,
+  })
+
+  await mgr.act({ type: 'import' })
+  const firstReview = mgr.view().review!
+  assert.equal(firstReview.operation, 'install')
+  await mgr.act({ type: 'install', reviewId: firstReview.reviewId })
+  assert.equal(mgr.view().installed.length, 1)
+  assert.equal(mgr.view().installed[0].edition, '1.0.0')
+
+  await mgr.act({ type: 'import' })
+  const updateReview = mgr.view().review!
+  assert.equal(updateReview.operation, 'update')
+  assert.equal(updateReview.installationId, mgr.view().installed[0].installationId)
+  await mgr.act({ type: 'install', reviewId: updateReview.reviewId })
+  assert.equal(mgr.view().installed.length, 1)
+  assert.equal(mgr.view().installed[0].edition, '1.1.0')
+  assert.equal(mgr.view().installed[0].previousEdition, '1.0.0')
+
+  // Direct file import (library.import -> reviewFile) also updates in place without duplicating.
+  const v3Bytes = Buffer.from(JSON.stringify({ ...base, edition: '1.2.0' }), 'utf8')
+  assert.equal(mgr.reviewFile(v3Bytes), true)
+  const fileReview = mgr.view().review!
+  assert.equal(fileReview.operation, 'update')
+  assert.equal(fileReview.installationId, mgr.view().installed[0].installationId)
+  await mgr.act({ type: 'install', reviewId: fileReview.reviewId })
+  assert.equal(mgr.view().installed.length, 1)
+  assert.equal(mgr.view().installed[0].edition, '1.2.0')
+  assert.equal(mgr.view().installed[0].previousEdition, '1.1.0')
+})
+
+test('failed connector write atomically rolls back manifest update and rollback review displays previous connector', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-atomic-conn-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const base = JSON.parse(readFileSync('examples/cooking/cooking.heymod', 'utf8')) as Record<string, unknown>
+  const v1 = Buffer.from(JSON.stringify({ ...base, edition: '1.0.0' }), 'utf8')
+  const v2 = Buffer.from(JSON.stringify({ ...base, edition: '1.1.0' }), 'utf8')
+  const v3 = Buffer.from(JSON.stringify({ ...base, edition: '1.2.0' }), 'utf8')
+
+  const store = openSceneStore(':memory:')
+  t.after(() => store.close())
+  const library = openModuleLibrary(store)
+  const { connectorStore, connectorSha256 } = await import('../connectors/store.ts')
+  const cStore = connectorStore(join(dir, 'profile'))
+  let failSave = false
+  const mgr = activityManager(library, () => {}, undefined, {
+    local: {} as never,
+    localOnly: () => true,
+    voice: () => undefined,
+    character: () => ({ id: 'c', name: 'Nova', role: 'Friend', opening: '', personality: '' }),
+    playback: () => {},
+    connectorFor: (id, qid) => cStore.resolve(id, qid),
+    saveConnector: (id, staged, preserve) => {
+      if (failSave) throw Error('Simulated disk error')
+      cStore.save(id, staged, preserve)
+    },
+    clearConnector: (id, preserve) => cStore.clearCurrent(id, preserve),
+    peekPreviousConnector: (id) => cStore.peekPrevious(id),
+    rollbackConnector: (id) => cStore.rollback(id),
+    removeConnector: (id) => cStore.remove(id),
+    setOriginRepo: (id, slug) => cStore.setOriginRepo(id, slug),
+    getOriginRepo: (id) => cStore.getOriginRepo(id),
+    removeOriginRepo: (id) => cStore.removeOriginRepo(id),
+  })
+
+  const connV1 = { bytes: Buffer.from('// v1\n'), name: 'cooking-connector.cjs', sha256: connectorSha256(Buffer.from('// v1\n')), source: 'owner/cooking@v1.0.0' }
+  const connV2 = { bytes: Buffer.from('// v2\n'), name: 'cooking-connector.cjs', sha256: connectorSha256(Buffer.from('// v2\n')), source: 'owner/cooking@v1.1.0' }
+  const connV3 = { bytes: Buffer.from('// v3\n'), name: 'cooking-connector.cjs', sha256: connectorSha256(Buffer.from('// v3\n')), source: 'owner/cooking@v1.2.0' }
+
+  // Install v1 with connV1
+  mgr.preview(v1, undefined, connV1, 'owner/cooking')
+  assert.equal(mgr.view().review?.connector?.sha256, connV1.sha256)
+  await mgr.act({ type: 'install', reviewId: mgr.view().review!.reviewId })
+  const instId = mgr.view().installed[0].installationId
+  assert.equal(mgr.view().installed[0].connector?.sha256, connV1.sha256)
+
+  // Simulate failing connector write on v2 update -> manifest rolls back atomically to v1 + connV1!
+  failSave = true
+  mgr.preview(v2, instId, connV2, 'owner/cooking')
+  await mgr.act({ type: 'install', reviewId: mgr.view().review!.reviewId })
+  assert.equal(mgr.view().installed[0].edition, '1.0.0')
+  assert.equal(mgr.view().installed[0].connector?.sha256, connV1.sha256)
+
+  // Succeed v3 update, then open rollback review -> must accurately show connV1 before restoring!
+  failSave = false
+  mgr.preview(v3, instId, connV3, 'owner/cooking')
+  await mgr.act({ type: 'install', reviewId: mgr.view().review!.reviewId })
+  assert.equal(mgr.view().installed[0].edition, '1.2.0')
+  assert.equal(mgr.view().installed[0].connector?.sha256, connV3.sha256)
+
+  await mgr.act({ type: 'rollback', installationId: instId })
+  assert.equal(mgr.view().review?.operation, 'rollback')
+  assert.equal(mgr.view().review?.connector?.sha256, connV1.sha256)
+  await mgr.act({ type: 'install', reviewId: mgr.view().review!.reviewId })
+  assert.equal(mgr.view().installed[0].edition, '1.0.0')
+  assert.equal(mgr.view().installed[0].connector?.sha256, connV1.sha256)
+})
+
+test('interrupted staging, missing staged commit, missing rollback backup, and conflicting GitHub repos stay atomic and accurate', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-atomic-edge-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const base = JSON.parse(readFileSync('examples/cooking/cooking.heymod', 'utf8')) as Record<string, unknown>
+  const v1 = Buffer.from(JSON.stringify({ ...base, edition: '1.0.0' }), 'utf8')
+  const v2 = Buffer.from(JSON.stringify({ ...base, edition: '1.1.0' }), 'utf8')
+  const v3 = Buffer.from(JSON.stringify({ ...base, edition: '1.2.0' }), 'utf8')
+
+  const store = openSceneStore(':memory:')
+  t.after(() => store.close())
+  const library = openModuleLibrary(store)
+  const { connectorStore, connectorSha256 } = await import('../connectors/store.ts')
+  const profileDir = join(dir, 'profile')
+  const cStore = connectorStore(profileDir)
+  let failStageOnce = false
+  let wipeStagedBeforeCommit = false
+  const mgr = activityManager(library, () => {}, undefined, {
+    local: {} as never,
+    localOnly: () => true,
+    voice: () => undefined,
+    character: () => ({ id: 'c', name: 'Nova', role: 'Friend', opening: '', personality: '' }),
+    playback: () => {},
+    connectorFor: (id, qid) => cStore.resolve(id, qid),
+    stageConnector: (id, staged) => {
+      if (failStageOnce) {
+        failStageOnce = false
+        throw Error('Transient disk full')
+      }
+      cStore.stageSave(id, staged)
+    },
+    commitConnector: (id, preserve) => {
+      if (wipeStagedBeforeCommit) {
+        wipeStagedBeforeCommit = false
+        rmSync(join(profileDir, 'connectors', id, 'staged'), { recursive: true, force: true })
+      }
+      cStore.commitStaged(id, preserve)
+    },
+    abortConnector: (id) => cStore.abortStaged(id),
+    saveConnector: (id, staged, preserve) => cStore.save(id, staged, preserve),
+    clearConnector: (id, preserve) => cStore.clearCurrent(id, preserve),
+    peekPreviousConnector: (id) => cStore.peekPrevious(id),
+    rollbackConnector: (id) => cStore.rollback(id),
+    removeConnector: (id) => cStore.remove(id),
+    setOriginRepo: (id, slug) => cStore.setOriginRepo(id, slug),
+    getOriginRepo: (id) => cStore.getOriginRepo(id),
+    removeOriginRepo: (id) => cStore.removeOriginRepo(id),
+  })
+
+  const connV1 = { bytes: Buffer.from('// v1\n'), name: 'cooking-connector.cjs', sha256: connectorSha256(Buffer.from('// v1\n')), source: 'owner-a/cooking@v1.0.0' }
+  const connV2 = { bytes: Buffer.from('// v2\n'), name: 'cooking-connector.cjs', sha256: connectorSha256(Buffer.from('// v2\n')), source: 'owner-a/cooking@v1.1.0' }
+  const connV3 = { bytes: Buffer.from('// v3\n'), name: 'cooking-connector.cjs', sha256: connectorSha256(Buffer.from('// v3\n')), source: 'owner-a/cooking@v1.2.0' }
+
+  // 1. Failed staging keeps pending connector + review intact; retrying installs both manifest & connector.
+  failStageOnce = true
+  mgr.preview(v1, undefined, connV1, 'owner-a/cooking')
+  const reviewId = mgr.view().review!.reviewId
+  await mgr.act({ type: 'install', reviewId })
+  assert.equal(mgr.view().installed.length, 0)
+  assert.equal(mgr.view().review?.connector?.sha256, connV1.sha256)
+  await mgr.act({ type: 'install', reviewId })
+  assert.equal(mgr.view().installed.length, 1)
+  const instId = mgr.view().installed[0].installationId
+  assert.equal(mgr.view().installed[0].edition, '1.0.0')
+  assert.equal(mgr.view().installed[0].connector?.sha256, connV1.sha256)
+
+  // Update cleanly to 1.1.0 + connV2.
+  mgr.preview(v2, instId, connV2, 'owner-a/cooking')
+  await mgr.act({ type: 'install', reviewId: mgr.view().review!.reviewId })
+  assert.equal(mgr.view().installed[0].edition, '1.1.0')
+  assert.equal(mgr.view().installed[0].connector?.sha256, connV2.sha256)
+
+  // 2. Interrupted 2nd update (staged file vanishes before commit) preserves (1.1.0, connV2).
+  wipeStagedBeforeCommit = true
+  mgr.preview(v3, instId, connV3, 'owner-a/cooking')
+  await mgr.act({ type: 'install', reviewId: mgr.view().review!.reviewId })
+  assert.equal(mgr.view().installed[0].edition, '1.1.0')
+  assert.equal(mgr.view().installed[0].connector?.sha256, connV2.sha256)
+
+  // 3. Corrupt/missing rollback backup refuses rollback and preserves (1.1.0, connV2).
+  rmSync(join(profileDir, 'connectors', instId, 'previous'), { recursive: true, force: true })
+  await mgr.act({ type: 'rollback', installationId: instId })
+  assert.equal(mgr.view().review, undefined)
+  assert.match(mgr.view().notice ?? '', /previous connector/i)
+  assert.equal(mgr.view().installed[0].edition, '1.1.0')
+  assert.equal(mgr.view().installed[0].connector?.sha256, connV2.sha256)
+
+  // 4. Conflicting GitHub repo surfaces verbatim owner/repo notice instead of scrubbing slashes.
+  const origFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = origFetch })
+  globalThis.fetch = (async (url: string | URL) => {
+    const href = String(url)
+    if (href === 'https://api.github.com/repos/owner-b/cooking/releases/latest') {
+      return new Response(JSON.stringify({
+        tag_name: 'v1.2.0',
+        assets: [
+          {
+            name: 'cooking.heymod',
+            browser_download_url: 'https://github.com/owner-b/cooking/releases/download/v1.2.0/cooking.heymod',
+            size: v3.length,
+          },
+        ],
+      }), { status: 200 })
+    }
+    if (href.endsWith('/cooking.heymod')) return new Response(v3, { status: 200 })
+    return new Response('not found', { status: 404 })
+  }) as typeof fetch
+
+  await mgr.act({ type: 'installGithub', repo: 'owner-b/cooking' })
+  assert.match(mgr.view().notice ?? '', /Already installed from owner-a\/cooking/)
+  assert.match(mgr.view().notice ?? '', /owner-b\/cooking/)
+  assert.equal(mgr.view().review, undefined)
 })

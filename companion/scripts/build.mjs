@@ -37,23 +37,40 @@ if (desktop) {
     for (const starter of manifest.starters ?? []) {
       const repoRoot = starter.localPath ? resolve('..', starter.localPath) : ''
       const externalHeymod = repoRoot && starter.heymod ? join(repoRoot, starter.heymod) : ''
-      const sourceHeymod = externalHeymod && existsSync(externalHeymod)
+      const usingExternal = Boolean(externalHeymod && existsSync(externalHeymod))
+      const sourceHeymod = usingExternal
         ? externalHeymod
         : (starter.fallbackHeymod && existsSync(starter.fallbackHeymod) ? resolve(starter.fallbackHeymod) : '')
       if (!sourceHeymod) continue
+      const parsedStarter = JSON.parse(readFileSync(sourceHeymod, 'utf8'))
+      const actualId = parsedStarter.publisherId && parsedStarter.moduleId
+        ? `${parsedStarter.publisherId}.${parsedStarter.moduleId}`
+        : starter.id
+      const actualEdition = typeof parsedStarter.edition === 'string' && parsedStarter.edition
+        ? parsedStarter.edition
+        : starter.edition
+      if (actualId !== starter.id) {
+        throw Error(`Starter ${starter.id} bytes declare ${actualId} in ${sourceHeymod}`)
+      }
+      if (usingExternal && starter.edition && actualEdition !== starter.edition) {
+        throw Error(`Starter ${starter.id} manifest edition ${starter.edition} drifted from built bytes ${actualEdition}`)
+      }
+      if (!usingExternal && starter.edition && actualEdition !== starter.edition) {
+        console.warn(`[build] Starter ${starter.id}: sibling build missing; using fallback edition ${actualEdition} instead of manifest ${starter.edition}`)
+      }
       const file = basename(sourceHeymod)
       await copyFile(sourceHeymod, join('dist', file))
       let connectorFile
       const externalConnector = repoRoot && starter.connector ? join(repoRoot, starter.connector) : ''
-      if (externalConnector && existsSync(externalConnector)) {
+      if (usingExternal && externalConnector && existsSync(externalConnector)) {
         connectorFile = basename(externalConnector)
         await copyFile(externalConnector, join('dist', connectorFile))
       }
       bundledStarters.push({
-        id: starter.id,
-        title: starter.title,
+        id: actualId,
+        title: typeof parsedStarter.title === 'string' && parsedStarter.title ? parsedStarter.title : starter.title,
         repo: starter.repo,
-        edition: starter.edition,
+        edition: actualEdition,
         file,
         ...(connectorFile ? { connector: connectorFile } : {}),
       })

@@ -74,7 +74,9 @@ export function transaction<T>(db: DatabaseSync, work: () => T): T {
     db.exec('COMMIT')
     return result
   } catch (error) {
-    if (db.isTransaction) db.exec('ROLLBACK')
+    if (db.isTransaction !== false) {
+      try { db.exec('ROLLBACK') } catch { /* already rolled back */ }
+    }
     throw error
   }
 }

@@ -1211,7 +1211,7 @@ async function handleFocusSay(message: string): Promise<void> {
     }
     const state = embeddedModules?.state();
     if (state) moduleSpokenKey = `${state.runId}:${state.caption.trim() || res.text}`;
-    await companion.speakFocusReply(res.text, res.emotion, { aloud: settings.voice });
+    await companion.speakFocusReply(res.text, res.emotion, { aloud: settings.voice && !state?.offline });
   } finally {
     moduleAskRouting = false;
     if (focusAbort === controller) focusAbort = null;
@@ -1297,7 +1297,7 @@ function openModules(): void {
         const parsed = focus ? focus.recordCallout(rawCaption) : parseEmotionPrefix(rawCaption);
         if (!parsed.text) return;
         void companion?.speakFocusReply(parsed.text, parsed.emotion, {
-          aloud: !state.muted && settings.voice,
+          aloud: !state.muted && settings.voice && !state.offline,
           skipIfSpeaking: true,
         });
       },
@@ -1601,7 +1601,7 @@ async function startConnected(first: boolean, userId: string, userName: string):
         if (!res?.text || signal.aborted) return null;
         const state = embeddedModules?.state();
         if (state) moduleSpokenKey = `${state.runId}:${state.caption.trim() || res.text}`;
-        await companion.speakFocusReply(res.text, res.emotion, { aloud: settings.voice });
+        await companion.speakFocusReply(res.text, res.emotion, { aloud: settings.voice && !state?.offline });
         return res.text;
       } finally {
         moduleAskRouting = false;

@@ -28,7 +28,12 @@ test('a bundled update targets the older local starter through review, preservin
   const older = Buffer.from(JSON.stringify(previous))
   const id = library.confirm(library.preview(older).reviewId)
   const installed = library.state().installed
-  const starter = { id: installed[0].qualifiedId, title: 'Battlegrounds', edition: '1.3.0', read: () => bytes }
+  const starter = {
+    id: installed[0].qualifiedId,
+    title: 'Battlegrounds',
+    edition: String(JSON.parse(bytes.toString()).edition),
+    read: () => bytes,
+  }
   assert.equal(starterUpdate(starter, installed), id)
   assert.equal(starterUpdate(starter, [{ ...installed[0], origin: 'catalog' }]), undefined)
   assert.equal(starterUpdate(starter, [...installed, ...installed]), undefined)

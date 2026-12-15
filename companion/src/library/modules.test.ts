@@ -23,20 +23,28 @@ function fixture(t: TestContext, afterStage?: () => void) {
   const dir = mkdtempSync(join(tmpdir(), 'module-library-'))
   const path = join(dir, 'profile.sqlite')
   let store = openSceneStore(path)
+  const readers: DatabaseSync[] = []
+  const closeReaders = () => {
+    for (const reader of readers.splice(0)) {
+      try { reader.close() } catch { /* already closed */ }
+    }
+  }
   t.after(() => {
+    closeReaders()
     store.close()
     rmSync(dir, { recursive: true, force: true })
   })
   return {
     store, library: openModuleLibrary(store, { afterStage }),
     reopen() {
+      closeReaders()
       store.close()
       store = openSceneStore(path)
       return openModuleLibrary(store)
     },
     db() {
       const db = new DatabaseSync(path)
-      t.after(() => db.close())
+      readers.push(db)
       return db
     },
   }

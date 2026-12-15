@@ -222,7 +222,7 @@ function createStore(db: DatabaseSync, profileId: string): DesktopStore {
 
   return {
     profileId,
-    close() { if (db.isOpen) db.close() },
+    close() { if (db.isOpen !== false) { try { db.close() } catch { /* already closed */ } } },
     modules: moduleJournal(db),
     listScenes: () => db.prepare('SELECT * FROM scenes ORDER BY rowid').all()
       .map(row => ({ id: String(row.id), title: String(row.title), characterId: String(row.character_id) })),

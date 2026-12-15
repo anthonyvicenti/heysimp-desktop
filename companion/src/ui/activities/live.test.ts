@@ -251,3 +251,36 @@ test('1-click HeySimp account and saved OS keychain BYOK options appear when ava
     action: { type: 'byok', url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini', apiKey: 'sk-remembered', remember: true },
   })
 })
+
+test('Hearthstone log config offers explicit opt-in Enable game logs button when not configured', t => {
+  const { draw, sent, click, find, root } = mount(t)
+  draw({
+    mode: 'local',
+    powerLog: { logsFound: true, configured: false, needsConfig: true },
+  })
+  assert.ok(find('Enable game logs'))
+  assert.match(root.textContent!, /Discovery never edits game files/)
+  click('Enable game logs')
+  assert.deepEqual(sent.pop(), { type: 'live', action: { type: 'enablePowerLog' } })
+
+  draw({
+    mode: 'local',
+    powerLog: { logsFound: true, configured: true, needsConfig: false },
+  })
+  assert.equal(find('Enable game logs'), undefined)
+})
+
+test('connector-only offline setup exposes local Ollama chat model picker inside Advanced options', t => {
+  const { draw, root, find } = mount(t)
+  draw({
+    title: 'Green Again',
+    builtInReader: false,
+    mode: 'local',
+    inputs: ['sample', 'connector'],
+    connector: { available: true, label: 'green-connector.cjs', sha256: 'c'.repeat(64) },
+    models: ['llama3.2:latest'],
+  })
+  assert.match(root.textContent!, /Optional local Ollama chat model/)
+  assert.ok(find('Check local models'))
+  assert.ok(root.querySelector('[data-focus="live-model"]'))
+})

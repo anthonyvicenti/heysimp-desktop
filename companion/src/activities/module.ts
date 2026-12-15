@@ -46,6 +46,8 @@ export interface ModuleRunOptions {
   adviser?: AdviserPort
   /** Terminal agents need time to read and answer the pinned question. */
   externalAdviser?: boolean
+  /** When running offline without an AI model, speak matched rules' sampleLine directly instead of fallback text. */
+  offlineRuleLines?: boolean
   /** Only a host-approved, connected adviser can use a session lifetime. */
   untilDisconnect?: AbortSignal
   /** Optional host-side reading, evaluated only on validated, approved observations. */
@@ -249,7 +251,7 @@ export function createModuleRun(options: ModuleRunOptions) {
   function canAdvise(job: AdviserJob) {
     if (!active() || now() >= lifetime) return false
     if (status === 'review') return job.kind === 'question'
-    if (!adviser) return sample
+    if (!adviser) return sample || Boolean(options.offlineRuleLines && job.kind === 'reaction')
     return allowed('facts', [...Object.keys(job.facts), ...Object.keys(job.rows ?? {})])
       && (job.context === undefined || allowed('facts', ['context']))
       && (job.goal === undefined || allowed('questions', ['goal']))
@@ -273,10 +275,12 @@ export function createModuleRun(options: ModuleRunOptions) {
       const room = 2048 - context.length - 1
       if (room > 16) context += ' ' + (clean.length <= room ? clean : clean.slice(0, room))
     }
-    const persona = options.externalAdviser ? options.persona?.() : undefined
+    const persona = options.externalAdviser && allowed('persona', ['name', 'role', 'personality'])
+      ? options.persona?.()
+      : undefined
     if (persona?.name?.trim()) {
       const name = persona.name.trim().slice(0, 40)
-      const user = persona.userName?.trim().slice(0, 40)
+      const user = allowed('persona', ['userName']) ? persona.userName?.trim().slice(0, 40) : undefined
       const traits = persona.personality?.replace(/\s+/g, ' ').trim().slice(0, 180)
       const style = persona.speakingStyle?.replace(/\s+/g, ' ').trim().slice(0, 120)
       const parts = [
@@ -341,7 +345,7 @@ export function createModuleRun(options: ModuleRunOptions) {
       const direct = options.externalAdviser
         ? undefined
         : moment
-          ? (moment.board ? moment.caption : undefined)
+          ? (moment.board || options.offlineRuleLines ? moment.caption : undefined)
           : pinnedInsight?.answer(question!)
       const reply: AdviserReply = direct ? {
         protocol: 1, runId, snapshotId, revision, jobId, kind: 'answer', text: direct,
@@ -431,9 +435,12 @@ export function createModuleRun(options: ModuleRunOptions) {
     const entry = { reason, revision: evidence.revision, matched: decision.matched }
     trace.push(entry)
     if (trace.length > 64) trace.shift()
+    const proactiveMode = plan.document.recipe.proactive
+    const commentaryOnChanges = proactiveMode === 'changes'
+      || (proactiveMode === undefined && Boolean(options.insight))
     const reactionTtl = options.externalAdviser ? 20000 : 9500
-    const boardMoment = revised && !backgroundOnly && time < frame.atMs + reactionTtl
-      && (Boolean(insight?.headline) || (options.externalAdviser && (Boolean(options.insight) || input === 'connector')))
+    const boardMoment = proactiveMode !== 'rules' && revised && !backgroundOnly && time < frame.atMs + reactionTtl
+      && (Boolean(insight?.headline) || (options.externalAdviser && commentaryOnChanges))
     if (boardMoment) {
       const snapshot = current()!
       const phase = snapshot.facts.phase
@@ -499,7 +506,7 @@ export function createModuleRun(options: ModuleRunOptions) {
         if (highlights.length > 8) highlights.shift()
         reason = 'Saved for review.'
       } else if (mode === 'quiet') reason = 'Quiet mode. Ask when ready.'
-      else if (!sample && !adviser) reason = 'No adviser selected. Review the visible facts.'
+      else if (!sample && !adviser && !options.offlineRuleLines) reason = 'No adviser selected. Review the visible facts.'
       else void respond(moment.snapshot, now() + decision.expiresAt - time, moment)
     }
     if (refresh) changed()

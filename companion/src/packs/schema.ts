@@ -74,7 +74,9 @@ export const moduleSchema = record({
   title: text(80), summary: text(300),
   recipe: record({
     reader, context: text(2048), feedback: text(1024),
-    references: list(choice(...referenceIds), 0, referenceIds.length, true), rules: list(rule, 1, 32),
-  }, ['references']),
+    references: list(choice(...referenceIds), 0, referenceIds.length, true),
+    proactive: choice('rules', 'changes'),
+    rules: list(rule, 1, 32),
+  }, ['references', 'proactive']),
   examples: list(record({ name: text(80), steps: list(step, 1, 256) }), 1, 256),
 }, ['remix', 'derivedFrom'])

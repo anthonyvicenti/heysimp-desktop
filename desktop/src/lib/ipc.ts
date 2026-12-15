@@ -132,6 +132,7 @@ export interface ModuleOverlayView {
   busy?: boolean;
   adviserLabel?: string;
   hasExternalAdviser?: boolean;
+  offline?: boolean;
   framesRead?: number;
   notice?: string;
 }

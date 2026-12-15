@@ -1,6 +1,6 @@
 # HeySimp Desktop
 
-An open-source AI companion overlay for your desktop — featuring on-device speech recognition, interactive 2D (Pro2D) and 3D (VRM) avatars, full **Local Mode** with zero account required, and a sandboxed **Module** ecosystem for games, workflows, and everyday activities.
+An open-source AI companion overlay for your desktop — featuring on-device speech recognition, interactive 2D (Pro2D) and 3D (VRM) avatars, full **Local Mode** with zero account required, and a **Module** ecosystem for games, workflows, and everyday activities (**Data only** `.heymod` packs that contain zero executable code, plus opt-in **Runs local code** sidecar connectors with explicit user trust confirmation).
 
 > **100% Local Mode out of the box.** Run completely privately with [Ollama](https://ollama.com/), OpenAI/OpenRouter/custom OpenAI-compatible APIs (BYOK), or local coding agents (Claude Code, Codex) — or optionally sign in to a HeySimp account to sync characters, memory, and PC hub sessions with the mobile & web apps.
 

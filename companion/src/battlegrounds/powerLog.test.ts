@@ -11,6 +11,7 @@ import {
   ensureHearthstoneLogConfig,
   findLastCreateGameOffset,
   findLatestPowerLog,
+  inspectHearthstoneLogConfig,
   watchPowerLog,
 } from './powerLogWatcher.ts'
 
@@ -37,7 +38,7 @@ const SAMPLE_BG_LOG = [
   'D 18:40:00.0000011 GameState.DebugPrintPower() -         tag=PLAYER_TECH_LEVEL value=1',
   'D 18:40:00.0000012 GameState.DebugPrintPower() -     Player EntityID=3 PlayerID=2 GameAccountId=[hi=0 lo=0]',
   'D 18:40:00.0000013 GameState.DebugPrintPower() -         tag=CONTROLLER value=2',
-  'D 18:40:00.0000014 GameState.DebugPrintGame() - PlayerID=1, PlayerName=Player#1234',
+  'D 18:40:00.0000014 GameState.DebugPrintGame() - PlayerID=1, PlayerName=Potatoe#1234',
   'D 18:40:00.0000015 GameState.DebugPrintGame() - PlayerID=2, PlayerName=Bob\'s Tavern',
   // Local Hero + Hero Power + Trinket + Anomaly
   'D 18:40:00.0000016 GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=64 CardID=TB_BaconShop_HERO_23',
@@ -107,7 +108,7 @@ const SAMPLE_BG_LOG = [
   'D 18:40:00.0000075 GameState.DebugPrintPower() -     tag=PLAYER_LEADERBOARD_PLACE value=1',
   'D 18:40:00.0000076 GameState.DebugPrintPower() -     tag=PLAYER_TECH_LEVEL value=2',
   // PowerTaskList replay duplicate (MUST BE IGNORED!)
-  'D 18:40:00.0000077 PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity=Player#1234 tag=RESOURCES value=99',
+  'D 18:40:00.0000077 PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity=Potatoe#1234 tag=RESOURCES value=99',
 ].join('\n')
 
 test('Power.log parser extracts exact Turn 2 Recruit state, Hero/Trinket context, and validates cleanly against Battlegrounds schema', () => {
@@ -158,7 +159,7 @@ test('Power.log parser handles Discover choices, Combat transitions, and Game En
     'D 18:41:00.006 GameState.DebugPrintPower() -     tag=CARDTYPE value=MINION',
     'D 18:41:00.007 GameState.DebugPrintPower() -     tag=ATK value=1',
     'D 18:41:00.008 GameState.DebugPrintPower() -     tag=HEALTH value=7',
-    'D 18:41:00.009 GameState.DebugPrintEntityChoices() - id=5 Player=Player#1234 TaskList=12 ChoiceType=GENERAL CountMin=1 CountMax=1',
+    'D 18:41:00.009 GameState.DebugPrintEntityChoices() - id=5 Player=Potatoe#1234 TaskList=12 ChoiceType=GENERAL CountMin=1 CountMax=1',
     'D 18:41:00.010 GameState.DebugPrintEntityChoices() -   Entities[0]=[entityName=Brann Bronzebeard id=101 zone=SETASIDE zonePos=0 cardId=BG_LOE_077 player=1]',
     'D 18:41:00.011 GameState.DebugPrintEntityChoices() -   Entities[1]=[entityName=Titus Rivendare id=102 zone=SETASIDE zonePos=0 cardId=BG25_354 player=1]',
   ].join('\n'))
@@ -267,8 +268,8 @@ test('findLatestPowerLog and watchPowerLog backfill mid-match and stream live up
 
   // Append a live Tier-2 upgrade!
   appendFileSync(newLog, [
-    'D 18:40:15.001 GameState.DebugPrintPower() - TAG_CHANGE Entity=Player#1234 tag=RESOURCES_USED value=4',
-    'D 18:40:15.002 GameState.DebugPrintPower() - TAG_CHANGE Entity=Player#1234 tag=PLAYER_TECH_LEVEL value=2',
+    'D 18:40:15.001 GameState.DebugPrintPower() - TAG_CHANGE Entity=Potatoe#1234 tag=RESOURCES_USED value=4',
+    'D 18:40:15.002 GameState.DebugPrintPower() - TAG_CHANGE Entity=Potatoe#1234 tag=PLAYER_TECH_LEVEL value=2',
     '',
   ].join('\n'), 'utf8')
 
@@ -292,7 +293,7 @@ test('Power.log watcher ignores trailing PowerTaskList CREATE_GAME, handles >8 M
     'D 18:40:00.0000099 PowerTaskList.DebugPrintPower() - CREATE_GAME',
     nineMiBNoise,
     'D 18:43:00.0000001 GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=TURN value=5 DEF CHANGE',
-    'D 18:43:00.0000002 GameState.DebugPrintPower() - TAG_CHANGE Entity=Player#1234 tag=RESOURCES value=5 DEF CHANGE',
+    'D 18:43:00.0000002 GameState.DebugPrintPower() - TAG_CHANGE Entity=Potatoe#1234 tag=RESOURCES value=5 DEF CHANGE',
     'D 18:43:00.0000003 PowerTaskList.DebugPrintPower() - CREATE_GAME',
     '',
   ].join('\n')
@@ -410,7 +411,7 @@ test('Power.log parser clears choice phase on real Hearthstone SendChoices and D
     'D 19:12:48.6495880 GameState.DebugPrintPower() -     tag=CARDTYPE value=MINION',
     'D 19:12:48.6495880 GameState.DebugPrintPower() -     tag=ATK value=5',
     'D 19:12:48.6495880 GameState.DebugPrintPower() -     tag=HEALTH value=4',
-    'D 19:12:48.6495880 GameState.DebugPrintEntityChoices() - id=3 Player=Player#1234 TaskList= ChoiceType=GENERAL CountMin=1 CountMax=1',
+    'D 19:12:48.6495880 GameState.DebugPrintEntityChoices() - id=3 Player=Potatoe#1234 TaskList= ChoiceType=GENERAL CountMin=1 CountMax=1',
     'D 19:12:48.6495880 GameState.DebugPrintEntityChoices() -   Entities[0]=[entityName=Scaretaker id=3737 zone=SETASIDE zonePos=0 cardId=BG37_871 player=1]',
   ].join('\n'))
   assert.equal(parser.snapshot(frame(1))?.candidate.facts.phase, 'choice')
@@ -424,11 +425,11 @@ test('Power.log parser clears choice phase on real Hearthstone SendChoices and D
 
   // Server auto-pick on timeout logs GameState.DebugPrintEntitiesChosen() without SendChoices
   parser.feedChunk([
-    'D 19:13:05.001 GameState.DebugPrintEntityChoices() - id=4 Player=Player#1234 TaskList=99 ChoiceType=GENERAL CountMin=1 CountMax=1',
+    'D 19:13:05.001 GameState.DebugPrintEntityChoices() - id=4 Player=Potatoe#1234 TaskList=99 ChoiceType=GENERAL CountMin=1 CountMax=1',
     'D 19:13:05.002 GameState.DebugPrintEntityChoices() -   Entities[0]=[entityName=Scaretaker id=3737 zone=SETASIDE zonePos=0 cardId=BG37_871 player=1]',
   ].join('\n'))
   assert.equal(parser.snapshot(frame(3))?.candidate.facts.phase, 'choice')
-  parser.feedLine('D 19:13:15.001 GameState.DebugPrintEntitiesChosen() - id=4 Player=Player#1234 EntitiesCount=1')
+  parser.feedLine('D 19:13:15.001 GameState.DebugPrintEntitiesChosen() - id=4 Player=Potatoe#1234 EntitiesCount=1')
   assert.equal(parser.snapshot(frame(4))?.candidate.facts.phase, 'recruit')
 })
 
@@ -567,4 +568,47 @@ test('watchPowerLog treats a stale (>10m) truncated Power.log as an earlier sess
   assert.equal(watcher.truncated(), false)
   assert.doesNotMatch(statuses.at(-1) ?? '', /10 MB limit/i)
   assert.match(statuses.at(-1) ?? '', /earlier session/i)
+})
+
+test('inspectHearthstoneLogConfig and watchPowerLog with autoConfigure:false stay strictly read-only', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-readonly-cfg-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const logCfg = join(dir, 'log.config')
+  const clientCfg = join(dir, 'client.config')
+  writeFileSync(clientCfg, '[Log]\nFileSizeLimit.Int=10000\n', 'utf8')
+
+  const before = inspectHearthstoneLogConfig(logCfg, clientCfg)
+  assert.equal(before.logConfigured, false)
+  assert.equal(before.limitLifted, false)
+  assert.equal(before.configured, false)
+  assert.equal(statSync(clientCfg).size > 0, true)
+
+  const watcher = watchPowerLog({
+    runId: 'run-ro',
+    sourceId: 'powerlog',
+    generation: 1,
+    logsDir: dir,
+    configPath: logCfg,
+    clientConfigPath: clientCfg,
+    autoConfigure: false,
+    pollMs: 50,
+    debounceMs: 25,
+    now: () => 1000,
+    allowed: () => true,
+    deliver() {},
+    status() {},
+  })
+  t.after(() => watcher.stop())
+
+  // Neither file was created or modified without explicit opt-in.
+  assert.throws(() => statSync(logCfg))
+  assert.equal(readFileSync(clientCfg, 'utf8'), '[Log]\nFileSizeLimit.Int=10000\n')
+
+  // After explicit opt-in calls, inspect reports configured=true.
+  ensureHearthstoneLogConfig(logCfg)
+  ensureHearthstoneClientConfig(clientCfg)
+  const after = inspectHearthstoneLogConfig(logCfg, clientCfg)
+  assert.equal(after.logConfigured, true)
+  assert.equal(after.limitLifted, true)
+  assert.equal(after.configured, true)
 })

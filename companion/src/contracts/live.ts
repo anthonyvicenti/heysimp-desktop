@@ -10,7 +10,7 @@ export interface ByokView {
 }
 
 export type LiveAction =
-  | { type: 'dismiss' | 'local' | 'account' | 'byokSaved' | 'forgetByok' | 'check' | 'copyPrompt' | 'disconnect' | 'refreshWindows' }
+  | { type: 'dismiss' | 'local' | 'account' | 'byokSaved' | 'forgetByok' | 'check' | 'copyPrompt' | 'disconnect' | 'refreshWindows' | 'enablePowerLog' }
   | { type: 'connect'; client: Client; scope: 'activity' }
   | { type: 'byok'; url: string; model: string; apiKey: string; remember?: boolean }
   | { type: 'confirm'; peer: string }
@@ -21,7 +21,7 @@ export interface LiveView {
   mode?: 'local' | 'agent' | 'byok' | 'account'
   moduleId?: string
   builtInReader?: boolean
-  powerLog?: { logsFound: boolean }
+  powerLog?: { logsFound: boolean; configured?: boolean; needsConfig?: boolean }
   connector?: { available: boolean; label: string; source?: string; sha256?: string }
   account?: { available: boolean; label: string }
   savedByok?: ByokView
@@ -56,6 +56,7 @@ export function isLiveAction(input: unknown): input is LiveAction {
     case 'disconnect':
     case 'check':
     case 'refreshWindows':
+    case 'enablePowerLog':
       return exact()
     case 'connect':
       return exact('client', 'scope') && v.scope === 'activity' && CLIENTS.includes(v.client)

@@ -570,3 +570,216 @@ test('askDirect supports between-game lobby chat, persona injection within 2048 
   assert.equal(run.view().caption, '[excited] Queue it up, we are taking first this time!')
   run.stop()
 })
+
+test('connector runs match replay silence by default (rules-only) and opt into ongoing commentary with proactive: changes', async () => {
+  const makeDoc = (proactive?: 'rules' | 'changes') => ({
+    format: 'heysimp.module' as const,
+    version: 2 as const,
+    publisherId: 'acme.dev',
+    moduleId: 'starter-parity',
+    edition: '1.0.0',
+    hostVersions: [2] as const,
+    capabilities: ['activity'] as const,
+    title: 'Starter Parity',
+    summary: 'Speak only when rules fire unless proactive changes is opted in.',
+    recipe: {
+      reader: {
+        kind: 'facts' as const,
+        version: 1 as const,
+        inputs: ['sample', 'connector'] as const,
+        fields: {
+          phase: { type: 'choice' as const, values: ['lobby', 'playing'] as const },
+          round: { type: 'integer' as const, min: 1, max: 99 },
+        },
+      },
+      context: 'Watch the activity.',
+      feedback: 'Keep it brief.',
+      ...(proactive ? { proactive } : {}),
+      rules: [{
+        id: 'match-started',
+        all: [{ field: 'phase' as const, op: 'changed' as const }, { field: 'phase' as const, op: 'eq' as const, value: 'playing' }],
+        frequency: 'oncePerRun' as const,
+        ttlMs: 5000,
+        sampleLine: 'Match started — lock in!',
+      }],
+    },
+    examples: [{
+      name: 'Three steps',
+      steps: [
+        { atMs: 0, facts: { phase: 'lobby', round: 1 }, expect: [] },
+        { atMs: 1000, facts: { phase: 'playing', round: 1 }, expect: ['match-started'] },
+        { atMs: 2000, facts: { phase: 'playing', round: 2 }, expect: [] },
+      ],
+    }],
+  })
+
+  // 1. Default (omitted proactive) and explicit 'rules': only 1 adviser call across the 3 frames (matching replay 1:1).
+  for (const mode of [undefined, 'rules'] as const) {
+    const plan = compileModule(makeDoc(mode))
+    const jobs: AdviserJob[] = []
+    let time = 0
+    const run = createModuleRun({
+      plan, installationId: 'i', runId: 'r', source: 'Connector', sourceId: 's', generation: 1,
+      input: 'connector', mode: 'company', goal: '', now: () => time, changed() {}, allowed: () => true,
+      externalAdviser: true,
+      adviser: {
+        async answer(job) {
+          jobs.push(job)
+          return { protocol: 1, kind: 'answer', runId: job.runId, jobId: job.jobId, snapshotId: job.snapshotId, revision: job.revision, text: 'Started!' }
+        },
+      },
+    })
+    time = 1000; run.receive({ runId: 'r', sourceId: 's', generation: 1, sequence: 1, atMs: 1000, facts: { phase: 'lobby', round: 1 } })
+    await flush()
+    assert.equal(jobs.length, 0, 'lobby frame must stay quiet')
+    time = 2000; run.receive({ runId: 'r', sourceId: 's', generation: 1, sequence: 2, atMs: 2000, facts: { phase: 'playing', round: 1 } })
+    await flush()
+    assert.equal(jobs.length, 1, 'matched rule must request 1 reaction')
+    time = 9000; run.receive({ runId: 'r', sourceId: 's', generation: 1, sequence: 3, atMs: 9000, facts: { phase: 'playing', round: 2 } })
+    await flush()
+    assert.equal(jobs.length, 1, 'non-matching follow-up frame must stay quiet')
+    run.stop()
+  }
+
+  // 2. Explicit proactive: 'changes' enables ongoing commentary on revised frames (with Quiet still silent).
+  const ongoingPlan = compileModule(makeDoc('changes'))
+  const ongoingJobs: AdviserJob[] = []
+  let t2 = 0
+  const ongoing = createModuleRun({
+    plan: ongoingPlan, installationId: 'i', runId: 'r2', source: 'Connector', sourceId: 's2', generation: 1,
+    input: 'connector', mode: 'company', goal: '', now: () => t2, changed() {}, allowed: () => true,
+    externalAdviser: true,
+    adviser: {
+      async answer(job) {
+        ongoingJobs.push(job)
+        return { protocol: 1, kind: 'answer', runId: job.runId, jobId: job.jobId, snapshotId: job.snapshotId, revision: job.revision, text: 'Noted.' }
+      },
+    },
+  })
+  t2 = 1000; ongoing.receive({ runId: 'r2', sourceId: 's2', generation: 1, sequence: 1, atMs: 1000, facts: { phase: 'lobby', round: 1 } })
+  await flush()
+  assert.equal(ongoingJobs.length, 1)
+  t2 = 8000; ongoing.receive({ runId: 'r2', sourceId: 's2', generation: 1, sequence: 2, atMs: 8000, facts: { phase: 'playing', round: 1 } })
+  await flush()
+  assert.equal(ongoingJobs.length, 2)
+  ongoing.stop()
+})
+
+test('offlineRuleLines speaks the matched rule sampleLine directly when running offline without an AI model', async () => {
+  const plan = compileModule({
+    format: 'heysimp.module',
+    version: 2,
+    publisherId: 'acme.dev',
+    moduleId: 'offline-lines',
+    edition: '1.0.0',
+    hostVersions: [2],
+    capabilities: ['activity'],
+    title: 'Offline Lines',
+    summary: 'Uses rule sampleLine offline.',
+    recipe: {
+      reader: {
+        kind: 'facts',
+        version: 1,
+        inputs: ['sample', 'connector'],
+        fields: { status: { type: 'choice', values: ['fail', 'pass'] } },
+      },
+      context: 'Celebrate green builds.',
+      feedback: 'Short.',
+      rules: [{
+        id: 'green',
+        all: [{ field: 'status', op: 'changed' }, { field: 'status', op: 'eq', value: 'pass' }],
+        frequency: 'perOccurrence',
+        ttlMs: 5000,
+        sampleLine: 'Tests are green again!',
+      }],
+    },
+    examples: [{
+      name: 'Pass',
+      steps: [
+        { atMs: 0, facts: { status: 'fail' }, expect: [] },
+        { atMs: 1000, facts: { status: 'pass' }, expect: ['green'] },
+      ],
+    }],
+  })
+  let now = 0
+  const run = createModuleRun({
+    plan, installationId: 'i', runId: 'r3', source: 'Connector', sourceId: 's3', generation: 1,
+    input: 'connector', mode: 'company', goal: '', now: () => now, changed() {}, allowed: () => true,
+    offlineRuleLines: true,
+  })
+  now = 1000; run.receive({ runId: 'r3', sourceId: 's3', generation: 1, sequence: 1, atMs: 1000, facts: { status: 'fail' } })
+  await flush()
+  assert.equal(run.view().caption, undefined)
+  now = 2000; run.receive({ runId: 'r3', sourceId: 's3', generation: 1, sequence: 2, atMs: 2000, facts: { status: 'pass' } })
+  await flush()
+  assert.equal(run.view().caption, 'Tests are green again!')
+  run.stop()
+})
+
+test('proactive: rules suppresses board headline calls even with an insight analyzer and respects short rule ttlMs', async () => {
+  const bgDoc = JSON.parse(readFileSync('examples/match/battlegrounds.heymod', 'utf8'))
+  bgDoc.recipe.proactive = 'rules'
+  bgDoc.recipe.rules = [{
+    id: 'short-rule',
+    all: [{ field: 'phase', op: 'changed' }, { field: 'phase', op: 'eq', value: 'combat' }],
+    frequency: 'oncePerRun',
+    ttlMs: 2000,
+    sampleLine: 'Combat starting!',
+  }]
+  bgDoc.examples = [{
+    name: 'Combat',
+    steps: [
+      { atMs: 0, facts: { phase: 'recruit', hp: 30, turn: 1 }, expect: [] },
+      { atMs: 1000, facts: { phase: 'combat', hp: 30, turn: 1 }, expect: ['short-rule'] },
+    ],
+  }]
+  const plan = compileModule(bgDoc)
+  let clock = 0
+  const timers: { at: number; run: () => void; cancelled?: boolean }[] = []
+  const jobs: { job: AdviserJob; finish: (text: string) => void }[] = []
+  const run = createModuleRun({
+    plan, installationId: 'bg', runId: 'bg-rules', source: 'Power.log', sourceId: 's', generation: 1,
+    input: 'window', mode: 'company', goal: '', now: () => clock, changed() {}, allowed: () => true,
+    externalAdviser: true,
+    insight: () => ({ headline: 'Always has a board headline', notes: [], answer: () => undefined }),
+    schedule: (fn, ms) => {
+      const entry: { at: number; run: () => void; cancelled?: boolean } = { at: clock + ms, run: fn }
+      timers.push(entry)
+      return () => { entry.cancelled = true }
+    },
+    adviser: {
+      answer(job) {
+        return new Promise((resolve) => {
+          jobs.push({
+            job,
+            finish: (text) => resolve({
+              protocol: 1, kind: 'answer', runId: job.runId, jobId: job.jobId,
+              snapshotId: job.snapshotId, revision: job.revision, text,
+            }),
+          })
+        })
+      },
+    },
+  })
+
+  // Recruit frame has a board headline but matches no rule -> MUST NOT call external adviser.
+  clock = 1000
+  run.receive({ runId: 'bg-rules', sourceId: 's', generation: 1, sequence: 1, atMs: 1000, facts: { phase: 'recruit', hp: 30, turn: 1 } })
+  await flush()
+  assert.equal(jobs.length, 0)
+
+  // Combat frame matches the 2-second rule -> exactly 1 adviser call with remainingMs <= 2000.
+  clock = 2000
+  run.receive({ runId: 'bg-rules', sourceId: 's', generation: 1, sequence: 2, atMs: 2000, facts: { phase: 'combat', hp: 30, turn: 1 } })
+  await flush()
+  assert.equal(jobs.length, 1)
+  assert.ok(jobs[0].job.remainingMs <= 2000)
+
+  // Advance 10 seconds past the 2-second ttlMs: late reply MUST be rejected.
+  clock = 12000
+  for (const t of timers.filter((entry) => !entry.cancelled && entry.at <= clock)) t.run()
+  jobs[0].finish('Way too late!')
+  await flush()
+  assert.equal(run.view().caption, undefined)
+  run.stop()
+})

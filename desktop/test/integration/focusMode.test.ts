@@ -133,7 +133,7 @@ test('FocusSession without external adviser uses match-only fallbackChat with Bo
   const reply = await focus.reply('What is in the notes?');
   assert.equal(sentMessages.length, 1);
   const system = sentMessages[0]![0]!.content;
-  assert.match(system, /Game Focus Mode/);
+  assert.match(system, /Activity Focus Mode/);
   assert.match(system, /Brann Bronzebeard: Battlecries trigger twice/);
   assert.match(system, /Buy Brann this turn/);
   assert.deepEqual(reply, {
@@ -162,7 +162,7 @@ test('FocusSession saves Codex match summary on phase=end, resets for Game 2, an
   await new Promise((r) => setImmediate(r));
   assert.equal(focus.active, true);
   assert.equal(episodes.length, 1);
-  assert.match(episodes[0]!, /^\[Battlegrounds match\] Played Shudderwock Murlocs/);
+  assert.match(episodes[0]!, /^\[Battlegrounds session\] Played Shudderwock Murlocs/);
   assert.equal(lastSummaries.at(-1), summarizeReturn);
 
   // Game 2 starts, then ends with Codex offline -> deterministic fallback summary
@@ -171,7 +171,7 @@ test('FocusSession saves Codex match summary on phase=end, resets for Game 2, an
   focus.onModuleState(modState({ facts: { phase: 'end', turn: '9', tier: '4', hp: '0', players: '4' } }));
   await new Promise((r) => setImmediate(r));
   assert.equal(episodes.length, 2);
-  assert.match(episodes[1]!, /^\[Battlegrounds match\] Played Battlegrounds/);
+  assert.match(episodes[1]!, /^\[Battlegrounds session\] Session: Battlegrounds/);
   assert.match(episodes[1]!, /Brann Bronzebeard 2\/4/);
   assert.ok(buildDeterministicMatchSummary(modState(), ['Nice play']).includes('Nice play'));
 });
@@ -183,7 +183,58 @@ test('buildDeterministicMatchSummary works cleanly for non-Battlegrounds modules
     rows: { items: ['Infinity Edge', 'Phantom Dancer'] },
   });
   const summary = buildDeterministicMatchSummary(league, ['Take Baron after bot push.']);
-  assert.match(summary, /^Played League Coach \(kda 8\/2\/5, cs 185, gold 11200\)\./);
+  assert.match(summary, /^Session: League Coach \(kda 8\/2\/5, cs 185, gold 11200\)\./);
   assert.match(summary, /Final items: Infinity Edge, Phantom Dancer\./);
   assert.match(summary, /Take Baron after bot push\./);
+});
+
+test('FocusSession in offline mode never calls remote fallbackChat or saveEpisode', async () => {
+  let fallbackCalls = 0;
+  let episodeCalls = 0;
+  const asked: string[] = [];
+  const localSummaries: string[] = [];
+  const focus = new FocusSession({
+    askModule: async (msg) => {
+      asked.push(msg);
+      return { status: 'answered', answer: 'Local offline answer.' };
+    },
+    summarizeMatch: async () => '',
+    setLastMatchSummary: (s) => localSummaries.push(s),
+    fallbackChat: async () => {
+      fallbackCalls += 1;
+      return 'Should never touch remote Worker';
+    },
+    persona: () => ({ name: 'Alya', personality: 'Warm', userName: 'Anthony' }),
+    saveEpisode: async () => {
+      episodeCalls += 1;
+    },
+  });
+
+  focus.onModuleState(modState({
+    title: 'Cooking together',
+    hasExternalAdviser: false,
+    offline: true,
+    adviserLabel: 'Offline reader',
+    facts: { phase: 'prep', step: '2' },
+    rows: {},
+  }));
+  const reply = await focus.reply('What step is next?');
+  assert.deepEqual(asked, ['What step is next?']);
+  assert.equal(fallbackCalls, 0);
+  assert.deepEqual(reply, { text: 'Local offline answer.', emotion: 'neutral' });
+  const liveReply = focus.asLiveTalkReply('What step is next?');
+  assert.equal(liveReply?.offline, true);
+
+  focus.onModuleState(modState({
+    title: 'Cooking together',
+    hasExternalAdviser: false,
+    offline: true,
+    facts: { phase: 'end', step: '5' },
+    rows: {},
+  }));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(episodeCalls, 0);
+  // Offline summaries stay strictly inside FocusSession and are never pushed to shared host adviser context.
+  assert.deepEqual(localSummaries, []);
+  assert.match(focus.summary, /^Session: Cooking together/);
 });

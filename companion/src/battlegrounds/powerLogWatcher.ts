@@ -33,6 +33,70 @@ export function hearthstoneLogConfigPath(platform: NodeJS.Platform = process.pla
   return undefined
 }
 
+export interface HearthstoneLogConfigStatus {
+  readonly logConfigPath?: string
+  readonly clientConfigPath?: string
+  readonly logConfigured: boolean
+  readonly limitLifted: boolean
+  readonly configured: boolean
+}
+
+/** Read-only check of whether Hearthstone's log.config and client.config already allow unbounded Power.log output. */
+export function inspectHearthstoneLogConfig(
+  configPath = hearthstoneLogConfigPath(),
+  clientConfigPath?: string,
+): HearthstoneLogConfigStatus {
+  let logConfigured = false
+  if (configPath && existsSync(configPath)) {
+    try {
+      const lines = readFileSync(configPath, 'utf8').split(/\r?\n/)
+      const startIdx = lines.findIndex(line => /^\[Power\]\s*$/i.test(line.trim()))
+      if (startIdx >= 0) {
+        let endIdx = lines.length
+        for (let i = startIdx + 1; i < lines.length; i++) {
+          if (/^\s*\[[^\]]+\]\s*$/.test(lines[i])) {
+            endIdx = i
+            break
+          }
+        }
+        const section = lines.slice(startIdx, endIdx).join('\n')
+        logConfigured = /LogLevel\s*=\s*1\b/i.test(section)
+          && /FilePrinting\s*=\s*true\b/i.test(section)
+          && /Verbose\s*=\s*true\b/i.test(section)
+      }
+    } catch {
+      logConfigured = false
+    }
+  }
+  let limitLifted = !clientConfigPath
+  if (clientConfigPath && existsSync(clientConfigPath)) {
+    try {
+      const lines = readFileSync(clientConfigPath, 'utf8').split(/\r?\n/)
+      const startIdx = lines.findIndex(line => /^\[Log\]\s*$/i.test(line.trim()))
+      if (startIdx >= 0) {
+        let endIdx = lines.length
+        for (let i = startIdx + 1; i < lines.length; i++) {
+          if (/^\s*\[[^\]]+\]\s*$/.test(lines[i])) {
+            endIdx = i
+            break
+          }
+        }
+        const sectionLines = lines.slice(startIdx, endIdx)
+        limitLifted = sectionLines.some(line => /^\s*FileSizeLimit\.Int\s*=\s*-1\s*$/i.test(line))
+      }
+    } catch {
+      limitLifted = false
+    }
+  }
+  return {
+    ...(configPath ? { logConfigPath: configPath } : {}),
+    ...(clientConfigPath ? { clientConfigPath } : {}),
+    logConfigured,
+    limitLifted,
+    configured: logConfigured && limitLifted,
+  }
+}
+
 /** Ensure `[Power]` with FilePrinting=true and Verbose=true is enabled in Hearthstone's log.config. */
 export function ensureHearthstoneLogConfig(
   configPath = hearthstoneLogConfigPath(),
@@ -269,6 +333,8 @@ export interface PowerLogWatchOptions {
   logsDir?: string
   configPath?: string
   clientConfigPath?: string
+  /** When false, never modify Hearthstone's log.config or client.config automatically. Defaults to true for standalone usage. */
+  autoConfigure?: boolean
   pollMs?: number
   debounceMs?: number
   /** Ignore initial backfill when the newest Power.log has not been written in this long (default 10 min; 0 disables). */
@@ -345,11 +411,22 @@ export function watchPowerLog(options: PowerLogWatchOptions) {
   let emitTimer: ReturnType<typeof setTimeout> | undefined
   let pollTimer: ReturnType<typeof setInterval> | undefined
 
-  const configResult = ensureHearthstoneLogConfig(options.configPath ?? hearthstoneLogConfigPath())
+  const autoConfigure = options.autoConfigure !== false
+  const resolvedConfigPath = options.configPath ?? hearthstoneLogConfigPath()
   let resolvedLogsDir = options.logsDir ?? findHearthstoneLogsDir()
-  const clientConfigResult = ensureHearthstoneClientConfig(
-    options.clientConfigPath ?? hearthstoneClientConfigPath(resolvedLogsDir),
-  )
+  const resolvedClientConfigPath = options.clientConfigPath ?? hearthstoneClientConfigPath(resolvedLogsDir)
+  const configResult = autoConfigure
+    ? ensureHearthstoneLogConfig(resolvedConfigPath)
+    : (() => {
+        const status = inspectHearthstoneLogConfig(resolvedConfigPath, resolvedClientConfigPath)
+        return { path: resolvedConfigPath, enabled: status.logConfigured, changed: false }
+      })()
+  const clientConfigResult = autoConfigure
+    ? ensureHearthstoneClientConfig(resolvedClientConfigPath)
+    : (() => {
+        const status = inspectHearthstoneLogConfig(resolvedConfigPath, resolvedClientConfigPath)
+        return { path: resolvedClientConfigPath, enabled: status.limitLifted, changed: false }
+      })()
 
   function truncatedMessage(): string {
     return clientConfigResult.enabled

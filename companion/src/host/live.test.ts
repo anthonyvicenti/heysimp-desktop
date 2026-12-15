@@ -74,6 +74,7 @@ test('IPC accepts user-initiated agents (Codex, Claude Code, Antigravity), BYOK,
   assert.ok(!isLiveAction({ ...connect, localOnly: false }))
   assert.ok(isLiveAction({ type: 'local' }))
   assert.ok(isLiveAction({ type: 'refreshWindows' }))
+  assert.ok(isLiveAction({ type: 'enablePowerLog' }))
   assert.ok(isLiveAction({ type: 'byok', url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini', apiKey: 'sk-1' }))
   assert.ok(!isLiveAction({ type: 'byok', url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' }))
   assert.ok(isLiveAction({ type: 'confirm', peer: '0123abcd' }))
@@ -405,4 +406,194 @@ test('a disconnected helper cancels model discovery and a late result cannot pop
   assert.match(f.view().message!, /Pairing ended before access was granted/)
   await f.act({ type: 'local' })
   assert.deepEqual(f.view().models, [])
+})
+
+test('persona sharing off blocks desktop character and userName across account, BYOK, and agent advisers', async t => {
+  const cooking = JSON.parse(readFileSync('examples/cooking/cooking.heymod', 'utf8'))
+  cooking.recipe.reader.inputs.push('connector')
+  const cookingPlan = compileModule(cooking)
+  const identity = {
+    name: 'SecretChar99',
+    personality: 'lovesSecretGardens99',
+    speakingStyle: 'whispers99',
+    userName: 'SecretUser99',
+  }
+
+  for (const provider of ['account', 'byok', 'agent'] as const) {
+    for (const share of [false, true]) {
+      if (provider === 'agent' && share) continue
+      const captured: string[] = []
+      let session: ReturnType<typeof adviserSession> | undefined
+      const setup = prepareActivity({
+        localOnly: () => false,
+        changed() {},
+        lost: denied,
+        local: {} as unknown as ActivityTools['local'],
+        voice: () => undefined,
+        playback: denied,
+        character: () => ({ id: 'default', name: 'Default', role: 'Friend', opening: '', personality: '' }),
+        desktopCharacter: () => identity,
+        connectorFor: () => ({ label: 'Mock', path: 'unused', size: 1, sha256: '0'.repeat(64) }),
+        accountChat: () => ({
+          label: 'Mock account',
+          async chat(messages) {
+            captured.push(JSON.stringify(messages))
+            return 'Reply.'
+          },
+        }),
+        equipment: {
+          distDir: process.cwd(),
+          electron: {
+            app: { isPackaged: false, getVersion: () => '0.5.25' },
+            clipboard: { writeText() {} },
+            nativeImage: { createFromBuffer: denied },
+            BrowserWindow: { getAllWindows: () => [] },
+            desktopCapturer: { async getSources() { return [] } },
+          },
+        } as unknown as ActivityTools['equipment'],
+      }, { runId: 'privacy-run', generation: 1, installationId: 'cook', plan: cookingPlan }, async options => {
+        session = adviserSession(options)
+        return { ...session, args: ['000000000000000000000001', 'codex'] }
+      }, async (_url, request) => {
+        captured.push(String(request?.body ?? ''))
+        return Response.json({ choices: [{ message: { role: 'assistant', content: 'Reply.' } }] })
+      })
+      t.after(() => setup.release())
+
+      if (provider === 'account') {
+        await setup.act({ type: 'account' })
+      } else if (provider === 'byok') {
+        await setup.act({ type: 'byok', url: 'https://example.invalid/v1', model: 'example', apiKey: 'mock' })
+      } else {
+        await setup.act({ type: 'connect', client: 'Codex', scope: 'activity' })
+        const peer = session!.attach()
+        await session!.call(peer, 'activity_request', { installationId: 'cook', mode: 'quiet' })
+        await setup.act({ type: 'confirm', peer })
+      }
+
+      const offer = await setup.act({ type: 'choose', input: 'connector', model: '', speech: false, persona: share })
+      assert.equal(offer?.status, 'pending')
+      const personaRoute = offer?.routes.find(r => r.operation === 'persona')
+      assert.equal(Boolean(personaRoute), share)
+      if (share) assert.ok(personaRoute?.fields.includes('userName'))
+
+      const { active } = setup.begin('quiet', '', () => {})
+      try {
+        if (provider === 'agent') {
+          const pendingAsk = active.askDirect('Ready?')
+          const peer = session!.state().peer!
+          const next = await session!.call(peer, 'activity_next', { runId: 'privacy-run', waitMs: 0 })
+          captured.push(JSON.stringify(next))
+          assert.ok(record(next) && next.status === 'job' && record(next.job))
+          await session!.shortReply(peer, { jobId: String(next.job.jobId), text: 'Ready.' })
+          await pendingAsk
+        } else {
+          const answer = await active.askDirect('Ready?')
+          assert.equal(answer.status, 'answered')
+        }
+      } finally {
+        active.stop()
+        if (provider === 'agent' && session?.state().peer) {
+          await session.call(session.state().peer!, 'activity_stop', { runId: 'privacy-run' })
+        }
+        await setup.release()
+      }
+
+      const payload = captured.join('\n')
+      if (!share) {
+        for (const value of Object.values(identity)) {
+          assert.equal(payload.includes(value), false, `${provider} leaked ${value} with persona off`)
+        }
+      } else {
+        assert.ok(payload.includes(identity.name))
+        assert.ok(payload.includes(identity.userName))
+      }
+    }
+  }
+})
+
+test('offline generic connector module speaks rule sampleLine instead of Hearthstone fallback copy', async t => {
+  const genericDoc = {
+    format: 'heysimp.module',
+    version: 2,
+    publisherId: 'acme.dev',
+    moduleId: 'test-runner',
+    edition: '1.0.0',
+    hostVersions: [2],
+    capabilities: ['activity'],
+    title: 'Green Again',
+    summary: 'Celebrates passing tests.',
+    recipe: {
+      reader: {
+        kind: 'facts',
+        version: 1,
+        inputs: ['sample', 'connector'],
+        fields: { status: { type: 'choice', values: ['fail', 'pass'] } },
+      },
+      context: 'Celebrate once when failing tests pass.',
+      feedback: 'Keep it brief.',
+      rules: [{
+        id: 'green-again',
+        all: [{ field: 'status', op: 'changed' }, { field: 'status', op: 'eq', value: 'pass' }],
+        frequency: 'perOccurrence',
+        ttlMs: 5000,
+        sampleLine: 'All tests are green again!',
+      }],
+    },
+    examples: [{
+      name: 'Red to green',
+      steps: [
+        { atMs: 0, facts: { status: 'fail' }, expect: [] },
+        { atMs: 1000, facts: { status: 'pass' }, expect: ['green-again'] },
+      ],
+    }],
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'hs-offline-conn-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const connPath = join(dir, 'green-connector.mjs')
+  const { writeFileSync } = await import('node:fs')
+  writeFileSync(connPath, `
+    import { createInterface } from 'node:readline'
+    const emit = (o) => process.stdout.write(JSON.stringify({ protocol: 1, ...o }) + '\\n')
+    emit({ type: 'ready', name: 'Green', version: '1.0.0' })
+    const rl = createInterface({ input: process.stdin })
+    rl.on('line', (l) => {
+      const m = JSON.parse(l)
+      if (m.type === 'start') {
+        emit({ type: 'frame', sequence: 1, atMs: Date.now(), facts: { status: 'fail' } })
+        setTimeout(() => emit({ type: 'frame', sequence: 2, atMs: Date.now() + 100, facts: { status: 'pass' } }), 30)
+      }
+      if (m.type === 'stop') process.exit(0)
+    })
+  `, 'utf8')
+  const genericPlan = compileModule(genericDoc)
+  const setup = prepareActivity({
+    localOnly: () => true,
+    changed() {},
+    lost: denied,
+    local: {} as unknown as ActivityTools['local'],
+    voice: () => undefined,
+    playback: denied,
+    character: () => ({ id: 'nova', name: 'Nova', role: 'Friend', opening: '', personality: '' }),
+    connectorFor: () => ({ label: 'green-connector.mjs', path: connPath, size: 1, sha256: '0'.repeat(64) }),
+  }, { runId: 'offline-generic', generation: 1, installationId: 'green', plan: genericPlan })
+  t.after(() => setup.release())
+
+  await setup.act({ type: 'local' })
+  await setup.act({ type: 'choose', input: 'connector', model: '', speech: false, persona: false })
+  const { active, start } = setup.begin('company', '', () => {})
+  t.after(() => active.stop())
+  assert.equal(setup.details().offline, true)
+  start()
+
+  // Wait for the pass frame to trigger the matched rule's sampleLine directly.
+  for (let i = 0; i < 40 && active.view().caption !== 'All tests are green again!'; i++) {
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  assert.equal(active.view().caption, 'All tests are green again!')
+
+  const askRes = await active.askDirect('Why did it fail?')
+  assert.equal(askRes.status, 'answered')
+  assert.doesNotMatch(askRes.answer ?? '', /card|level/i)
+  assert.match(askRes.answer ?? '', /No AI adviser is connected/i)
 })

@@ -18,6 +18,7 @@ import {
   ensureHearthstoneLogConfig,
   findHearthstoneLogsDir,
   hearthstoneClientConfigPath,
+  inspectHearthstoneLogConfig,
   watchPowerLog,
 } from '../battlegrounds/powerLogWatcher.ts'
 import { boardPrompt, inspectBoard } from '../battlegrounds/vision.ts'
@@ -49,7 +50,7 @@ export interface ActivityTools {
   voice(): Voice | undefined
   hasDesktopVoice?(): boolean
   desktopCharacter?(): DesktopPersona | null
-  lastMatchSummary?(): string | undefined
+  lastMatchSummary?(scope?: { installationId: string; offline: boolean; destination: string }): string | undefined
   connectorFor?(installationId: string, qualifiedId: string): InstalledConnector | undefined
   accountChat?(): { label: string; chat: AccountChatFn } | null
   byokStore?: ByokStore
@@ -161,6 +162,8 @@ export function prepareActivity(
   let models: string[] = []
   let detectedWindows: string[] = []
   let powerLogFound = false
+  let powerLogConfigured = false
+  let powerLogOptIn = false
   let usePowerLog = false
   let useConnector = false
   let powerLogHandle: ReturnType<typeof watchPowerLog> | undefined
@@ -192,13 +195,8 @@ export function prepareActivity(
       const logsDir = findHearthstoneLogsDir()
       const clientCfgPath = hearthstoneClientConfigPath(logsDir)
       powerLogFound = Boolean(logsDir)
-      if (logsDir || clientCfgPath) {
-        const logCfg = ensureHearthstoneLogConfig()
-        const clientCfg = ensureHearthstoneClientConfig(clientCfgPath)
-        if ((logCfg.changed || clientCfg.changed) && !message) {
-          message = 'Configured Hearthstone Power.log (and lifted its 10 MB limit) — restart Hearthstone once if it is already open.'
-        }
-      }
+      const status = inspectHearthstoneLogConfig(undefined, clientCfgPath)
+      powerLogConfigured = status.configured
     }
     if (!equipment || !target?.windows?.length || !support().available) {
       detectedWindows = []
@@ -268,7 +266,13 @@ export function prepareActivity(
       mode: selectedMode(),
       moduleId: plan.qualifiedId,
       builtInReader: battlegrounds,
-      ...(battlegrounds && { powerLog: { logsFound: powerLogFound } }),
+      ...(battlegrounds && {
+        powerLog: {
+          logsFound: powerLogFound,
+          configured: powerLogConfigured,
+          needsConfig: !powerLogConfigured,
+        },
+      }),
       ...(access.inputs.includes('connector') && conn && {
         connector: {
           available: true,
@@ -373,8 +377,11 @@ export function prepareActivity(
       routes.push({ operation: 'capture', destination: device, fields: [key.input] })
       if (!usePowerLog && !useConnector) routes.push({ operation: 'images', destination: reader, fields: ['pixels'] })
     }
-    if (!agent && (accountChoice || byokChoice || key.model) && key.persona)
-      routes.push({ operation: 'persona', destination, fields: ['name', 'role', 'personality'] })
+    if (!agent && (accountChoice || byokChoice || key.model) && key.persona) {
+      const personaFields = ['name', 'role', 'personality']
+      if (tools.desktopCharacter?.()?.userName?.trim()) personaFields.push('userName')
+      routes.push({ operation: 'persona', destination, fields: personaFields })
+    }
     if (!agent && (accountChoice || byokChoice || key.model) && references.length)
       routes.push({ operation: 'research', destination, fields: ['dated notes'] })
     if (voice)
@@ -413,7 +420,7 @@ export function prepareActivity(
   async function act(action: LiveAction) {
     if (waiting || signal.aborted || chosen) return
     const mode = selectedMode()
-    if (['check', 'choose', 'refreshWindows'].includes(action.type) && !mode) return
+    if (['check', 'choose', 'refreshWindows', 'enablePowerLog'].includes(action.type) && !mode) return
     const setupSignal = choice ? AbortSignal.any([signal, choice.controller.signal]) : signal
     message = undefined
     waiting = true
@@ -472,6 +479,29 @@ export function prepareActivity(
         case 'refreshWindows':
           await scanTargetWindows()
           return
+        case 'enablePowerLog': {
+          if (!battlegrounds) return
+          const logsDir = findHearthstoneLogsDir()
+          const clientCfgPath = hearthstoneClientConfigPath(logsDir)
+          powerLogFound = Boolean(logsDir)
+          const logCfg = ensureHearthstoneLogConfig()
+          const clientCfg = ensureHearthstoneClientConfig(clientCfgPath)
+          const status = inspectHearthstoneLogConfig(undefined, clientCfgPath)
+          powerLogConfigured = status.configured
+          powerLogOptIn = true
+          if (logCfg.changed || clientCfg.changed) {
+            const edits = [
+              logCfg.changed ? 'log.config ([Power])' : '',
+              clientCfg.changed ? 'client.config (FileSizeLimit.Int=-1)' : '',
+            ].filter(Boolean).join(' and ')
+            message = `Enabled Hearthstone Power.log in ${edits} — restart Hearthstone once if it is already open.`
+          } else if (status.configured) {
+            message = 'Hearthstone Power.log is already configured.'
+          } else {
+            message = 'Could not update Hearthstone log settings automatically. You can still watch the window instead.'
+          }
+          return
+        }
         case 'confirm':
           if (choice || !agent) return
           if (pendingPeer() !== action.peer) {
@@ -607,7 +637,7 @@ export function prepareActivity(
               : useConnector
                 ? `${target?.name || title} · ${moduleConnector()?.label || 'Connector'}`
                 : (selection?.label ?? (image ? 'Selected screenshot' : title + ' · Sample replay')),
-            muted: !voice && !tools.hasDesktopVoice?.(),
+            muted: !voice && (choice?.provider === 'local' || !tools.hasDesktopVoice?.()),
             status: 'pending' as const,
             routes,
             limits:
@@ -737,19 +767,28 @@ export function prepareActivity(
       } : undefined,
       extraContext: usePowerLog || useConnector ? () => latestExtraContext : undefined,
       extraNotes: usePowerLog || useConnector ? () => latestConnectorNotes : undefined,
-      persona: tools.desktopCharacter,
-      lobbyContext: tools.lastMatchSummary,
+      persona: persona
+        ? () => (allowed('persona', ['name', 'role', 'personality']) ? (tools.desktopCharacter?.() ?? null) : null)
+        : undefined,
+      lobbyContext: () => tools.lastMatchSummary?.({
+        installationId,
+        offline: choice?.provider === 'local',
+        destination: agent ? agent.args[1] : accountChoice ? 'heysimp' : byokChoice ? 'api:' + byokChoice.summary.host : 'local',
+      }),
       replyLimit: persistent ? undefined : 60,
       untilDisconnect: persistent ? signal : undefined,
       externalAdviser: !!(agent || byokChoice || accountChoice),
-      muted: !voice && !tools.hasDesktopVoice?.(),
+      offlineRuleLines: !adviser,
+      muted: !voice && (choice?.provider === 'local' || !tools.hasDesktopVoice?.()),
       adviser: adviser ?? {
         async answer(job) {
           return {
             protocol: 1, runId, jobId: job.jobId, snapshotId: job.snapshotId, revision: job.revision,
             questionId: job.kind === 'question' ? job.questionId : undefined,
             kind: job.kind === 'question' ? 'insufficient' : 'answer',
-            text: 'Ask who looks ahead, what a card does, which offer to take or when to level.',
+            text: battlegrounds
+              ? 'Ask who looks ahead, what a card does, which offer to take or when to level.'
+              : 'No AI adviser is connected. Connect an AI or local Ollama model to ask open questions.',
           }
         },
       },
@@ -826,12 +865,15 @@ export function prepareActivity(
         const canReadLog = () => allowed('capture', [input])
         const connectorScript = moduleConnector()?.path
           ?? (equipment?.distDir ? join(equipment.distDir, 'battlegrounds-connector.cjs') : '')
-        if (connectorScript && existsSync(connectorScript)) {
+        // Only run an external Power.log connector when Hearthstone logging is already configured or explicitly opted in,
+        // so legacy connector builds can never silently modify log.config / client.config without user consent.
+        if (connectorScript && existsSync(connectorScript) && (powerLogOptIn || powerLogConfigured)) {
           connectorHandle = startConnector({
             scriptPath: connectorScript,
             runId,
             sourceId,
             generation,
+            config: { autoConfigure: powerLogOptIn },
             now,
             allowed: canReadLog,
             deliver(candidate, meta) {
@@ -870,6 +912,7 @@ export function prepareActivity(
           runId,
           sourceId,
           generation,
+          autoConfigure: powerLogOptIn,
           now,
           allowed: canReadLog,
           deliver(candidate, extraContext) {
@@ -1034,8 +1077,9 @@ export function prepareActivity(
       canChoosePicture: !!nextPicture && !waiting,
       adviserLabel: adviserLabel(),
       externalAdviser: Boolean(agent || choice?.provider === 'byok' || choice?.provider === 'account'),
+      offline: choice?.provider === 'local',
       framesRead,
-      hasDesktopVoice: Boolean(tools.hasDesktopVoice?.()),
+      hasDesktopVoice: choice?.provider !== 'local' && Boolean(tools.hasDesktopVoice?.()),
     }),
   }
 }

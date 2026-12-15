@@ -208,12 +208,16 @@ export class LiveTalk {
       }
       if (!wanted()) return;
       this.deps.microphone(true);
+      const offlineTurns = new WeakSet<AbortSignal>();
       this.runner.start({
         answered: (turn) => this.deps.answered(turn),
         reply: (options, asked) => {
           if (asked && this.deps.focusReply) {
-            const focused = this.deps.focusReply(options.message ?? '', options.signal);
-            if (focused) return focused;
+            const focused = this.deps.focusReply(options.message ?? '', options.signal) as (Replying & { offline?: boolean }) | null;
+            if (focused) {
+              if (focused.offline && options.signal) offlineTurns.add(options.signal);
+              return focused;
+            }
           }
           // A turn of theirs goes to the router as it came from the call, with the words it carries.
           const messageNote = asked ? this.deps.route(options.message ?? '', asked) : undefined;
@@ -225,8 +229,10 @@ export class LiveTalk {
             ...(messageNote ? { messageNote } : {}),
           });
         },
-        speak: (text: string, emotion: Emotion, signal: AbortSignal) =>
-          speakLine(core.worker, this.deps.voice(), text, { feature: 'call', emotion, signal }),
+        speak: (text: string, emotion: Emotion, signal: AbortSignal) => {
+          if (offlineTurns.has(signal)) return Promise.reject(new Error('Offline activity captions only.'));
+          return speakLine(core.worker, this.deps.voice(), text, { feature: 'call', emotion, signal });
+        },
         canStart: async () => undefined,
         addCall: (ended) => core.store.addCall(characterId, ended),
         readDue: () => void core.readDue().catch(() => []),

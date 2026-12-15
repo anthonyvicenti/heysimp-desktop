@@ -15,7 +15,9 @@ export interface Starter {
   id: string
   title: string
   edition?: string
+  repo?: string
   read(): Uint8Array
+  readConnector?(): StagedConnector | undefined
 }
 
 /** Only offer an in-place update for a single local copy. Catalog editions
@@ -28,7 +30,9 @@ export function starterUpdate(starter: Starter, installed: ModulesView['installe
 
 function errorMessage(error: unknown) {
   if (error instanceof PackError) return error.message
-  if (error instanceof Error && !('code' in error) && !/[/\\]/.test(error.message)) return error.message
+  if (error instanceof Error && !('code' in error) && !/[\\]|(?:^|\s)\/|^[a-zA-Z]:/.test(error.message)) {
+    return error.message
+  }
   return 'Could not read or save the module. Check the file and available storage.'
 }
 
@@ -38,8 +42,17 @@ export function activityManager(
   changed: () => void,
   dialogs?: Files,
   tools?: Omit<ActivityTools, 'lost' | 'changed'> & {
-    saveConnector?(installationId: string, staged: StagedConnector): void
+    stageConnector?(installationId: string, staged: StagedConnector): void
+    commitConnector?(installationId: string, preservePrevious?: boolean): void
+    abortConnector?(installationId: string): void
+    saveConnector?(installationId: string, staged: StagedConnector, preservePrevious?: boolean): void
+    clearConnector?(installationId: string, preservePrevious?: boolean): void
+    peekPreviousConnector?(installationId: string): import('../contracts/index.ts').ConnectorInfo | undefined
+    rollbackConnector?(installationId: string): void
     removeConnector?(installationId: string): void
+    setOriginRepo?(installationId: string, repoSlug: string): void
+    getOriginRepo?(installationId: string): string | undefined
+    removeOriginRepo?(installationId: string): void
   },
 ) {
   let setup: ReturnType<typeof prepareActivity> | undefined
@@ -49,6 +62,7 @@ export function activityManager(
   let pin: ReturnType<ModuleLibrary['pin']> | undefined
   let notice: string | undefined
   let pendingConnector: StagedConnector | undefined
+  let pendingOriginRepo: string | undefined
   let fields: RunView['fieldTypes']
   let generation = 0
   let routes: ActivityRoute[] = []
@@ -77,7 +91,15 @@ export function activityManager(
         },
       }
     })
-    const review = state.review && pendingConnector && state.review.operation !== 'remove'
+    let rollbackConnector: import('../contracts/index.ts').ConnectorInfo | undefined
+    if (state.review?.operation === 'rollback' && state.review.installationId) {
+      try {
+        rollbackConnector = tools?.peekPreviousConnector?.(state.review.installationId)
+      } catch {
+        rollbackConnector = undefined
+      }
+    }
+    const review = state.review && pendingConnector && state.review.operation !== 'remove' && state.review.operation !== 'rollback'
       ? {
           ...state.review,
           connector: {
@@ -88,7 +110,9 @@ export function activityManager(
             ...(pendingConnector.devSourceDir ? { devFolder: true } : {}),
           },
         }
-      : state.review
+      : state.review && rollbackConnector
+        ? { ...state.review, connector: rollbackConnector }
+        : state.review
     return {
       installed,
       ...(review ? { review } : {}),
@@ -100,6 +124,7 @@ export function activityManager(
         ...(running && details?.canChoosePicture && { canChoosePicture: true }),
         ...(running && details?.adviserLabel && { adviserLabel: details.adviserLabel }),
         ...(running && details?.externalAdviser && { externalAdviser: true }),
+        ...((!live || details?.offline) && { offline: true }),
         ...(running && typeof details?.framesRead === 'number' && { framesRead: details.framesRead }),
         fieldTypes: fields,
         captionsOnly: !routes.some((r) => r.operation === 'voice') && !details?.hasDesktopVoice,
@@ -140,21 +165,51 @@ export function activityManager(
     if (review) library.cancel(review.reviewId)
     if (offer || setup) stop()
     pendingConnector = undefined
+    pendingOriginRepo = undefined
     notice = undefined
   }
-  function preview(bytes: Uint8Array, id?: string, connector?: StagedConnector) {
+  function findLocalTarget(bytes: Uint8Array, opts?: { strictExisting?: boolean; originRepo?: string }): string | undefined {
+    try {
+      const parsedDoc = parseDocument(bytes)
+      if (parsedDoc.version !== 2) return undefined
+      const qualifiedId = `${parsedDoc.publisherId}.${parsedDoc.moduleId}`
+      const existingLocal = library.state().installed.filter(
+        (item) => item.origin === 'local' && item.qualifiedId === qualifiedId,
+      )
+      if (existingLocal.length !== 1) return undefined
+      const candidate = existingLocal[0]
+      if (opts?.originRepo) {
+        const recordedRepo = tools?.getOriginRepo?.(candidate.installationId)
+        if (recordedRepo && recordedRepo.toLowerCase() !== opts.originRepo.toLowerCase()) {
+          throw Error(`Already installed from ${recordedRepo}. Remove it before installing the same module ID from ${opts.originRepo}.`)
+        }
+      }
+      if (opts?.strictExisting || compareEditions(parsedDoc.edition, candidate.edition) > 0) {
+        return candidate.installationId
+      }
+    } catch (err) {
+      if (opts?.originRepo && err instanceof Error && /Already installed from/.test(err.message)) {
+        throw err
+      }
+      /* let library.preview surface validation errors */
+    }
+    return undefined
+  }
+  function preview(bytes: Uint8Array, id?: string, connector?: StagedConnector, originRepo?: string) {
     notice = undefined
     pendingConnector = connector
+    pendingOriginRepo = originRepo
     try {
       library.preview(bytes, id)
     } catch (error) {
       pendingConnector = undefined
+      pendingOriginRepo = undefined
       notice = errorMessage(error)
     }
   }
   function reviewFile(bytes: Uint8Array) {
     if (parseDocument(bytes).version !== 2) return false
-    preview(bytes)
+    preview(bytes, findLocalTarget(bytes))
     return true
   }
   function propose(installationId: string, configure = false) {
@@ -261,7 +316,11 @@ export function activityManager(
           const owner = ++selection
           const path = await dialogs?.choose('setup')
           if (owner !== selection || closed) return
-          if (path) preview(readModuleFile(path), 'installationId' in action ? action.installationId : undefined)
+          if (path) {
+            const bytes = readModuleFile(path)
+            const target = 'installationId' in action ? action.installationId : findLocalTarget(bytes)
+            preview(bytes, target)
+          }
           break
         }
         case 'importFolder': {
@@ -269,18 +328,7 @@ export function activityManager(
           const folder = await dialogs?.choose('project')
           if (owner !== selection || closed || !folder) return
           const loaded = readLocalModuleFolder(folder)
-          const parsedDoc = parseDocument(loaded.heymodBytes)
-          const existingLocal = parsedDoc.version === 2
-            ? library.state().installed.filter(
-                (item) => item.origin === 'local'
-                  && item.qualifiedId === `${parsedDoc.publisherId}.${parsedDoc.moduleId}`,
-              )
-            : []
-          const updateTarget = existingLocal.length === 1 && parsedDoc.version === 2
-            && compareEditions(parsedDoc.edition, existingLocal[0].edition) > 0
-            ? existingLocal[0].installationId
-            : undefined
-          preview(loaded.heymodBytes, updateTarget, loaded.connector)
+          preview(loaded.heymodBytes, findLocalTarget(loaded.heymodBytes), loaded.connector)
           if (loaded.connector) {
             notice = `Loaded local module folder with executable connector (${loaded.connector.name}). Review permissions below before installing.`
           }
@@ -324,18 +372,27 @@ export function activityManager(
               source: `${fetched.repo.slug}${fetched.releaseTag ? `@${fetched.releaseTag}` : ''}`,
             }
           }
-          preview(fetched.bytes, undefined, stagedConnector)
-          if (stagedConnector) {
+          preview(fetched.bytes, findLocalTarget(fetched.bytes, { strictExisting: true, originRepo: fetched.repo.slug }), stagedConnector, fetched.repo.slug)
+          if (stagedConnector && library.state().review) {
             notice = `Found GitHub release with executable connector (${stagedConnector.name}). Review permissions below before installing.`
           }
           break
         }
         case 'remove':
+          pendingConnector = undefined
+          pendingOriginRepo = undefined
+          library.review(action.installationId, action.type)
+          break
         case 'rollback':
+          pendingConnector = undefined
+          pendingOriginRepo = undefined
+          // Refuse rollback upfront if the previous edition's connector backup is missing or damaged.
+          tools?.peekPreviousConnector?.(action.installationId)
           library.review(action.installationId, action.type)
           break
         case 'cancel':
           pendingConnector = undefined
+          pendingOriginRepo = undefined
           library.cancel(action.reviewId)
           break
         case 'install': {
@@ -343,12 +400,61 @@ export function activityManager(
           const operation = reviewState?.operation
           const targetId = reviewState?.installationId
           const connectorToSave = pendingConnector
+          const originRepoToSave = pendingOriginRepo
+          if (operation === 'rollback' && targetId) {
+            // Re-verify backup integrity right before confirming so a deleted backup never reverts only the manifest.
+            tools?.peekPreviousConnector?.(targetId)
+          }
+          if (connectorToSave && targetId && (operation === 'install' || operation === 'update')) {
+            // Stage and verify connector bytes before committing the manifest.
+            // Keep pendingConnector & pendingOriginRepo intact on failure so retrying the open review preserves approval.
+            tools?.stageConnector?.(targetId, connectorToSave)
+          }
+          let installedId: string
+          try {
+            installedId = library.confirm(action.reviewId)
+          } catch (confirmErr) {
+            if (connectorToSave && targetId) tools?.abortConnector?.(targetId)
+            throw confirmErr
+          }
+          // Manifest is now committed (review consumed): clear staged review state and apply matching connector transition.
           pendingConnector = undefined
-          const installedId = library.confirm(action.reviewId)
-          if (operation === 'remove' && targetId) {
-            tools?.removeConnector?.(targetId)
-          } else if (connectorToSave) {
-            tools?.saveConnector?.(installedId, connectorToSave)
+          pendingOriginRepo = undefined
+          try {
+            if (operation === 'remove' && targetId) {
+              tools?.removeConnector?.(targetId)
+              tools?.removeOriginRepo?.(targetId)
+            } else if (operation === 'rollback' && targetId) {
+              tools?.rollbackConnector?.(targetId)
+            } else if (connectorToSave) {
+              if (tools?.stageConnector && tools?.commitConnector && targetId === installedId) {
+                tools.commitConnector(installedId, operation === 'update')
+              } else {
+                tools?.saveConnector?.(installedId, connectorToSave, operation === 'update')
+              }
+            } else if (operation === 'update') {
+              tools?.clearConnector?.(installedId, true)
+            } else if (operation === 'install') {
+              tools?.clearConnector?.(installedId, false)
+            }
+          } catch (connectorErr) {
+            if (targetId) tools?.abortConnector?.(targetId)
+            // commitStaged/save/rollback guarantee prior active connector files remain untouched on error.
+            // Revert only the just-committed manifest so the last working (manifest, connector) pair stays intact!
+            try {
+              if (operation === 'update') {
+                const rb = library.review(installedId, 'rollback')
+                library.confirm(rb.reviewId)
+              } else if (operation === 'install') {
+                const rm = library.review(installedId, 'remove')
+                library.confirm(rm.reviewId)
+                tools?.removeConnector?.(installedId)
+              }
+            } catch { /* best-effort manifest restore */ }
+            throw connectorErr
+          }
+          if (originRepoToSave && (operation === 'install' || operation === 'update')) {
+            tools?.setOriginRepo?.(installedId, originRepoToSave)
           }
           notice =
             operation === 'remove'

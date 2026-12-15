@@ -72,7 +72,7 @@ export interface HostOptions extends LocalOptions {
   stories?: readonly SessionOffer[]
   hasDesktopVoice?: () => boolean
   desktopCharacter?: () => DesktopPersona | null
-  lastMatchSummary?: () => string | undefined
+  lastMatchSummary?: (scope?: { installationId: string; offline: boolean; destination: string }) => string | undefined
   accountChat?: () => { label: string; chat: AccountChatFn } | null
   sealer?: SecretSealer
   onActivity?: (ctrl: { askDirect(question: string, opts?: { silent?: boolean; timeoutMs?: number }): Promise<DirectAskResult> }) => void
@@ -154,8 +154,17 @@ function conversation(context: DesktopContext, profile: SceneStore, options: Hos
     accountChat: options.accountChat,
     byokStore: savedByok,
     connectorFor: (installationId, qualifiedId) => connectors.resolve(installationId, qualifiedId),
-    saveConnector: (installationId, staged) => { connectors.save(installationId, staged) },
+    stageConnector: (installationId, staged) => connectors.stageSave(installationId, staged),
+    commitConnector: (installationId, preservePrevious) => { connectors.commitStaged(installationId, preservePrevious) },
+    abortConnector: (installationId) => connectors.abortStaged(installationId),
+    saveConnector: (installationId, staged, preservePrevious) => { connectors.save(installationId, staged, preservePrevious) },
+    clearConnector: (installationId, preservePrevious) => connectors.clearCurrent(installationId, preservePrevious),
+    peekPreviousConnector: (installationId) => connectors.peekPrevious(installationId),
+    rollbackConnector: (installationId) => connectors.rollback(installationId),
     removeConnector: (installationId) => connectors.remove(installationId),
+    setOriginRepo: (installationId, repoSlug) => connectors.setOriginRepo(installationId, repoSlug),
+    getOriginRepo: (installationId) => connectors.getOriginRepo(installationId),
+    removeOriginRepo: (installationId) => connectors.removeOriginRepo(installationId),
     character: () => profile.readScene(sceneId).character,
     voice() {
       const pref = profile.readPreferences().voice
@@ -566,7 +575,14 @@ function conversation(context: DesktopContext, profile: SceneStore, options: Hos
       }
       if (action.type === 'starter' && screen === 'library') {
         const starter = options.starters?.find(item => item.id === action.starterId)
-        if (starter) activity.preview(starter.read(), starterUpdate(starter, activity.library.state().installed))
+        if (starter) {
+          activity.preview(
+            starter.read(),
+            starterUpdate(starter, activity.library.state().installed),
+            starter.readConnector?.(),
+            starter.repo,
+          )
+        }
         return render()
       }
       if (activity.busy()) {

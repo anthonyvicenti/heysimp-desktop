@@ -20,6 +20,7 @@ import type { SecretSealer } from './byokStore.ts'
 import { createHost } from './index.ts'
 import type { Files } from './files.ts'
 import { readModuleFile } from './modules.ts'
+import { connectorSha256 } from '../connectors/store.ts'
 
 export interface EmbeddedModuleState {
   runId: string
@@ -40,6 +41,7 @@ export interface EmbeddedModuleState {
   busy?: boolean
   adviserLabel?: string
   hasExternalAdviser?: boolean
+  offline?: boolean
   framesRead?: number
   notice?: string
 }
@@ -106,6 +108,7 @@ function summarizeRun(view: HostView): EmbeddedModuleState | null {
     busy: Boolean(run.busy),
     adviserLabel: run.adviserLabel,
     hasExternalAdviser: run.externalAdviser === true,
+    offline: run.offline === true,
     framesRead: run.framesRead,
     notice: view.modules?.notice,
   }
@@ -191,7 +194,8 @@ export function startEmbeddedModules(
   let latest: EmbeddedModuleState | null = null
   let shell: ReturnType<typeof createLifecycle> | null = null
   let activityCtrl: { askDirect(question: string, opts?: { silent?: boolean; timeoutMs?: number }): Promise<DirectAskResult> } | null = null
-  let lastMatchSummary = ''
+  let lastMatchSummary: { text: string; installationId: string; offline: boolean; destination: string } | null = null
+  let lastRunScope: { installationId: string; offline: boolean; destination: string } | null = null
   let unsubscribe: (() => void) | null = null
   let overlayAskRunId: string | null = null
 
@@ -247,8 +251,8 @@ export function startEmbeddedModules(
 
     if (!shell) {
       const startersManifest = join(options.distDir, 'starters.json')
-      const starterList: { id: string; title: string; edition?: string; file: string }[] = existsSync(startersManifest)
-        ? (JSON.parse(readFileSync(startersManifest, 'utf8')) as { id: string; title: string; edition?: string; file: string }[])
+      const starterList: { id: string; title: string; edition?: string; repo?: string; file: string; connector?: string }[] = existsSync(startersManifest)
+        ? (JSON.parse(readFileSync(startersManifest, 'utf8')) as { id: string; title: string; edition?: string; repo?: string; file: string; connector?: string }[])
         : [
             { id: 'example.studio.battlegrounds', title: 'Battlegrounds', edition: '1.4.0', file: 'battlegrounds.heymod' },
             { id: 'example.kitchen.cooking', title: 'Cooking together', edition: '1.0.0', file: 'cooking.heymod' },
@@ -259,7 +263,14 @@ export function startEmbeddedModules(
         desktopCharacter: options.desktopCharacter,
         accountChat: options.accountChat,
         sealer: options.sealer,
-        lastMatchSummary: () => (lastMatchSummary ? `Previous match summary: ${lastMatchSummary}` : undefined),
+        lastMatchSummary: (scope) => {
+          if (!lastMatchSummary?.text) return undefined
+          if (lastMatchSummary.offline && !scope?.offline) return undefined
+          if (scope && (lastMatchSummary.installationId !== scope.installationId || lastMatchSummary.destination !== scope.destination)) {
+            return undefined
+          }
+          return `Previous session summary: ${lastMatchSummary.text}`
+        },
         onActivity: (ctrl) => { activityCtrl = ctrl },
         starters: starterList
           .filter((item) => existsSync(join(options.distDir, item.file)))
@@ -267,7 +278,22 @@ export function startEmbeddedModules(
             id: item.id,
             title: item.title,
             ...(item.edition ? { edition: item.edition } : {}),
+            ...(item.repo ? { repo: item.repo } : {}),
             read: () => readModuleFile(join(options.distDir, item.file)),
+            ...(item.connector && existsSync(join(options.distDir, item.connector))
+              ? {
+                  readConnector: () => {
+                    const full = join(options.distDir, item.connector!)
+                    const bytes = readFileSync(full)
+                    return {
+                      bytes,
+                      name: item.connector!,
+                      sha256: connectorSha256(bytes),
+                      source: item.repo || item.connector!,
+                    }
+                  },
+                }
+              : {}),
           })),
         files,
       })
@@ -280,6 +306,26 @@ export function startEmbeddedModules(
       }, created)
       unsubscribe = shell.subscribe((view) => {
         latest = summarizeRun(view)
+        const activeRun = view.modules?.run
+        if (latest && activeRun) {
+          const factsDest = activeRun.routes?.find(r => r.operation === 'facts')?.destination.id ?? (latest.offline ? 'local' : '')
+          const nextScope = {
+            installationId: activeRun.installationId,
+            offline: latest.offline === true,
+            destination: factsDest,
+          }
+          if (lastMatchSummary && (
+            lastMatchSummary.installationId !== nextScope.installationId
+            || lastMatchSummary.destination !== nextScope.destination
+            || (lastMatchSummary.offline && !nextScope.offline)
+          )) {
+            lastMatchSummary = null
+          }
+          lastRunScope = nextScope
+        } else {
+          lastMatchSummary = null
+          lastRunScope = null
+        }
         notifyWaiters(view)
         options.onModuleRun(latest)
         if (listening && win && !win.isDestroyed()) {
@@ -468,7 +514,12 @@ export function startEmbeddedModules(
   }
 
   function setLastMatchSummary(summary: string): void {
-    lastMatchSummary = summary.replace(/\s+/g, ' ').trim().slice(0, 320)
+    const clean = summary.replace(/\s+/g, ' ').trim().slice(0, 320)
+    if (!clean || !lastRunScope || lastRunScope.offline) {
+      lastMatchSummary = null
+      return
+    }
+    lastMatchSummary = { text: clean, ...lastRunScope }
   }
 
   async function close(): Promise<void> {

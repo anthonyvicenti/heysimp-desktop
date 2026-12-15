@@ -7,6 +7,7 @@
  * validation & review flow (never auto-executes code on install).
  */
 import { packByteLimit } from '../packs/index.ts'
+import { selectConnectorName } from '../connectors/store.ts'
 
 const REPO_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,98}$/
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
@@ -128,25 +129,41 @@ export async function fetchGithubModule(
   if (releaseRes.ok) {
     const data = (await releaseRes.json()) as { tag_name?: unknown; assets?: ReleaseAsset[] }
     const assets = Array.isArray(data.assets) ? data.assets : []
-    const heymod = assets.find(
-      (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.heymod')
+    const heymods = assets.filter(
+      (a): a is ReleaseAsset & { name: string; browser_download_url: string } =>
+        typeof a.name === 'string' && a.name.toLowerCase().endsWith('.heymod')
         && typeof a.browser_download_url === 'string' && isAllowedGithubUrl(a.browser_download_url),
     )
-    if (heymod && typeof heymod.browser_download_url === 'string' && typeof heymod.name === 'string') {
+    if (heymods.length > 1) {
+      throw Error(`Release contains multiple .heymod files (${heymods.map((a) => a.name).join(', ')}). Publish one module per release.`)
+    }
+    const heymod = heymods[0]
+    if (heymod) {
       const fileRes = await fetcher(heymod.browser_download_url, { headers: { 'user-agent': 'HeySimp-Desktop' }, signal })
       if (!fileRes.ok) throw Error(`Could not download ${heymod.name} from ${repo.slug}.`)
       const bytes = await readBoundedBytes(fileRes, packByteLimit)
-      const conn = assets.find(
-        (a) => typeof a.name === 'string' && /-connector\.(cjs|mjs)$/i.test(a.name)
+      let moduleId: string | undefined
+      try {
+        const parsed = JSON.parse(Buffer.from(bytes).toString('utf8')) as { moduleId?: unknown }
+        if (typeof parsed.moduleId === 'string' && parsed.moduleId.trim()) moduleId = parsed.moduleId.trim()
+      } catch { /* fall back to filename stem */ }
+      if (!moduleId && heymod.name.toLowerCase().endsWith('.heymod')) {
+        moduleId = heymod.name.slice(0, -'.heymod'.length) || undefined
+      }
+      const validConnectors = assets.filter(
+        (a): a is ReleaseAsset & { name: string; browser_download_url: string } =>
+          typeof a.name === 'string' && /connector\.(cjs|mjs)$/i.test(a.name)
           && typeof a.browser_download_url === 'string' && isAllowedGithubUrl(a.browser_download_url)
           && (typeof a.size !== 'number' || a.size <= 4 * 1024 * 1024),
       )
+      const chosenConnectorName = selectConnectorName(validConnectors.map((a) => a.name), moduleId)
+      const conn = chosenConnectorName ? validConnectors.find((a) => a.name === chosenConnectorName) : undefined
       return {
         repo,
         bytes,
         filename: heymod.name,
         ...(typeof data.tag_name === 'string' ? { releaseTag: data.tag_name } : {}),
-        ...(conn && typeof conn.name === 'string' && typeof conn.browser_download_url === 'string'
+        ...(conn
           ? { connectorAsset: { name: conn.name, url: conn.browser_download_url, size: Number(conn.size) || 0 } }
           : {}),
       }

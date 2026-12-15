@@ -73,3 +73,14 @@ test('crop percentages stay inside the user-selected image before any analysis',
   assert.equal(cropImage(image,{top:10,bottom:60,left:10,right:80}).length,1)
   assert.throws(()=>cropImage(image,{top:-10,bottom:60,left:10,right:80}))
 })
+test('vision prompt omits phase instructions for modules that do not declare a phase field',async()=>{
+  const cooking=compileModule(readFileSync('examples/cooking/cooking.heymod')).document.recipe.reader
+  let capturedPrompt=''
+  const model=ollamaVision({source:frame,model:'local',allowed:()=>true,transport:async req=>{
+    capturedPrompt=JSON.parse(String(req.body)).messages[0].content
+    return {status:200,bytes:new TextEncoder().encode(JSON.stringify({done:true,
+      message:{role:'assistant',content:JSON.stringify({facts:{step:1,technique:'whisking'},confidence:{step:1,technique:1},rows:{}})}}))}
+  }})
+  await model.read(frame,Uint8Array.from([1,2,3]),cooking,new AbortController().signal)
+  assert.doesNotMatch(capturedPrompt,/Read phase first/)
+})

@@ -60,8 +60,11 @@ export function Review(doc: Document, item: ModuleReview, installed: readonly In
   heading.tabIndex = -1
   heading.dataset.focus = 'module-review'
   const identity = el('div', '', 'edition-id')
-  identity.append(el('strong', catalogCopy ? 'Verified catalog release' : 'Unverified local copy'),
-    el('span', item.qualifiedId + ' · Edition ' + item.edition + ' · ' + size(item.size)))
+  const executionBadge = item.connector ? 'Runs local code' : 'Data only'
+  identity.append(
+    el('strong', (catalogCopy ? 'Verified catalog release' : 'Unverified local copy') + ' · ' + executionBadge),
+    el('span', item.qualifiedId + ' · Edition ' + item.edition + ' · ' + size(item.size)),
+  )
   panel.append(el('strong', 'Review · ' + operation, 'module-kicker'), heading, identity, el('p', item.summary))
   if (pinnedId && pinnedId === current?.installationId) {
     panel.append(el('p', 'The current run keeps edition ' + current.edition + ' until you stop it.', 'library-note'))

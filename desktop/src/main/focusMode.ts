@@ -101,7 +101,7 @@ export function buildDeterministicMatchSummary(
     bits.push(`${key} ${val.trim()}`);
     used.add(key);
   }
-  const parts = [`Played ${title}${bits.length ? ` (${bits.join(', ')})` : ''}.`];
+  const parts = [`Session: ${title}${bits.length ? ` (${bits.join(', ')})` : ''}.`];
   const warband = state?.rows?.warband?.filter(Boolean).slice(0, 7) ?? [];
   if (warband.length) {
     parts.push(`Final warband: ${warband.join(', ')}.`);
@@ -138,12 +138,12 @@ export function buildFocusFallbackMessages(input: {
   const p = input.persona;
   const name = p?.name?.trim() || 'Companion';
   const lines: string[] = [
-    `You are ${name}${p?.userName ? `, talking to ${p.userName}` : ''}, currently in Game Focus Mode watching ${input.state?.title || 'a live game'}.`,
+    `You are ${name}${p?.userName ? `, talking to ${p.userName}` : ''}, currently in Activity Focus Mode watching ${input.state?.title || 'a live activity'}.`,
   ];
   if (p?.personality?.trim()) lines.push(`Personality: ${p.personality.trim().slice(0, 400)}`);
   if (p?.speakingStyle?.trim()) lines.push(`Speaking style: ${p.speakingStyle.trim().slice(0, 300)}`);
   lines.push(
-    'Focus only on this live game and match context below. Stay in character, keep replies concise (1-3 short sentences for speech), and never invent unseen cards or stats.',
+    'Focus only on this live activity and session context below. Stay in character, keep replies concise (1-3 short sentences for speech), and never invent unseen details or stats.',
     'Optionally start your reply with one emotion tag such as [happy], [excited], [curious], [playful], [surprised], or [concerned].',
   );
   if (input.state) {
@@ -156,17 +156,17 @@ export function buildFocusFallbackMessages(input: {
       if (items.length) lines.push(`${rowName}: ${items.join(', ')}`);
     }
     if (input.state.notes.length) {
-      lines.push(`Board & notes:\n- ${input.state.notes.slice(0, 10).join('\n- ')}`);
+      lines.push(`Activity notes:\n- ${input.state.notes.slice(0, 10).join('\n- ')}`);
     }
     if (input.state.caption.trim()) {
-      lines.push(`Latest coach callout: ${input.state.caption.trim().slice(0, 280)}`);
+      lines.push(`Latest callout: ${input.state.caption.trim().slice(0, 280)}`);
     }
   }
   if (input.callouts.length) {
-    lines.push(`Recent match callouts:\n- ${input.callouts.slice(-5).join('\n- ')}`);
+    lines.push(`Recent callouts:\n- ${input.callouts.slice(-5).join('\n- ')}`);
   }
   if (input.lastMatchSummary) {
-    lines.push(`Previous match summary: ${input.lastMatchSummary}`);
+    lines.push(`Previous session summary: ${input.lastMatchSummary}`);
   }
   const messages: ChatMessage[] = [{ role: 'system', content: lines.join('\n') }];
   for (const turn of input.turns.slice(-10)) {
@@ -207,6 +207,10 @@ export class FocusSession {
     return Boolean(this.state?.hasExternalAdviser);
   }
 
+  get offline(): boolean {
+    return this.state?.offline === true;
+  }
+
   get summary(): string {
     return this.lastMatchSummary;
   }
@@ -230,6 +234,7 @@ export class FocusSession {
       }
       this.resetMatchScratchpad();
       this.lastMatchSummary = '';
+      this.deps.setLastMatchSummary('');
       this.deps.onExitFocus?.();
       return;
     }
@@ -284,6 +289,21 @@ export class FocusSession {
       return { text: fallback, emotion: 'concerned' };
     }
 
+    if (this.offline) {
+      // Offline / Stay-on-this-PC activity run: never contact remote cloud chat providers.
+      const offline = await this.deps.askModule(clean, 8_000);
+      if (signal?.aborted) return null;
+      if (offline.status === 'answered' && offline.answer?.trim()) {
+        const parsed = parseEmotionPrefix(offline.answer);
+        this.matchTurns = [...this.matchTurns, { who: 'her' as const, text: parsed.text }].slice(-MAX_TURNS);
+        return parsed;
+      }
+      return {
+        text: offline.reason?.trim() || "Offline mode is active — no local answer is available right now.",
+        emotion: 'concerned',
+      };
+    }
+
     // No external adviser connected: match-scoped Focus Mode LLM turn (zero general chat history).
     const messages = buildFocusFallbackMessages({
       persona: this.deps.persona(),
@@ -315,8 +335,9 @@ export class FocusSession {
   }
 
   /** Wrap a Focus Mode reply as a `Replying` stream for Live Talk's `CallRunner`. */
-  asLiveTalkReply(message: string, signal?: AbortSignal): Replying | null {
+  asLiveTalkReply(message: string, signal?: AbortSignal): (Replying & { readonly offline?: boolean }) | null {
     if (!this.active) return null;
+    const offlineTurn = this.offline;
     let interrupted = false;
     let settled = false;
     const controller = new AbortController();
@@ -357,6 +378,7 @@ export class FocusSession {
     }));
 
     return {
+      offline: offlineTurn,
       async *[Symbol.asyncIterator]() {
         await work;
         for (const sentence of sentences) {
@@ -404,9 +426,16 @@ export class FocusSession {
         summary = buildDeterministicMatchSummary(snapshotState, callouts);
       }
       if (!summary) return;
-      this.lastMatchSummary = summary;
-      this.deps.setLastMatchSummary(summary);
-      const label = `[${title} match] `;
+      if (snapshotState?.offline) {
+        this.lastMatchSummary = summary;
+        this.deps.log?.('focus: offline session summary kept locally');
+        return;
+      }
+      if (askAdviser) {
+        this.lastMatchSummary = summary;
+        this.deps.setLastMatchSummary(summary);
+      }
+      const label = `[${title} session] `;
       await this.deps.saveEpisode(`${label}${summary}`.slice(0, 600), startedAt, endedAt);
       this.deps.log?.('focus: match summary saved to memory');
     } catch (failure) {

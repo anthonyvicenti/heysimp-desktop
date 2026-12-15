@@ -286,8 +286,15 @@ test('startConnector scrubs secret env vars and normalizes Date.now() frames ont
 })
 
 test('host compiler and replay engine match heysimp-module-sdk on valid and invalid modules', async () => {
-  const sdkPath = resolve('..', '..', 'heysimp-module-sdk', 'src', 'moduleValidator.mjs')
-  if (!existsSync(sdkPath)) return
+  const sdkPath = [
+    process.env.HEYSIMP_SDK_DIR ? resolve(process.env.HEYSIMP_SDK_DIR, 'src', 'moduleValidator.mjs') : '',
+    resolve('..', '.ci-sdk', 'src', 'moduleValidator.mjs'),
+    resolve('..', '..', 'heysimp-module-sdk', 'src', 'moduleValidator.mjs'),
+  ].find((candidate) => candidate && existsSync(candidate))
+  if (!sdkPath) {
+    if (process.env.CI) assert.fail('Expected pinned heysimp-module-sdk checkout in CI for conformance checks.')
+    return
+  }
   const sdk = (await import(pathToFileURL(sdkPath).href)) as {
     validateModule: (raw: unknown) => { document: Record<string, unknown> }
     replayModule: (validated: unknown) => { ok: boolean; matched: string[] }[]
@@ -344,6 +351,9 @@ test('host compiler and replay engine match heysimp-module-sdk on valid and inva
   const cases: { name: string; doc: unknown; expectValid: boolean }[] = [
     { name: 'valid facts', doc: validFacts, expectValid: true },
     { name: 'valid hybrid', doc: validHybrid, expectValid: true },
+    { name: 'valid proactive rules', doc: { ...validFacts, recipe: { ...validFacts.recipe, proactive: 'rules' } }, expectValid: true },
+    { name: 'valid proactive changes', doc: { ...validFacts, recipe: { ...validFacts.recipe, proactive: 'changes' } }, expectValid: true },
+    { name: 'invalid proactive value', doc: { ...validFacts, recipe: { ...validFacts.recipe, proactive: 'always' } }, expectValid: false },
     { name: 'facts with window', doc: { ...validFacts, recipe: { ...validFacts.recipe, reader: { ...validFacts.recipe.reader, inputs: ['sample', 'window', 'connector'] } } }, expectValid: false },
     { name: 'visual connector-only', doc: { ...validFacts, recipe: { ...validFacts.recipe, reader: { ...validFacts.recipe.reader, kind: 'visual', inputs: ['sample', 'connector'] } } }, expectValid: false },
     { name: 'dots in moduleId', doc: { ...validFacts, moduleId: 'bad.dotted' }, expectValid: false },
@@ -387,4 +397,49 @@ test('host compiler and replay engine match heysimp-module-sdk on valid and inva
     assert.ok(sdkSteps.every((s) => s.ok), `sdk replay failed for ${rel}`)
     assert.deepEqual(sdkSteps.map((s) => s.matched), hostSteps.map((s) => s.matched), `replay diverged for ${rel}`)
   }
+})
+
+test('readLocalModuleFolder selects connector by moduleId, rejects mismatches/ambiguity, and connectorStore rolls back atomically', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-conn-match-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const modDir = join(dir, 'speedrun-mod')
+  mkdirSync(join(modDir, 'dist'), { recursive: true })
+  writeFileSync(join(modDir, 'module.json'), JSON.stringify({
+    format: 'heysimp.module',
+    version: 2,
+    publisherId: 'acme',
+    moduleId: 'speedrun',
+    edition: '1.0.0',
+    hostVersions: [2],
+    capabilities: ['activity'],
+    title: 'Speedrun',
+    summary: 'Follows splits.',
+    recipe: {
+      reader: { kind: 'facts', version: 1, inputs: ['sample', 'connector'], fields: { phase: { type: 'choice', values: ['idle', 'run'] } } },
+      context: 'Follow splits.',
+      feedback: 'Brief.',
+      rules: [{ id: 'go', all: [{ field: 'phase', op: 'eq', value: 'run' }], frequency: 'oncePerRun', ttlMs: 5000, sampleLine: 'Go!' }],
+    },
+    examples: [{ name: 'Go', steps: [{ atMs: 0, facts: { phase: 'run' }, expect: ['go'] }] }],
+  }), 'utf8')
+  // Stale my-game-connector.cjs alone does NOT match moduleId 'speedrun' -> rejected!
+  writeFileSync(join(modDir, 'dist', 'my-game-connector.cjs'), '// old\n', 'utf8')
+  assert.throws(() => readLocalModuleFolder(modDir), /does not match module ID/)
+
+  // Once speedrun-connector.cjs is built, it is chosen over the stale my-game-connector.cjs.
+  writeFileSync(join(modDir, 'dist', 'speedrun-connector.cjs'), '// v1\n', 'utf8')
+  const loadedV1 = readLocalModuleFolder(modDir)
+  assert.equal(loadedV1.connector?.name, 'speedrun-connector.cjs')
+
+  // connectorStore preserves v1 on update and restores v1 on rollback.
+  const store = connectorStore(join(dir, 'profile'))
+  const savedV1 = store.save('inst-1', loadedV1.connector!)
+  writeFileSync(join(modDir, 'dist', 'speedrun-connector.cjs'), '// v2\n', 'utf8')
+  const loadedV2 = readLocalModuleFolder(modDir)
+  const savedV2 = store.save('inst-1', loadedV2.connector!, true)
+  assert.notEqual(savedV2.sha256, savedV1.sha256)
+  assert.equal(store.resolve('inst-1', 'acme.speedrun')?.sha256, savedV2.sha256)
+
+  store.rollback('inst-1')
+  assert.equal(store.resolve('inst-1', 'acme.speedrun')?.sha256, savedV1.sha256)
 })

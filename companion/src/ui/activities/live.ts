@@ -96,13 +96,25 @@ export function liveControls(doc: Document) {
       if (advanced.isConnected) expanded = advanced.open
     }
 
+    const hasWindow = view.inputs.includes('window')
+    const hasImage = view.inputs.includes('image')
+    const hasConnector = view.inputs.includes('connector') && Boolean(view.connector?.available)
+    const sampleOnly = !hasWindow && !hasImage && !hasConnector && view.inputs.includes('sample')
+    const targetName = view.target?.name
+    const detected = view.detectedWindows?.[0]
+    const updates: (() => void)[] = []
+
     const modelPicker = el('div', '', 'module-actions')
-    if (!view.models.includes(model) && !(view.builtInReader && model === '')) model = view.models[0] ?? ''
+    if (!view.models.includes(model) && !((view.builtInReader || hasConnector) && model === '')) model = view.models[0] ?? ''
     const models = el('select')
     if (view.builtInReader) {
       const offline = el('option', 'Built-in reader only')
       offline.value = ''
       models.append(offline)
+    } else if (hasConnector) {
+      const scripted = el('option', 'Scripted rule lines only')
+      scripted.value = ''
+      models.append(scripted)
     }
     for (const name of view.models) models.append(el('option', name))
     models.value = model
@@ -111,16 +123,8 @@ export function liveControls(doc: Document) {
       model = models.value
       refresh()
     }
-    if (model || (view.builtInReader && view.models.length)) modelPicker.append(field('Local Ollama model', models))
+    if (model || ((view.builtInReader || hasConnector) && view.models.length)) modelPicker.append(field('Local Ollama model', models))
     modelPicker.append(action('Check local models', () => ({ type: 'check' })))
-
-    const hasWindow = view.inputs.includes('window')
-    const hasImage = view.inputs.includes('image')
-    const hasConnector = view.inputs.includes('connector') && Boolean(view.connector?.available)
-    const sampleOnly = !hasWindow && !hasImage && !hasConnector && view.inputs.includes('sample')
-    const targetName = view.target?.name
-    const detected = view.detectedWindows?.[0]
-    const updates: (() => void)[] = []
 
     if (view.builtInReader) {
       advanced.append(
@@ -133,6 +137,12 @@ export function liveControls(doc: Document) {
         advanced.append(
           el('h3', 'Optional local vision model'),
           el('small', 'The live connector streams structured state directly. Add an Ollama vision model only if you want window/screenshot fallback.'),
+          modelPicker,
+        )
+      } else if (view.mode === 'local') {
+        advanced.append(
+          el('h3', 'Optional local Ollama chat model'),
+          el('small', 'Connector-only offline sessions use scripted rule lines by default. Pick a local Ollama model to answer open questions and write custom reactions offline.'),
           modelPicker,
         )
       }
@@ -148,7 +158,7 @@ export function liveControls(doc: Document) {
     if (view.voice) advanced.append(toggle('Speak replies with ' + view.voice, speech, (v) => (speech = v)))
     else advanced.append(el('small', 'Captions only. Choose a voice in Setup to hear replies.'))
 
-    const character = toggle('Use character name, role and personality', persona, (v) => (persona = v))
+    const character = toggle('Share character persona (name, role, style and your first name)', persona, (v) => (persona = v))
     if (!agent) advanced.append(character)
 
     const chooseCommand = (
@@ -206,8 +216,16 @@ export function liveControls(doc: Document) {
         logBtn.classList.toggle('primary', !logBtn.disabled)
       })
       heroActions.append(logBtn)
+      if (view.powerLog?.needsConfig) {
+        heroActions.append(action('Enable game logs', () => ({ type: 'enablePowerLog' })))
+      }
       hero.append(heroActions)
-      hero.append(el('small', 'Auto-enables Power.log if needed (restart Hearthstone once if first time). Read-only, never controls the game.'))
+      hero.append(el(
+        'small',
+        view.powerLog?.needsConfig
+          ? 'Opt-in: "Enable game logs" adds [Power] logging to log.config and sets FileSizeLimit.Int=-1 in client.config (restart Hearthstone once). Discovery never edits game files.'
+          : 'Reads Hearthstone Power.log read-only and never controls the game.',
+      ))
       root.append(hero)
 
       // Secondary fallback: Window screen reader
