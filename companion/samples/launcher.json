@@ -1,0 +1,15 @@
+{
+  "source": "board",
+  "runId": "match-1",
+  "steps": [
+    { "atMs": 0, "action": "start" },
+    { "atMs": 1, "kind": "status", "id": "ready", "timeMs": 1, "expiresMs": 50, "facts": { "phase": "running" } },
+    { "atMs": 5, "kind": "observation", "id": "baseline", "timeMs": 5, "expiresMs": 50, "facts": { "players": 4, "hp": 5 } },
+    { "atMs": 10, "kind": "observation", "id": "unchanged", "timeMs": 10, "expiresMs": 50, "facts": { "players": 4, "hp": 5 } },
+    { "atMs": 15, "kind": "update", "id": "final-two", "timeMs": 15, "expiresMs": 50, "facts": { "players": 2, "hp": 1 } },
+    { "atMs": 16, "kind": "update", "id": "final-two", "timeMs": 15, "expiresMs": 50, "facts": { "players": 2, "hp": 1 } },
+    { "atMs": 30, "kind": "update", "id": "stale", "timeMs": 17, "expiresMs": 20, "facts": { "players": 2, "hp": 1 } },
+    { "atMs": 35, "action": "stop" },
+    { "atMs": 40, "action": "answer", "for": "final-two", "text": "Hang on!" }
+  ]
+}

@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HeySimp</title>
+  <link rel="stylesheet" href="welcome.css">
+  <script type="module" src="js/welcome.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wordmark">
+      <span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21 3.7 12.6C-2 6.6 6.2-1.2 12 5c5.8-6.2 14 1.6 8.3 7.6Z"/></svg></span>
+      HeySimp
+    </div>
+    <button id="gear" class="icon-button" aria-label="Settings" title="Settings" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="m9 4 .7-2h4.6l.7 2 2 .9 2.3-.5 2.3 4-1.6 1.7v3.8l1.6 1.7-2.3 4-2.3-.5-2 .9-.7 2H9.7L9 20l-2-.9-2.3.5-2.3-4L4 13.9v-3.8L2.4 8.4l2.3-4L7 4.9Z"/>
+        <circle cx="12" cy="12" r="3.4"/>
+      </svg>
+    </button>
+  </header>
+  <main>
+    <div class="person">
+      <div class="orbit" aria-hidden="true"></div>
+      <span class="star one" aria-hidden="true">✦</span>
+      <span class="star two" aria-hidden="true">✦</span>
+      <span class="star three" aria-hidden="true">✧</span>
+      <iframe id="stage" class="pending" src="app://stage/index.html" title="Your 2D companion" tabindex="-1"></iframe>
+      <button id="avatar-status" class="secondary" disabled>Loading avatar…</button>
+    </div>
+    <div class="dialog">
+      <button id="back" class="back" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>Back
+      </button>
+      <section id="home" hidden>
+        <h1 tabindex="-1">Hey, I’m Nova!</h1>
+        <p>How would you like to talk?</p>
+        <div class="paths">
+          <button class="path" id="local">
+            <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="13" rx="2"/><path d="M4 17 2 20h20l-2-3"/></svg></span>
+            <span><b>Local Only</b><small>Use your own AI agent and a voice on this PC.</small></span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+          </button>
+          <button class="path" id="connect">
+            <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21 3.7 12.6C-2 6.6 6.2-1.2 12 5c5.8-6.2 14 1.6 8.3 7.6Z"/></svg></span>
+            <span><b>Connect to HeySimp</b><small>Sign in for your characters, AI and voices.</small></span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+          </button>
+        </div>
+      </section>
+      <section id="account" hidden>
+        <h1 tabindex="-1">Let’s pick up where you left off.</h1>
+        <p>Sign in to bring your characters with you. HeySimp handles my replies and voice. Whisper listens on this PC when you turn on the mic.</p>
+        <button id="sign-in" class="primary">Sign in to HeySimp
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+        </button>
+      </section>
+      <section id="setup" hidden>
+        <h1 id="setup-title" tabindex="-1">Bring your agent.</h1>
+        <p id="instructions">Copy the setup message and paste it into your AI agent. I’ll wait here.</p>
+        <button id="copy" class="primary">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M5 16a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2"/></svg>
+          <span id="copy-label">Copy setup message</span>
+        </button>
+        <div class="actions" id="alternatives">
+          <button id="ollama" class="secondary">Use Ollama</button>
+          <button id="custom" class="secondary">Other AI &amp; voice</button>
+        </div>
+        <button id="studio-setup" class="back">Import a card or customize your character</button>
+        <div id="waiting" hidden>
+          <div class="panel" role="status">
+            <strong class="status">Waiting for your agent…</strong>
+            <small id="setup-speech"></small>
+          </div>
+          <h2>Who would you like to meet?</h2>
+          <div id="choices" role="group" aria-label="Choose a character"></div>
+        </div>
+        <small>Whisper runs on this PC. Ollama uses your first installed chat model. Your agent or provider may use a cloud service.</small>
+      </section>
+      <section id="chat" hidden>
+        <h1 id="name" tabindex="-1"></h1>
+        <small id="connection" class="status" role="status"></small>
+        <div id="messages" role="log" aria-label="Conversation" tabindex="0">
+          <p id="hello">What’s on your mind?</p>
+        </div>
+        <form id="compose">
+          <input id="message" type="text" aria-label="Message" placeholder="Say something…" autocomplete="off" maxlength="4000">
+          <button id="mic" type="button" class="icon-button" title="Talk" aria-label="Talk">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/>
+            </svg>
+          </button>
+          <button id="send" class="icon-button" aria-label="Send" title="Send">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+          </button>
+        </form>
+        <button id="finish" class="primary" hidden>Stop and send</button>
+        <button id="stop" class="secondary" hidden>Cancel</button>
+        <small id="voice-hint"></small>
+      </section>
+      <section id="settings" hidden>
+        <h1 tabindex="-1">Settings</h1>
+        <button id="studio" class="path">
+          <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21l5-1L21 7l-4-4L4 16zM14 6l4 4M3 4h5M5.5 1.5v5"/></svg></span>
+          <span><b>Character studio</b><small id="studio-summary">Import a card, pick traits or try AI Assist</small></span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+        <div class="actions">
+          <button id="providers" class="secondary">AI &amp; voice</button>
+          <button id="modules" class="secondary">Modules</button>
+          <button id="switch" class="secondary">Switch modes</button>
+        </div>
+        <form id="character">
+          <label>Character preset
+            <select id="presets"></select>
+          </label>
+          <label>Name
+            <input id="character-name" maxlength="48" required autocomplete="off">
+          </label>
+          <label>Role and personality
+            <textarea id="personality" rows="3" maxlength="1024" required></textarea>
+          </label>
+          <button id="save" class="primary">Save character</button>
+        </form>
+        <div class="quick">
+          <label class="mute"><input id="mute" type="checkbox"> Mute voice replies</label>
+          <button id="copy-again" class="back">Copy setup message</button>
+        </div>
+      </section>
+      <button id="retry" class="back" hidden>Retry speech setup</button>
+      <p id="notice" role="status" hidden></p>
+    </div>
+  </main>
+</body>
+</html>

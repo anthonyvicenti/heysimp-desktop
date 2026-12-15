@@ -1,0 +1,24 @@
+[
+  {
+    "id": "harbor",
+    "character": "Iris",
+    "title": "The lantern room",
+    "turns": [
+      {
+        "user": "I painted the door turquoise. 🌊\n\nHow does it look?",
+        "assistant": "*Iris adjusts the lantern.*\n\nTurquoise! Even the sea looks jealous."
+      },
+      {
+        "user": "What color is the door?",
+        "assistant": "Turquoise — just like the sea."
+      }
+    ]
+  },
+  {
+    "id": "orchard",
+    "character": "June",
+    "title": "Apple season",
+    "turns": [],
+    "draft": "Shall we bake a pie?"
+  }
+]

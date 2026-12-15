@@ -1,0 +1,11 @@
+{
+  "format": "heysimp.module",
+  "version": 1,
+  "publisherId": "example.studio",
+  "moduleId": "battlegrounds",
+  "edition": "1.0.0",
+  "hostVersions": [1],
+  "capabilities": ["activity"],
+  "assets": [],
+  "access": ["facts"]
+}

@@ -1,0 +1,8 @@
+node_modules/
+dist/
+# Built from the phone app's avatar stage by scripts/build-stage.mjs.
+app/stage/index.html
+app/stage/stage.js
+# Installers made by scripts/package.mjs.
+release/
+.native/

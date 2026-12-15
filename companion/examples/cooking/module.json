@@ -1,0 +1,50 @@
+{
+  "format": "heysimp.module",
+  "version": 2,
+  "publisherId": "example.kitchen",
+  "moduleId": "cooking",
+  "edition": "1.0.0",
+  "hostVersions": [2],
+  "capabilities": ["activity"],
+  "remix": "with-credit",
+  "title": "Cooking together · Whisk and fold",
+  "summary": "Watch a short baking tutorial together. Notice the first switch to folding, then leave the cook room to practice.",
+  "recipe": {
+    "reader": {
+      "kind": "visual",
+      "version": 1,
+      "inputs": ["sample", "image", "window"],
+      "fields": {
+        "step": { "type": "integer", "min": 1, "max": 99 },
+        "technique": { "type": "choice", "values": ["whisking", "stirring", "folding", "pouring"] }
+      }
+    },
+    "context": "Use only the chosen tutorial. Read the visible step number and the movement of the utensil in the bowl. Distinguish rapid whisking from lifting the mixture over itself with a spatula. If the hands or step label are obscured, mark the corresponding field unknown. Do not infer ingredients or actions outside the frame.",
+    "feedback": "Give one friendly nudge when the cook switches to folding. Stay quiet during repeated shots and when the movement is unclear. On request, discuss only what was visible in the selected step.",
+    "rules": [
+      {
+        "id": "start-folding",
+        "all": [
+          { "field": "technique", "op": "changed" },
+          { "field": "technique", "op": "eq", "value": "folding" },
+          { "field": "step", "op": "gt", "value": 1 }
+        ],
+        "frequency": "oncePerRun",
+        "ttlMs": 5000,
+        "sampleLine": "They’ve switched to folding — watch that gentle lift!"
+      }
+    ]
+  },
+  "examples": [
+    {
+      "name": "A change of technique",
+      "steps": [
+        { "atMs": 0, "facts": { "step": 1, "technique": "whisking" }, "expect": [] },
+        { "atMs": 800, "facts": { "step": 1, "technique": "whisking" }, "expect": [] },
+        { "atMs": 2000, "facts": { "step": 2, "technique": null }, "expect": [] },
+        { "atMs": 3000, "facts": { "step": 2, "technique": "folding" }, "expect": ["start-folding"] },
+        { "atMs": 4000, "facts": { "step": 2, "technique": "folding" }, "expect": [] }
+      ]
+    }
+  ]
+}

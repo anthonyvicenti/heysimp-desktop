@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+*.db
+*.db-*
+*.sqlite*
+.profiles/
+test-profiles/
+*.tsbuildinfo

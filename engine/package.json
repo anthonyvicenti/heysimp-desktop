@@ -1,0 +1,23 @@
+{
+  "name": "heysimp-engine",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Platform-free shared core, session controllers, and 2D/3D avatar stage renderer for HeySimp Desktop.",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --experimental-strip-types --test \"avatar/__tests__/*.test.ts\""
+  },
+  "dependencies": {
+    "@pixiv/three-vrm": "^3.6.1",
+    "fflate": "^0.8.4",
+    "heysimp-desktop-workspace": "file:..",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/three": "^0.187.0",
+    "typescript": "~5.9.2"
+  }
+}

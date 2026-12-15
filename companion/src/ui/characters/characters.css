@@ -1,0 +1,52 @@
+.characters {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+  gap: var(--gap);
+  margin-inline: auto;
+  padding: clamp(.8rem, 2vw, 1.35rem);
+  max-width: 66rem;
+  font-size: .95rem;
+}
+.characters > div, .characters section, .characters details[open] {
+  display: grid;
+  align-content: start;
+  gap: var(--gap);
+  min-width: 0;
+}
+.characters section {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: var(--radius);
+  padding: clamp(1rem, 2.3vw, 1.55rem);
+}
+.characters .character-editor {
+  background: linear-gradient(#f9edd6, #fffcf6 12rem);
+  border-color: #e5d8bb;
+}
+.characters :is(h1, h2, p, h3, blockquote) { margin: 0; }
+.characters :is(h1, h2, h3) { font-family: Georgia, serif; line-height: 1.2; }
+.characters h1 { font-size: clamp(2rem, 4vw, 2.6rem); letter-spacing: -.035em; }
+.characters :is(small, p) { color: var(--muted); }
+.characters .character-editor > small:first-child {
+  color: #845426;
+  text-transform: uppercase;
+  font-size: .75rem;
+  font-weight: 650;
+  letter-spacing: .11em;
+}
+.characters label { font-size: .89rem; font-weight: 600; }
+.characters :is(input, textarea, select) { font-weight: 400; font-size: .97rem; min-width: 0; }
+.characters summary { cursor: pointer; color: var(--accent); font-weight: 600; padding-block: .45rem; }
+.characters details[open] > * + * { margin-top: .6rem; }
+.character-actions, .character-note { display: flex; gap: .45rem; flex-wrap: wrap; align-items: center; }
+.character-note label { flex: 1 1 12rem; }
+.characters button { border-color: var(--line); font-size: .9rem; }
+.character-scene { text-align: left; }
+.character-scene[aria-current] { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.character-scene[aria-current]::before { content: '✓ '; }
+.characters .character-danger { color: var(--danger); }
+.characters .character-transfer { background: #eaf2ec; border-color: #cfdfd6; }
+.character-transfer blockquote { white-space: pre-wrap; border-left: .2rem solid var(--accent); padding-left: .65rem; }
+@media (max-width: 48rem) {
+  .characters { grid-template-columns: 1fr; }
+}

@@ -1,0 +1,17 @@
+{
+  "format": "heysimp.setup",
+  "version": 1,
+  "name": "Lighthouse evenings",
+  "creator": "Example studio",
+  "character": {
+    "name": "Iris",
+    "role": "A witty lighthouse keeper who repairs clocks.",
+    "opening": "I left the lantern on. Did you bring the paint?"
+  },
+  "capabilities": [
+    { "kind": "writer", "requiredFor": "conversation", "select": "ask" },
+    { "kind": "voice", "optional": true, "language": "en", "prefer": "device" },
+    { "kind": "portrait", "optional": true, "pack": "example.studio.harbor" },
+    { "kind": "activity", "optional": true, "pack": "example.creator.match", "start": "external" }
+  ]
+}

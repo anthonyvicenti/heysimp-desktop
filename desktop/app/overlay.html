@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HeySimp</title>
+<link rel="stylesheet" href="overlay.css">
+</head>
+<body>
+<main id="root">
+  <!-- Their computer's AI sessions: how many are online. Click for the list. -->
+  <button id="agent-pill" type="button" data-hot hidden aria-expanded="false">
+    <span id="agent-pill-dot" aria-hidden="true"></span>
+    <span id="agent-pill-label"></span>
+  </button>
+  <div id="agent-sessions" class="bubble agent-sessions" data-hot hidden></div>
+
+  <!-- Everything she shows stacks up from just above her head. -->
+  <section id="bubbles">
+    <div id="history" class="bubble history" data-hot hidden aria-label="Your conversation with her">
+      <button id="history-older" type="button" class="history-older" hidden>Earlier messages</button>
+      <p id="history-empty" class="history-empty" hidden></p>
+      <ol id="history-list" class="history-list"></ol>
+    </div>
+    <p id="notice" class="bubble notice" role="status" data-hot hidden></p>
+    <div id="voices" class="bubble voices" data-hot hidden aria-label="Voices on this call">
+      <div class="voices-head">
+        <span>On this call</span>
+        <button id="voices-close" type="button" class="voices-x" aria-label="Close">✕</button>
+      </div>
+      <p id="voices-empty" class="voices-note"></p>
+      <ol id="voices-list" class="voices-list"></ol>
+      <p id="voices-privacy" class="voices-note"></p>
+      <button id="voices-stop" type="button" class="voices-stop">Stop listening</button>
+    </div>
+    <!-- What went to their computer, and what came back: the receipt. -->
+    <div id="sends" class="stack" aria-label="Sent to your computer" data-hot></div>
+    <!-- A session on their computer asks them something. -->
+    <div id="agent-ask" class="bubble agent-ask" role="group" aria-labelledby="agent-ask-head" data-hot hidden>
+      <div class="agent-ask-top">
+        <span id="agent-ask-head" class="agent-ask-head"></span>
+        <button id="agent-ask-dismiss" type="button" class="agent-ask-x" aria-label="Hide for now">✕</button>
+      </div>
+      <p id="agent-ask-question" class="agent-ask-question"></p>
+      <div id="agent-ask-choices" class="agent-ask-choices"></div>
+      <form id="agent-ask-form" class="agent-ask-form">
+        <input id="agent-ask-input" type="text" maxlength="500" placeholder="Or type an answer…" autocomplete="off">
+        <button id="agent-ask-send" type="submit">Send</button>
+      </form>
+    </div>
+    <!-- Active Focus Mode pill (Battlegrounds, Cooking, imported .heymod). -->
+    <div id="module-hud" class="bubble module-hud" data-hot hidden aria-label="Focus Mode">
+      <div class="module-head">
+        <span id="module-title" class="module-title"></span>
+        <div class="module-actions">
+          <button id="module-mode" type="button" class="module-btn" title="Cycle coaching mode">Active</button>
+          <button id="module-mute" type="button" class="module-btn" title="Mute module callouts">🔊</button>
+          <button id="module-next" type="button" class="module-btn" hidden>Next</button>
+          <button id="module-open" type="button" class="module-btn" title="Open module window">↗</button>
+          <button id="module-stop" type="button" class="module-btn module-stop" title="Exit Focus Mode and stop module">Stop</button>
+        </div>
+      </div>
+      <div id="module-facts" class="module-facts" hidden></div>
+      <p id="module-notice" class="module-notice" role="status" hidden></p>
+      <button id="module-notes-toggle" type="button" class="module-notes-toggle" hidden>Board &amp; notes</button>
+      <ul id="module-notes" class="module-notes" hidden></ul>
+    </div>
+    <p id="caption" class="bubble caption" role="status" aria-live="polite" data-hot hidden><span id="caption-text"></span></p>
+    <!-- Live talk: what she hears them say, as they say it. -->
+    <p id="heard" class="bubble heard" aria-live="off" hidden></p>
+    <div id="activity">
+      <button id="character-picker" type="button" data-hot hidden aria-haspopup="menu" title="Switch character">
+        <span id="character-name"></span>
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.5 4.5 6 8l3.5-3.5"/>
+        </svg>
+      </button>
+      <button id="listen-badge" type="button" class="listen-badge" data-hot hidden title="Listening in. Click for who's on the call.">👂 Listening</button>
+      <button id="watch-badge" type="button" class="listen-badge watch-badge" data-hot hidden title="Watching your screen through your own AI tool. Click to stop.">👁 Watching</button>
+    </div>
+  </section>
+
+  <div id="character">
+    <div id="dancer">
+      <iframe id="stage" src="app://stage/index.html" title="The character" tabindex="-1" class="pending"></iframe>
+      <div id="grab" data-hot title="Drag to move her. Click to type. Right-click for size and framing."></div>
+    </div>
+    <button id="avatar-status" type="button" class="bubble" data-hot hidden disabled>Loading avatar…</button>
+    <div id="live-badge" class="live-badge" hidden>● Live</div>
+
+    <div id="dock" class="dock" data-hot aria-label="Quick controls">
+      <button id="dock-type" type="button" class="dock-btn" title="Type to her (Ctrl+Shift+Space)" aria-label="Type">💬</button>
+      <button id="dock-live" type="button" class="dock-btn" title="Live talk (Ctrl+Shift+V)" aria-label="Live talk">🎙</button>
+      <button id="dock-listen" type="button" class="dock-btn" title="Listen in on a call (Ctrl+Shift+L)" aria-label="Listen in">👂</button>
+      <button id="dock-look" type="button" class="dock-btn" title="Screen look: screenshot or continuous watch (Ctrl+Shift+K for screenshot)" aria-label="Look at my screen" aria-haspopup="menu">👀</button>
+      <button id="dock-modules" type="button" class="dock-btn" title="Modules &amp; activities (Battlegrounds, Cooking, .heymod)" aria-label="Modules">🧩</button>
+      <button id="dock-mute" type="button" class="dock-btn" title="Her voice on or off (Ctrl+Shift+M)" aria-label="Her voice">🔊</button>
+      <button id="dock-appearance" type="button" class="dock-btn" title="Character studio · AI &amp; voice · Modules · Appearance" aria-label="Settings and connections" aria-haspopup="menu">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M6.6 1.5h2.8l.5 1.8 1.1.6 1.8-.5 1.5 2.4-1.4 1.5v1.4l1.4 1.5-1.5 2.4-1.8-.5-1.1.6-.5 1.8H6.6l-.5-1.8-1.1-.6-1.8.5-1.5-2.4 1.4-1.5V7.3L1.7 5.8l1.5-2.4 1.8.5 1.1-.6z"/>
+          <circle cx="8" cy="8" r="2.1"/>
+        </svg>
+      </button>
+      <button id="dock-hide" type="button" class="dock-btn" title="Hide (Ctrl+Shift+H brings her back)" aria-label="Hide">👁</button>
+    </div>
+  </div>
+
+  <div id="talk-bar" data-hot hidden>
+    <form id="talk">
+      <input id="say" type="text" maxlength="2000" autocomplete="off" spellcheck="false"
+             aria-label="Say something to her" placeholder="Say something…">
+      <button id="send" type="submit" aria-label="Send">Send</button>
+    </form>
+  </div>
+</main>
+<script type="module" src="js/overlay.js"></script>
+</body>
+</html>

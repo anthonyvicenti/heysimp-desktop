@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Build & packaging outputs
+dist/
+release/
+.native/
+coverage/
+*.tsbuildinfo
+
+# Generated desktop avatar stage bundle (built by `npm run build:stage`)
+desktop/app/stage/index.html
+desktop/app/stage/stage.js
+
+# Optional local built-in character art (excluded from git)
+engine/assets/characters/
+
+# Test profiles & runtime logs
+companion/test-profiles/
+*.log
+
+# Environment & local secrets
+.env
+.env.*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

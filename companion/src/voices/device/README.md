@@ -1,0 +1,9 @@
+# Pocket TTS device voice
+
+Use `textOnly` to skip speech. `selectedVoice(selection, voice)` returns no provider in that mode. `pocketSelection` deliberately selects the preloaded default voice of a trusted, already running local Pocket TTS service. `createPocketVoice({ availability, transport })` supplies F2 Voice and its display choice. The host checks the current route and grants before rendering.
+
+D2 binds the transport to `http://127.0.0.1:8000/tts`, disables redirects, limits reads to 16 MiB and must reject incomplete HTTP transfers. Per the [Pocket TTS server](https://github.com/kyutai-labs/pocket-tts/blob/main/pocket_tts/main.py), POST the reading copy alone as URL-encoded `text`. This adapter never requests a custom voice, URL, upload or download. The default timeout is 60 seconds. Canceling aborts the HTTP read and discards late results. The caller owns the transient clip.
+
+Accept a canonical 44-byte RIFF/WAVE header followed by nonempty mono 16-bit PCM at 8–48 kHz. The [unseekable upstream WAV writer](https://github.com/kyutai-labs/pocket-tts/blob/main/pocket_tts/data/audio.py) announces a billion frames. After a complete bounded transfer only, rewrite its exact RIFF and data lengths of 2,000,000,036 and 2,000,000,000 in a copy. Ordinary files must match the exact body size. A syntactically complete WAV cannot establish that the model spoke an entire line.
+
+Run `npm run test:area -- src/voices/device`. A06 component evidence uses an injected transport and a 4,844-byte silent fixture at 24 kHz. One reading sends only `text` and preserves the original bytes. Text-only, blocked, unavailable and mismatched choices send zero requests. Truncation, malformed headers, oversize, redirect, timeout and cancellation return no clip. A real installation still needs offline processing, voice quality, latency, output and interruption checks.

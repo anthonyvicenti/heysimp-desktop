@@ -1,0 +1,25 @@
+/* The same few rules the phone's avatar page carries inline
+   (desktop/scripts/build-stage.mjs), in a file because this window allows no
+   inline style of its own making. */
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+canvas:not(.full-body) {
+  /* Portrait-only rigs have a cropped lower edge even at the widest zoom. */
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
+}

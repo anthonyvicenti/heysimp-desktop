@@ -1,0 +1,187 @@
+/**
+ * Install standalone HeySimp modules directly from a GitHub repository
+ * (`owner/repo` or `https://github.com/owner/repo`).
+ *
+ * Fetches only bounded `.heymod` release bytes (<= 256 KiB) over HTTPS from
+ * GitHub's official domains and passes them into HeySimp's normal module
+ * validation & review flow (never auto-executes code on install).
+ */
+import { packByteLimit } from '../packs/index.ts'
+
+const REPO_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,98}$/
+const ALLOWED_DOWNLOAD_HOSTS = new Set([
+  'github.com',
+  'api.github.com',
+  'raw.githubusercontent.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+])
+
+export interface ParsedGithubRepo {
+  readonly owner: string
+  readonly repo: string
+  readonly slug: string
+}
+
+export interface GithubModuleFetchResult {
+  readonly repo: ParsedGithubRepo
+  readonly bytes: Uint8Array
+  readonly filename: string
+  readonly releaseTag?: string
+  readonly connectorAsset?: { readonly name: string; readonly url: string; readonly size: number }
+}
+
+/** Parse `owner/repo` or `https://github.com/owner/repo[.git]` into a validated slug. */
+export function parseGithubRepo(input: string): ParsedGithubRepo | null {
+  const trimmed = input.trim()
+  if (!trimmed || trimmed.length > 240) return null
+  let rawPath = trimmed
+  if (/^https?:\/\//i.test(trimmed)) {
+    let url: URL
+    try {
+      url = new URL(trimmed)
+    } catch {
+      return null
+    }
+    if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== 'github.com') return null
+    rawPath = url.pathname.replace(/^\/+/, '')
+  }
+  const parts = rawPath.split('/').filter(Boolean)
+  if (parts.length < 2) return null
+  const owner = parts[0]
+  const repo = parts[1].replace(/\.git$/i, '')
+  if (!REPO_SEGMENT.test(owner) || !REPO_SEGMENT.test(repo)) return null
+  if (owner === '.' || owner === '..' || repo === '.' || repo === '..') return null
+  return { owner, repo, slug: `${owner}/${repo}` }
+}
+
+function isAllowedGithubUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    return parsed.protocol === 'https:' && ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname.toLowerCase())
+  } catch {
+    return false
+  }
+}
+
+async function readBoundedBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
+  const len = Number(response.headers.get('content-length') ?? 0)
+  if (Number.isFinite(len) && len > maxBytes) {
+    throw Error('Module file exceeds the 256 KiB limit.')
+  }
+  const reader = response.body?.getReader()
+  if (!reader) {
+    const buf = new Uint8Array(await response.arrayBuffer())
+    if (buf.byteLength > maxBytes) throw Error('Module file exceeds the 256 KiB limit.')
+    return buf
+  }
+  const chunks: Uint8Array[] = []
+  let total = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {})
+      throw Error('Module file exceeds the 256 KiB limit.')
+    }
+    chunks.push(value)
+  }
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}
+
+interface ReleaseAsset {
+  name?: unknown
+  browser_download_url?: unknown
+  size?: unknown
+}
+
+/**
+ * Fetch the `.heymod` module file from a GitHub repository's latest release,
+ * falling back to `dist/<short>.heymod` or `module.json` on `main` when no
+ * release has been tagged yet.
+ */
+export async function fetchGithubModule(
+  input: string,
+  fetcher: typeof fetch = fetch,
+  signal?: AbortSignal,
+): Promise<GithubModuleFetchResult> {
+  const repo = parseGithubRepo(input)
+  if (!repo) {
+    throw Error('Enter a GitHub repository like owner/repo or https://github.com/owner/repo.')
+  }
+
+  const headers = {
+    accept: 'application/vnd.github+json',
+    'user-agent': 'HeySimp-Desktop',
+  }
+
+  // 1. Try latest GitHub Release assets first.
+  const releaseUrl = `https://api.github.com/repos/${repo.owner}/${repo.repo}/releases/latest`
+  const releaseRes = await fetcher(releaseUrl, { headers, signal })
+  if (releaseRes.ok) {
+    const data = (await releaseRes.json()) as { tag_name?: unknown; assets?: ReleaseAsset[] }
+    const assets = Array.isArray(data.assets) ? data.assets : []
+    const heymod = assets.find(
+      (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.heymod')
+        && typeof a.browser_download_url === 'string' && isAllowedGithubUrl(a.browser_download_url),
+    )
+    if (heymod && typeof heymod.browser_download_url === 'string' && typeof heymod.name === 'string') {
+      const fileRes = await fetcher(heymod.browser_download_url, { headers: { 'user-agent': 'HeySimp-Desktop' }, signal })
+      if (!fileRes.ok) throw Error(`Could not download ${heymod.name} from ${repo.slug}.`)
+      const bytes = await readBoundedBytes(fileRes, packByteLimit)
+      const conn = assets.find(
+        (a) => typeof a.name === 'string' && /-connector\.(cjs|mjs)$/i.test(a.name)
+          && typeof a.browser_download_url === 'string' && isAllowedGithubUrl(a.browser_download_url)
+          && (typeof a.size !== 'number' || a.size <= 4 * 1024 * 1024),
+      )
+      return {
+        repo,
+        bytes,
+        filename: heymod.name,
+        ...(typeof data.tag_name === 'string' ? { releaseTag: data.tag_name } : {}),
+        ...(conn && typeof conn.name === 'string' && typeof conn.browser_download_url === 'string'
+          ? { connectorAsset: { name: conn.name, url: conn.browser_download_url, size: Number(conn.size) || 0 } }
+          : {}),
+      }
+    }
+  }
+
+  // 2. Fallback: raw dist/<short>.heymod or root module.json on `main`.
+  const short = repo.repo.replace(/^heysimp-/i, '')
+  const candidates = [
+    `dist/${short}.heymod`,
+    `${short}.heymod`,
+    'module.json',
+  ]
+  for (const rel of candidates) {
+    const rawUrl = `https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/main/${rel}`
+    const res = await fetcher(rawUrl, { headers: { 'user-agent': 'HeySimp-Desktop' }, signal })
+    if (res.ok) {
+      const bytes = await readBoundedBytes(res, packByteLimit)
+      return { repo, bytes, filename: rel.split('/').pop() ?? rel }
+    }
+  }
+
+  throw Error(`No .heymod release or module.json found in ${repo.slug}.`)
+}
+
+/** Download a module's optional `*-connector.cjs` release asset from GitHub (bounded to 4 MiB). */
+export async function downloadGithubConnector(
+  url: string,
+  fetcher: typeof fetch = fetch,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  if (!isAllowedGithubUrl(url)) {
+    throw Error('Connector download URL must be a verified GitHub HTTPS release host.')
+  }
+  const res = await fetcher(url, { headers: { 'user-agent': 'HeySimp-Desktop' }, signal })
+  if (!res.ok) throw Error('Could not download the module connector from GitHub.')
+  return readBoundedBytes(res, 4 * 1024 * 1024)
+}

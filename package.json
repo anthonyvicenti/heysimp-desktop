@@ -1,0 +1,26 @@
+{
+  "name": "heysimp-desktop-workspace",
+  "version": "0.5.25",
+  "private": true,
+  "license": "MIT",
+  "description": "Open-source AI desktop companion overlay with local speech, 2D/3D avatars, and sandboxed modules.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/anthonyvicenti/heysimp-desktop.git"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "setup": "npm --prefix engine install && npm --prefix companion install && npm --prefix desktop install",
+    "typecheck": "npm --prefix engine run typecheck && npm --prefix companion run typecheck && npm --prefix desktop run typecheck",
+    "build:stage": "npm --prefix desktop run build:stage",
+    "build": "npm --prefix companion run build && npm --prefix desktop run build:stage && npm --prefix desktop run build",
+    "test:engine": "npm --prefix engine test",
+    "test:companion": "npm --prefix companion test",
+    "test:desktop": "npm --prefix desktop test",
+    "test": "npm run test:engine && npm run test:companion && npm run test:desktop",
+    "start": "npm --prefix companion run build && npm --prefix desktop start",
+    "package": "npm --prefix desktop run package"
+  }
+}

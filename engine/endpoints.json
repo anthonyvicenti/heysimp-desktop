@@ -1,0 +1,7 @@
+{
+  "supabaseUrl": "https://anybagrswzpckmduaina.supabase.co",
+  "supabasePublishableKey": "sb_publishable_zxPvSpKVP_lT7UbRFYgjSg_msQ_m0pb",
+  "workerUrl": "https://heysimp-worker.anthony-6be.workers.dev",
+  "hubUrl": "https://agent.heysimp.ai",
+  "webUrl": "https://app.heysimp.ai"
+}

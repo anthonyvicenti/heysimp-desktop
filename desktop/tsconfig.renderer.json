@@ -1,0 +1,14 @@
+// Type checking only (see tsconfig.json). The pages' own scripts: the
+// browser's types, and none of Node's.
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": [],
+    "noUncheckedIndexedAccess": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["src/renderer"]
+}

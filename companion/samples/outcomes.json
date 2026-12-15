@@ -1,0 +1,162 @@
+[
+  {
+    "id": "A01", "owner": "I1",
+    "inputs": ["Empty offline profile", "Open sample at 0 ms", "Close it at 100 ms"],
+    "visible": "A labeled sample works without an account. Leaving it reveals an empty real history.",
+    "permitted": ["memory"],
+    "counts": { "sampleOpens": 1, "committedPairs": 0, "remoteCalls": 0, "discoveryTimers": 0, "microphoneStarts": 0, "plays": 0 },
+    "forbidden": ["Sign-in gate", "Background discovery", "Saving sample lines"]
+  },
+  {
+    "id": "A02", "owner": "I1",
+    "inputs": ["Use private-scenes.json as the script", "Send harbor line one", "Reopen and send line two", "Open orchard"],
+    "visible": "Iris recalls turquoise. Both pairs keep exact paragraphs and Unicode. Orchard has its own draft.",
+    "permitted": ["device writer", "profile"],
+    "counts": { "writerCalls": 2, "priorPairsInSecondRequest": 1, "harborPairs": 2, "orchardPairs": 0, "remoteCalls": 0 },
+    "forbidden": ["Cross-scene history", "Lost formatting"]
+  },
+  {
+    "id": "A03", "owner": "I1",
+    "inputs": ["Send A twice at 0 ms", "Type B at 1 ms", "Deny dispatch at 2 ms", "Reopen", "Separately fail history read"],
+    "visible": "Recover A separately from draft B. Failed history shows Retry.",
+    "permitted": ["profile"],
+    "counts": { "pendingA": 1, "draftB": 1, "writerCalls": 0, "committedPairs": 0, "falseEmptyHistories": 0 },
+    "forbidden": ["Sending through denial", "Treating unreadable history as empty"]
+  },
+  {
+    "id": "A04", "owner": "I1",
+    "inputs": ["Repeat the first harbor line in fresh profiles", "Fail before staging, after staging, during commit or after commit before acknowledgment", "Reopen and retry saving durable work"],
+    "visible": "Before staging, the copyable answer is marked unsaved. Staged answers can be saved after restart. A committed pair is recognized by ID.",
+    "permitted": ["device writer", "profile"],
+    "counts": { "writerCallsPerRun": 1, "pairsAfterUnstagedCrash": 0, "pairsPerDurableRunAfterRecovery": 1, "duplicatePairs": 0, "writerCallsDuringRecovery": 0 },
+    "forbidden": ["False durable success", "Regeneration during save"]
+  },
+  {
+    "id": "A05", "owner": "I1",
+    "inputs": ["Send A at 0 ms", "Stop at 1 ms", "Switch to orchard and send B at 2 ms", "Resolve A at 3 ms", "Separately lose dispatch acknowledgment"],
+    "visible": "Only B completes. Unknown delivery is visible until manually resolved.",
+    "permitted": ["device writer", "profile"],
+    "counts": { "pairsA": 0, "pairsB": 1, "automaticResends": 0, "lateUpdates": 0 },
+    "forbidden": ["Late answer replacing B", "Assuming delivery failed"]
+  },
+  {
+    "id": "A06", "owner": "I2",
+    "inputs": ["Send one line per profile", "Delay synthesis by 300 ms, request remote voice in local-only mode or return malformed WAV"],
+    "visible": "The answer appears before sound. Blocked or broken speech explains why the text is silent.",
+    "permitted": ["device writer", "device voice", "muted sink", "profile"],
+    "counts": { "writerCallsPerRun": 1, "committedPairsPerRun": 1, "blockedVoiceCalls": 0, "fallbacks": 0, "playsOfMalformedClips": 0 },
+    "forbidden": ["Hidden remote voice", "Regenerating text to fix speech"]
+  },
+  {
+    "id": "A07", "owner": "I2",
+    "inputs": ["Play at 10 ms", "Stop at 40 ms", "Change character and hide stage", "Deliver old clip events at 60 ms"],
+    "visible": "Speech history records only attempted playback and its interruption. The new character stays still.",
+    "permitted": ["profile", "muted sink", "stage"],
+    "counts": { "started": 1, "stopped": 1, "finished": 0, "latePlays": 0, "hiddenDraws": 0 },
+    "forbidden": ["Crediting the entire clip as heard", "Animating another character"]
+  },
+  {
+    "id": "A08", "owner": "I2",
+    "inputs": ["Export only harbor", "Restore offline as new", "Interrupt a second restore", "Try version 999", "Cancel deletion, then delete a disposable scene before its pending reply resolves"],
+    "visible": "One new copy has the same ordered speakers and words. Edits survive the two failures. Cancel leaves the scene intact. Confirmed deletion persists.",
+    "permitted": ["profile", "private file", "device writer"],
+    "counts": { "newScenes": 1, "restoredPairs": 2, "reusedIds": 0, "partialScenes": 0, "grants": 0, "externalBindings": 0, "receipts": 0, "deletionsAfterCancel": 0, "resurrections": 0 },
+    "forbidden": ["Leaking orchard", "Overwriting existing edits", "Importing authority"]
+  },
+  {
+    "id": "A09", "owner": "I3",
+    "inputs": ["Offer stories North and South", "Bind South", "Approve 'Hello'", "Turn on device-only and repeat"],
+    "visible": "South receives Hello. The second attempt is blocked.",
+    "permitted": ["profile", "South"],
+    "counts": { "southCalls": 1, "northCalls": 0, "extraPromptFields": 0, "deviceOnlyRemoteCalls": 0, "tasks": 0 },
+    "forbidden": ["Persona, pins or history in bound input", "Automatic background work"]
+  },
+  {
+    "id": "A10", "owner": "I3",
+    "inputs": ["Preview switch from South to fresh writer", "Edit harbor", "Approve stale preview", "Review again and select only pair two", "Return to South"],
+    "visible": "Renewed approval is required. Returning to South reveals a gap and offers a separate recap.",
+    "permitted": ["profile", "device writer"],
+    "counts": { "staleApprovalsAccepted": 0, "pairsSharedByDefault": 0, "selectedPairsShared": 1, "automaticRecaps": 0 },
+    "forbidden": ["Transferring pair one", "Sending a recap without consent"]
+  },
+  {
+    "id": "A11", "owner": "I4",
+    "inputs": ["Write harbor and pin a fact", "Install a paid portrait", "Share lighthouse.setup.json", "Import without optional packs"],
+    "visible": "Iris is usable. Missing optional features are identified.",
+    "permitted": ["profile", "setup file"],
+    "counts": { "charactersImported": 1, "privateMarkers": 0, "restrictedAssets": 0, "privateIds": 0, "receipts": 0, "grants": 0, "activations": 0 },
+    "forbidden": ["Sharing the transcript or pin", "Launch on import"]
+  },
+  {
+    "id": "A12", "owner": "I4",
+    "inputs": ["Edit edition one", "Preview incompatible edition three", "Reject startup hook", "Cancel edition two", "Interrupt another update to two", "Reopen and roll back"],
+    "visible": "Edition one still works with the user's edits.",
+    "permitted": ["profile", "local pack"],
+    "counts": { "workingEditions": 1, "lostEdits": 0, "hooksRun": 0, "downloads": 0, "purchases": 0 },
+    "forbidden": ["Replacing user changes", "Running imported instructions"]
+  },
+  {
+    "id": "A13", "owner": "I4",
+    "inputs": ["Repeat 'watch' twice", "Replay launcher.json from each launcher in a new run", "Resolve final-two at 18 ms before Stop", "Repeat muted"],
+    "visible": "A quiet baseline is followed by one reaction to the final two at 1 HP per run.",
+    "permitted": ["selected launcher", "device writer", "muted sink"],
+    "counts": { "startsFromChat": 0, "baselineReactions": 0, "reactionsPerRun": 1, "duplicateReactions": 0, "expiredReactions": 0, "mutedPlays": 0 },
+    "forbidden": ["Implicit capture", "Reacting twice to one occurrence"]
+  },
+  {
+    "id": "A14", "owner": "I4",
+    "inputs": ["Replay launcher.json with its late answer", "Stop or revoke at 35 ms", "Disconnect before confirmation", "Continue unrelated chat"],
+    "visible": "Termination is unconfirmed. The late reaction stays suppressed. Personal chat works.",
+    "permitted": ["selected launcher", "device writer", "profile"],
+    "counts": { "lateReactions": 0, "extraSources": 0, "staleObservers": 0, "falseConfirmations": 0, "personalPairs": 1 },
+    "forbidden": ["Assuming source termination", "Stopping unrelated work"]
+  },
+  {
+    "id": "A15", "owner": "I5",
+    "inputs": ["Compare device and hosted routes using commerce.json", "Choose cloud duo", "Replace its voice with harbor full"],
+    "visible": "The hosted writer and voice share a fictional 4-credit subscription. The mixed setup names the host and the device voice with a separate fictional 7-credit one-time item.",
+    "permitted": ["local offer fixtures"],
+    "counts": { "bundleLinesPerHostedSelection": 1, "independentItemsAfterSwitch": 1, "hiddenRecurringItems": 0, "charges": 0 },
+    "forbidden": ["Charging per feature in one bundle", "Hiding a destination"]
+  },
+  {
+    "id": "A16", "owner": "I5",
+    "inputs": ["Try harbor preview, wrong proof, matching full proof and unavailable rain", "Replay commerce.json", "Disable the store and reopen"],
+    "visible": "Only the proven permanent full edition remains available offline. The subscription has expired.",
+    "permitted": ["profile", "fictional store", "fictional seller"],
+    "counts": { "permanentFullRestores": 1, "unprovenUnlocks": 0, "usageRecords": 1, "settlements": 1, "reversals": 1, "forcedActivations": 0, "storeCallsAfterDisable": 0 },
+    "forbidden": ["Preview unlocking full content", "Duplicate settlement"]
+  },
+  {
+    "id": "A17", "owner": "I5",
+    "inputs": ["Remove paid and first-party bindings", "Go offline and reopen", "Edit Iris", "Send with the device writer", "Export"],
+    "visible": "Earlier writing and edits survive. The new exchange can be exported.",
+    "permitted": ["profile", "device writer", "private file"],
+    "counts": { "newPairs": 1, "exports": 1, "hostedCalls": 0, "catalogPolls": 0, "billingPolls": 0 },
+    "forbidden": ["Requiring a store to read local writing"]
+  },
+  {
+    "id": "A18", "owner": "R2",
+    "inputs": ["Inspect package evidence", "Replace digest with stale value, omit a required device result or substitute simulated evidence in distinct copies"],
+    "visible": "The decision identifies the artifact, version, missing evidence and unsupported claims.",
+    "permitted": ["local evidence"],
+    "counts": { "invalidCopies": 3, "holds": 3, "invalidApprovals": 0 },
+    "forbidden": ["Endorsing a build using another build's results"]
+  },
+  {
+    "id": "A19", "owner": "I6",
+    "inputs": ["Disconnect PC after dispatch", "Decline relay", "Select simulated route", "Reconcile twice by operation ID"],
+    "visible": "PC unavailability is clear. The explicitly selected device shows one acknowledged pair.",
+    "permitted": ["profile", "selected simulated peer"],
+    "counts": { "implicitRelays": 0, "selectedDevicePairs": 1, "otherDevicePairs": 0, "duplicates": 0 },
+    "forbidden": ["Rerouting a pending message automatically"]
+  },
+  {
+    "id": "A20", "owner": "I6",
+    "inputs": ["Change document revision after preview", "Approve a fresh edit", "Stop tab sharing and change tabs", "Discard email draft", "Disable extensions and restart", "Send desktop chat"],
+    "visible": "Only the refreshed edit applies. Sharing stops, the draft is discarded and desktop chat works.",
+    "permitted": ["test document", "selected tab", "local draft", "device writer", "profile"],
+    "counts": { "staleEdits": 0, "approvedEdits": 1, "newTabCaptures": 0, "emailsSent": 0, "idleExtensionJobs": 0, "desktopPairs": 1 },
+    "forbidden": ["Extending consent to a new target", "Treating drafting as send permission"]
+  }
+]

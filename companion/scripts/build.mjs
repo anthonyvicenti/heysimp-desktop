@@ -1,0 +1,91 @@
+import { execFileSync } from 'node:child_process'
+import { basename, dirname, join, resolve } from 'node:path'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFile, mkdir } from 'node:fs/promises'
+import { build } from 'esbuild'
+
+const bundleOptions = { bundle: true, preserveSymlinks: true, logLevel: 'info' }
+const host = 'src/host'
+const base = 'src/ui/base'
+const desktop = existsSync(host) || existsSync('checks/text')
+await mkdir('dist', { recursive: true })
+await copyFile(base + '/base.css', 'dist/base.css')
+if (desktop) {
+  await build({
+    entryPoints: [host + '/main.ts', host + '/embedded.ts', host + '/preload.ts'],
+    outdir: 'dist', outExtension: { '.js': '.cjs' },
+    platform: 'node', target: 'node24', format: 'cjs',
+    ...bundleOptions, define: { __MODULE_REGISTRY__: 'null' }, external: ['electron']
+  })
+  await build({
+    entryPoints: {
+      'capture-preload': 'src/capture/capture-preload.ts',
+      'agent-helper': 'agent-helper/main.ts',
+      'board-worker': 'src/battlegrounds/boardWorker.ts',
+    },
+    outdir: 'dist', outExtension: { '.js': '.cjs' },
+    platform: 'node', target: 'node24', format: 'cjs', external: ['electron'], ...bundleOptions
+  })
+  await copyFile('src/capture/capture.html', 'dist/capture.html')
+  await copyFile(host + '/index.html', 'dist/index.html')
+
+  // Sync starter modules (and optional standalone connectors) from their own repos via desktop/modules.json.
+  const manifestPath = resolve('../desktop/modules.json')
+  const bundledStarters = []
+  if (existsSync(manifestPath)) {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    for (const starter of manifest.starters ?? []) {
+      const repoRoot = starter.localPath ? resolve('..', starter.localPath) : ''
+      const externalHeymod = repoRoot && starter.heymod ? join(repoRoot, starter.heymod) : ''
+      const sourceHeymod = externalHeymod && existsSync(externalHeymod)
+        ? externalHeymod
+        : (starter.fallbackHeymod && existsSync(starter.fallbackHeymod) ? resolve(starter.fallbackHeymod) : '')
+      if (!sourceHeymod) continue
+      const file = basename(sourceHeymod)
+      await copyFile(sourceHeymod, join('dist', file))
+      let connectorFile
+      const externalConnector = repoRoot && starter.connector ? join(repoRoot, starter.connector) : ''
+      if (externalConnector && existsSync(externalConnector)) {
+        connectorFile = basename(externalConnector)
+        await copyFile(externalConnector, join('dist', connectorFile))
+      }
+      bundledStarters.push({
+        id: starter.id,
+        title: starter.title,
+        repo: starter.repo,
+        edition: starter.edition,
+        file,
+        ...(connectorFile ? { connector: connectorFile } : {}),
+      })
+    }
+  } else {
+    await copyFile('examples/cooking/cooking.heymod', 'dist/cooking.heymod')
+    await copyFile('examples/match/battlegrounds.heymod', 'dist/battlegrounds.heymod')
+    bundledStarters.push(
+      { id: 'example.studio.battlegrounds', title: 'Battlegrounds', edition: '1.3.0', file: 'battlegrounds.heymod' },
+      { id: 'example.kitchen.cooking', title: 'Cooking together', edition: '1.0.0', file: 'cooking.heymod' },
+    )
+  }
+  writeFileSync('dist/starters.json', JSON.stringify(bundledStarters, null, 2) + '\n', 'utf8')
+  await build({
+    entryPoints: ['src/overlay/overlay-preload.ts'], outfile: 'dist/overlay-preload.cjs',
+    platform: 'node', target: 'node24', format: 'cjs', external: ['electron'], ...bundleOptions
+  })
+  await build({
+    entryPoints: ['src/overlay/overlay.ts'], outfile: 'dist/overlay.js',
+    platform: 'browser', target: 'es2023', format: 'iife', ...bundleOptions
+  })
+  await copyFile('src/overlay/overlay.html', 'dist/overlay.html')
+  if (process.platform === 'linux') {
+    const headers = resolve(dirname(process.execPath), '../include/node')
+    execFileSync('cc', ['-shared', '-fPIC', '-O2', '-Wall', '-Werror', '-s', '-I' + headers,
+      'src/overlay/input.c', '-o', 'dist/overlay-input.node', '-lxcb', '-l:libxcb-shape.so.0'], { stdio: 'inherit' })
+  }
+}
+await build({
+  entryPoints: [desktop ? host + '/renderer.ts' : base + '/index.ts'],
+  outfile: desktop ? 'dist/renderer.js' : 'dist/bootstrap.js',
+  platform: 'browser', target: 'es2023', format: 'iife',
+  ...bundleOptions,
+  globalName: desktop ? undefined : 'CompanionBase'
+})

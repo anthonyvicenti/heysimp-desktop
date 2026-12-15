@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>HeySimp · Models</title>
+    <link rel="stylesheet" href="models.css">
+    <script type="module" src="js/models.js"></script>
+  </head>
+  <body>
+    <aside id="gallery" aria-label="Model library">
+      <div class="row">
+        <h1>Models</h1>
+        <button class="icon" id="refresh" aria-label="Refresh library" title="Refresh library">
+          <svg viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg>
+        </button>
+        <button id="pick" disabled>
+          <svg viewBox="0 0 24 24"><path d="M12 4v12M7 9l5-5 5 5M4 15v5h16v-5"/></svg>
+          Upload model
+        </button>
+      </div>
+      <p id="formats">Loading your library…</p>
+      <div class="row" id="filters">
+        <label class="search">
+          <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg>
+          <input type="search" id="search" placeholder="Find a model" aria-label="Find a model">
+        </label>
+        <select id="source" aria-label="Model source">
+          <option value="">All sources</option>
+          <option value="builtin">Built-in</option>
+          <option value="starter">Starters</option>
+          <option value="generated">From pictures</option>
+          <option value="uploaded">My uploads</option>
+        </select>
+      </div>
+      <nav id="library" aria-label="Choose a model to preview"></nav>
+      <p id="empty" hidden>No matches. <button id="clear">Clear filters</button></p>
+      <button id="wearing" hidden></button>
+    </aside>
+    <template id="card">
+      <button class="card">
+        <span class="art">
+          <svg class="placeholder" viewBox="0 0 100 94" aria-hidden="true">
+            <circle cx="50" cy="45" r="33" opacity=".13"/>
+            <path d="M16 97a34 31 0 0 1 68 0" fill="currentColor" opacity=".62"/>
+            <ellipse cx="50" cy="42" rx="19" ry="20" fill="currentColor"/>
+            <path d="M75 13q1 8 9 9-8 1-9 9-1-8-9-9 8-1 9-9ZM20 52q1 5 6 6-5 1-6 6-1-5-6-6 5-1 6-6Z" fill="currentColor"/>
+          </svg>
+          <img alt="" hidden>
+          <span class="badge">In use</span>
+          <svg class="selected" viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/></svg>
+        </span>
+        <strong></strong>
+        <small></small>
+      </button>
+    </template>
+    <aside id="editor" hidden aria-label="Expression settings">
+      <button id="back"><svg viewBox="0 0 24 24"><path d="m10 5-7 7 7 7M3 12h18"/></svg> Back to models</button>
+      <h1>Expressions</h1>
+      <p id="summary"></p>
+      <nav id="cues" aria-label="Preview an expression"></nav>
+      <section id="customize">
+        <div class="row">
+          <h2 id="cue"></h2>
+          <button id="test">Test while speaking</button>
+        </div>
+        <label id="toggle" hidden><input id="enabled" type="checkbox"> <span id="allow"></span></label>
+        <details id="mapping" hidden>
+          <summary>Advanced controls</summary>
+          <p id="matched"></p>
+          <div class="row">
+            <select id="target" aria-label="Model control"></select>
+            <button id="reset">Reset</button>
+          </div>
+          <label>Strength <input id="strength" type="range" min="0" max="100" value="100"> <output id="percent">100%</output></label>
+          <p>Saved controls apply to every character using this model.</p>
+        </details>
+      </section>
+    </aside>
+    <main>
+      <header class="row">
+        <div>
+          <p class="eyebrow" id="state">Preview</p>
+          <h2 id="title">Choose a model</h2>
+        </div>
+        <details id="manage" hidden>
+          <summary class="icon" aria-label="Model actions" title="Model actions">
+            <svg viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="4"/></svg>
+          </summary>
+          <div class="menu">
+            <button id="rename">Rename</button>
+            <button id="delete">Delete</button>
+          </div>
+        </details>
+      </header>
+      <div id="stage-box">
+        <iframe id="stage" title="Avatar preview" src="app://stage/index.html"></iframe>
+        <div id="loading">
+          <p id="status" role="status"></p>
+          <button hidden id="retry">Retry preview</button>
+        </div>
+        <div id="framing" role="group" aria-label="Preview framing" hidden>
+          <button data-zoom="full" aria-pressed="false">Full body</button>
+          <button data-zoom="half" aria-pressed="true">Waist up</button>
+          <button data-zoom="face" aria-pressed="false">Head</button>
+        </div>
+        <section id="confirm" hidden>
+          <h2 id="file"></h2>
+          <p>HeySimp will upload this file to your private library for validation. Preview it before you decide to save it.</p>
+          <label><input type="checkbox" id="permission" aria-label="Permission to upload"> I have permission to upload and use this model.</label>
+          <button class="primary" id="upload" disabled>Upload and preview</button>
+        </section>
+      </div>
+      <section class="row" id="tests" hidden aria-label="Preview controls">
+        <button id="idle">Idle</button>
+        <button id="blink">Blink</button>
+        <button id="talk">Talk</button>
+        <button id="emotions" aria-label="Customize expressions">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 10v1m6-1v1m-7 3q4 5 8 0"/></svg>
+          Expressions
+        </button>
+      </section>
+      <footer>
+        <p role="status" id="note"></p>
+        <div class="row" id="actions">
+          <button id="cancel" hidden>Cancel</button>
+          <button id="save" hidden>Save to library</button>
+          <button class="primary" id="use" hidden>Use this one</button>
+        </div>
+      </footer>
+    </main>
+    <dialog id="rename-dialog" aria-labelledby="rename-title">
+      <h2 id="rename-title">Rename model</h2>
+      <input type="text" id="name" aria-label="Model name" maxlength="64">
+      <div class="row">
+        <button id="keep-name">Cancel</button>
+        <button class="primary" id="apply-name">Rename</button>
+      </div>
+    </dialog>
+    <dialog id="discard-dialog" aria-labelledby="discard-title">
+      <h2 id="discard-title">Discard expression changes?</h2>
+      <p>Save your changes before switching models to keep them.</p>
+      <div class="row">
+        <button id="leave">Discard changes</button>
+        <button class="primary" id="stay" autofocus>Keep editing</button>
+      </div>
+    </dialog>
+  </body>
+</html>

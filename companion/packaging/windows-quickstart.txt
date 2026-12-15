@@ -1,0 +1,58 @@
+HeySimp Open Companion | Windows x64 preview
+
+Use Extract All on the ZIP. Open the extracted folder and double-click
+HeySimp.exe. Keep the files together. No installer or admin rights are needed.
+This preview has no HeySimp code signature. Windows may show a warning.
+
+Read a Battlegrounds screenshot
+
+Open Settings > Library > Explore Battlegrounds and install edition 1.3.0.
+Select Start, Use this PC, then Choose picture. Pick a full landscape screenshot. Choose
+Company and Allow once. The reader runs offline without an AI model.
+Open What each card does to see effects and interactions. Combat estimates
+can miss summons and other effects. Use Correct to fix a name or number.
+
+For a Discover pick, start with your Recruit picture. Within 90 seconds,
+use Choose next picture for the choice screen. Start a new run for another
+match.
+
+Try the offline sample
+
+1. Open Settings > Library, or Menu > Library in a conversation.
+2. Select Explore Battlegrounds, then Install.
+3. Select Try a replay, review the request and choose Allow once.
+4. Press Next three times. The first two turns are quiet. On the third,
+   look for a reaction to the final two. Press Next again to see a duplicate
+   reading. Select Stop to finish.
+5. Try Explore Cooking together for a second example. Look for a change
+   from whisking to folding on the fourth step.
+
+Both replays use sample events and scripted reactions. No game, account,
+screen sharing, AI model or microphone is required. Use Import a file in
+Library to try a .heymod file. To make a module, open Assistant > Modules
+and choose Create.
+
+Limits of this preview
+
+For automatic replies, select Start, Connect Codex, then Use signed-in
+Codex. This uses a separate activity session with your existing ChatGPT
+sign-in on this PC. Choose a source, review sharing and select Allow once.
+HeySimp requests a turn for each question or reaction. Your chat can close.
+Use Quiet for questions only. Disconnect ends the activity and sharing.
+
+To use a chat instead, copy the prompt for Codex or Claude Code. Paste it
+in your chat on this PC within ten minutes and approve if asked. Confirm
+matching codes before choosing a source and selecting Allow once. Replies
+pause at the end of that chat turn. Stop closes the manual connection.
+If the chat reports EPERM or EACCES, open No code yet? in HeySimp.
+Stop if an approved command fails. Copy fresh prompt replaces the previous
+connection and gives you another ten minutes to pair.
+Your AI account handles replies. Plan limits or charges may apply.
+Window preview is experimental. Verify the preview or use Choose picture.
+Microphone dictation and managed model installation are unavailable here.
+The floating panel may block clicks beneath it. Move it aside if needed.
+There is no public catalog, automatic updater or Windows file association.
+This package was built on Linux. Native Windows testing is still pending.
+
+Your local data is stored under %APPDATA%\heysimp-open-companion.
+Closing the app and removing the extracted folder leaves that data in place.

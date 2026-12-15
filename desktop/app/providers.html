@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI &amp; voice · HeySimp</title>
+  <link rel="stylesheet" href="welcome.css">
+  <link rel="stylesheet" href="providers.css">
+  <script type="module" src="js/providers.js"></script>
+</head>
+<body>
+  <header>
+    <span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21 3.7 12.6C-2 6.6 6.2-1.2 12 5c5.8-6.2 14 1.6 8.3 7.6Z"/></svg></span>
+    <h1>AI &amp; voice</h1>
+    <span id="mode" hidden></span>
+  </header>
+  <form id="settings" autocomplete="off">
+    <main>
+      <fieldset id="options" disabled hidden>
+        <section aria-labelledby="chat-title">
+          <div class="row">
+            <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19a8 8 0 0 1-2-6V9a6 6 0 0 1 6-6h6a6 6 0 0 1 6 6v4a6 6 0 0 1-6 6h-5l-5 3Z"/><path d="M8 9h8M8 13h4"/></svg></span>
+            <label id="chat-title" for="chat">Chat</label>
+            <select id="chat">
+              <option value="heysimp">HeySimp</option>
+              <option value="agent">My AI agent</option>
+              <option value="ollama">Ollama</option>
+              <option value="compatible">OpenAI-compatible API</option>
+            </select>
+          </div>
+          <p id="hosted-chat" hidden>Use the AI included with your HeySimp account.</p>
+          <fieldset id="agent" hidden>
+            <p id="pairing"></p>
+            <button type="button" class="secondary" id="pair">Copy setup message</button>
+          </fieldset>
+          <fieldset id="ollama" hidden>
+            <label for="server">Ollama server on this PC</label>
+            <div class="inline">
+              <input id="server" type="url" maxlength="512" required spellcheck="false" placeholder="http://127.0.0.1:11434">
+              <button class="secondary" type="button" id="refresh">Refresh</button>
+            </div>
+            <label for="installed" id="installed-label">Installed models</label>
+            <select id="installed"></select>
+            <label id="manual">Model name
+              <input id="ollama-model" required maxlength="160" placeholder="e.g. llama3.2" spellcheck="false">
+            </label>
+            <p id="discovery" role="status"></p>
+          </fieldset>
+          <fieldset id="llm" hidden>
+            <label>Base URL
+              <input id="llm-url" type="url" maxlength="512" required spellcheck="false" placeholder="https://api.openai.com/v1">
+            </label>
+            <label>Chat model
+              <input id="llm-model" maxlength="160" required spellcheck="false" placeholder="Model ID from your provider">
+            </label>
+            <label>API key (optional)
+              <input id="llm-key" type="password" maxlength="4096" autocomplete="off">
+            </label>
+            <label class="remove" hidden><input type="checkbox" id="llm-remove"> Remove saved chat key</label>
+            <p id="llm-status"></p>
+          </fieldset>
+          <p id="chat-note"></p>
+        </section>
+
+        <section aria-labelledby="voice-title">
+          <div class="row">
+            <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></svg></span>
+            <label id="voice-title" for="voice">Voice</label>
+            <select id="voice">
+              <option value="heysimp">HeySimp</option>
+              <option value="system">System voice</option>
+              <option value="compatible">OpenAI-compatible TTS</option>
+            </select>
+          </div>
+          <p id="hosted-voice" hidden>Manage your character’s HeySimp voice on the web.</p>
+          <fieldset id="system" hidden>
+            <label>Voice on this PC
+              <select id="system-voice"><option value="">Automatic</option></select>
+            </label>
+            <p id="voices-note" role="status"></p>
+          </fieldset>
+          <fieldset id="tts" hidden>
+            <button type="button" class="link" id="kokoro">Use local Kokoro defaults</button>
+            <label>Base URL
+              <input id="tts-url" type="url" maxlength="512" required spellcheck="false" placeholder="http://127.0.0.1:8880/v1">
+            </label>
+            <div class="inline">
+              <label>Speech model
+                <input id="tts-model" maxlength="160" required spellcheck="false" placeholder="kokoro">
+              </label>
+              <label>Voice ID
+                <input id="tts-voice" maxlength="160" required spellcheck="false" placeholder="af_heart">
+              </label>
+            </div>
+            <label>API key (optional)
+              <input id="tts-key" type="password" maxlength="4096" autocomplete="off">
+            </label>
+            <label class="remove" hidden><input type="checkbox" id="tts-remove"> Remove saved voice key</label>
+            <p id="tts-status"></p>
+          </fieldset>
+          <p id="voice-note"></p>
+          <button class="secondary" id="preview" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 4 13 8-13 8Z"/></svg>
+            <span id="preview-label">Preview voice</span>
+          </button>
+        </section>
+        <div class="tools">
+          <button type="button" id="modules" class="link">Open Modules</button>
+        </div>
+        <p>Choose Start in Modules to connect your own AI chat, use an API key, or stay offline on this PC.</p>
+        <details id="work-note" hidden>
+          <summary>Advanced · PC work sessions</summary>
+          <p>The optional work bridge connects PC tasks to your account. Setup can install a background service and add tools to your coding agent. Modules work without it.</p>
+          <button type="button" id="codex" class="link" hidden>Copy work bridge instructions</button>
+        </details>
+      </fieldset>
+    </main>
+    <footer>
+      <p id="notice" role="status">Loading settings…</p>
+      <button type="button" class="link" id="cancel">Cancel</button>
+      <button type="submit" class="primary" id="apply" disabled>Save changes</button>
+    </footer>
+  </form>
+</body>
+</html>

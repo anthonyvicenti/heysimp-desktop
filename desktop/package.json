@@ -1,0 +1,113 @@
+{
+  "name": "heysimp-desktop",
+  "version": "0.5.25",
+  "private": true,
+  "license": "MIT",
+  "description": "Open-source AI desktop companion overlay with local speech, 2D/3D avatars, and sandboxed modules.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/anthonyvicenti/heysimp-desktop.git"
+  },
+  "bugs": {
+    "url": "https://github.com/anthonyvicenti/heysimp-desktop/issues"
+  },
+  "main": "dist/src/main/main.js",
+  "scripts": {
+    "postinstall": "node node_modules/electron/install.js",
+    "build:stage": "node scripts/build-stage.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.main.json && tsc --noEmit -p tsconfig.renderer.json",
+    "build": "npm run typecheck && node scripts/build.mjs",
+    "prestart": "npm run build:stage && npm run build",
+    "start": "electron .",
+    "start:no-sandbox": "npm run build:stage && npm run build && electron . --no-sandbox",
+    "pretest": "npm run build",
+    "test": "node --test \"dist/test/*.test.js\"",
+    "package": "node scripts/package.mjs"
+  },
+  "build": {
+    "appId": "app.heysimp.desktop",
+    "productName": "HeySimp",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "package.json",
+      "app/**",
+      "dist/src/main/main.js",
+      "dist/src/main/hearingWorker.js",
+      "dist/src/preload/*.js",
+      "dist/renderer/*.js"
+    ],
+    "asar": true,
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "executableName": "heysimp-desktop",
+      "category": "Utility",
+      "maintainer": "HeySimp",
+      "synopsis": "The character at the edge of your desktop: your HeySimp account, live talk, and your computer's AI sessions."
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-${arch}-portable.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "category": "public.app-category.productivity",
+      "hardenedRuntime": true,
+      "extendInfo": {
+        "LSUIElement": true
+      }
+    },
+    "asarUnpack": [
+      "**/node_modules/sherpa-onnx-*/**",
+      "dist/src/main/hearingWorker.js"
+    ]
+  },
+  "devDependencies": {
+    "@supabase/supabase-js": "^2.120.0",
+    "@types/node": "^22.10.0",
+    "electron": "43.7.6",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.25.12",
+    "typescript": "~5.9.2"
+  },
+  "dependencies": {
+    "heysimp-desktop-workspace": "file:..",
+    "loopback-capture": "5.0.0",
+    "sherpa-onnx-node": "^2.0.4"
+  },
+  "homepage": "https://heysimp.ai"
+}

@@ -1,0 +1,8 @@
+{
+  "format": "heysimp.setup",
+  "version": 1,
+  "name": "My first setup",
+  "creator": "Your public name",
+  "character": { "name": "Kit", "role": "A traveler", "opening": "Where should we go?" },
+  "capabilities": [{ "kind": "writer", "requiredFor": "conversation", "select": "ask" }]
+}

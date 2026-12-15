@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src blob:; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Select a window</title>
+  <link rel="stylesheet" href="base.css">
+</head>
+<body>
+  <main>
+    <h1>Select a window</h1>
+    <p role="status">Only the selected window appears in this preview. No audio is captured.</p>
+    <label>Open windows<select id="source"></select></label>
+    <video muted playsinline hidden></video>
+    <p>Keep the floating controls nearby. Use Stop at any time to end watching.</p>
+    <footer>
+      <button id="cancel">Cancel</button>
+      <button id="preview" class="primary" disabled>Preview window</button>
+      <button id="select" class="primary" hidden>Use this window</button>
+    </footer>
+  </main>
+</body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "fictionalCosts": true,
+  "unit": "credits",
+  "offers": [
+    { "module": "harbor", "edition": "preview", "seller": "Example studio", "features": ["portrait"], "price": 0, "billing": "permanent", "available": true },
+    { "module": "harbor", "edition": "full", "seller": "Example studio", "features": ["portrait", "device voice"], "price": 7, "billing": "permanent", "available": true },
+    { "module": "cloud", "edition": "duo", "seller": "Example host", "features": ["hosted writer", "hosted voice"], "price": 4, "billing": "subscription", "periodMs": 500, "available": true },
+    { "module": "rain", "edition": "full", "seller": "Example studio", "features": ["device voice"], "price": 2, "billing": "permanent", "available": false }
+  ],
+  "events": [
+    { "atMs": 0, "action": "subscribe", "module": "cloud", "expiresMs": 500 },
+    { "atMs": 1, "action": "accept", "operation": "line-1" },
+    { "atMs": 5, "action": "settle", "operation": "line-1" },
+    { "atMs": 6, "action": "settle", "operation": "line-1" },
+    { "atMs": 9, "action": "refund", "operation": "line-1" },
+    { "atMs": 10, "action": "cancel-renewal", "module": "cloud" },
+    { "atMs": 501, "action": "check", "module": "cloud" }
+  ]
+}

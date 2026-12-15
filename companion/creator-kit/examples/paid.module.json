@@ -1,0 +1,11 @@
+{
+  "format": "heysimp.module",
+  "version": 1,
+  "publisherId": "example.studio",
+  "moduleId": "harbor",
+  "edition": "full",
+  "hostVersions": [1],
+  "capabilities": ["portrait", "voice"],
+  "assets": [],
+  "access": ["speech"]
+}

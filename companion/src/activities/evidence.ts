@@ -1,0 +1,210 @@
+import type {
+  ActivitySnapshot, Candidate, Fact, Facts, FieldSpec, ModuleAction, ModulePlan, Predicate, Rows, SourceFrame,
+} from '../contracts/modules.ts'
+
+import { validFact } from '../packs/module.ts'
+
+type Binding = Pick<SourceFrame, 'runId' | 'sourceId' | 'generation'>
+type Correction = Extract<ModuleAction, { type: 'correct' | 'correctFact' }>
+type Memory = {
+  active: boolean
+  fired?: number
+  pending?: { before: Facts; until: number }
+}
+
+export interface Evidence {
+  readonly source: Binding
+  readonly sequence: number
+  readonly time: number
+  readonly revision: number
+  readonly history: readonly ActivitySnapshot[]
+  /** Last normalized reader output, independent of the player’s corrections. */
+  readonly reading?: string
+  /** Last seen state by row. A temporarily absent row never masquerades as an empty row. */
+  readonly lastRows: Readonly<Record<string, ActivitySnapshot>>
+  readonly rules: ReadonlyMap<string, Memory>
+}
+
+export interface Decision {
+  readonly state: Evidence
+  readonly reason: string
+  readonly matched: string[]
+  readonly caption?: string
+  readonly expiresAt?: number
+  readonly occurrenceId?: string
+}
+
+export function initialEvidence({ runId, sourceId, generation }: Binding): Evidence {
+  return { source: { runId, sourceId, generation }, sequence: -1, time: -1, revision: 0,
+    history: [], lastRows: {}, rules: new Map() }
+}
+
+const record = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v)
+const short = (v: unknown, max: number) => typeof v === 'string' && !!v.trim() && v.length <= max && !v.includes('\0')
+function valid(spec: FieldSpec, value: Fact | null) {
+  return value === null || validFact(spec, value)
+}
+
+function normalize(plan: ModulePlan, { facts, rows = {}, confidence = {} }: Candidate) {
+  const reader = plan.document.recipe.reader
+  if (!record(facts) || !record(rows) || !record(confidence)
+    || !Object.keys(facts).every(k => Object.hasOwn(reader.fields, k) && valid(reader.fields[k], facts[k]))
+    || !Object.keys(confidence).every(k => Object.hasOwn(reader.fields, k)
+      && Number.isFinite(confidence[k]) && confidence[k] >= 0 && confidence[k] <= 1)
+    || !Object.keys(rows).every(k => plan.access.rows.includes(k))) return
+  // Stable key order means a producer changing serialization order never consumes an occurrence.
+  const values: Facts = Object.fromEntries(plan.access.fields.map(key => [
+    key, (confidence[key] ?? 1) >= 0.8 && Object.hasOwn(facts, key) ? facts[key] : null,
+  ]))
+  const ordered: Record<string, readonly (string | null)[]> = {}
+  for (const row of reader.rows ?? []) {
+    if (!Object.hasOwn(rows, row.id)) continue
+    const slots = rows[row.id]
+    if (!Array.isArray(slots) || slots.length > 16 || !Array.from(slots).every(x => x === null || short(x, 120))) return
+    if (row.when && !values.phase) continue
+    if (row.when && values.phase !== row.when) return
+    ordered[row.id] = [...slots]
+  }
+  return { facts: values, rows: ordered as Rows }
+}
+
+function test(predicate: Predicate, before: Facts, current: Facts) {
+  const past = before[predicate.field]
+  const value = current[predicate.field]
+  if (value == null) return false
+  switch (predicate.op) {
+    case 'changed': return past != null && past !== value
+    case 'crossDownTo': return typeof past === 'number' && past > predicate.value && value === predicate.value
+    case 'eq': return value === predicate.value
+    case 'gt': return typeof value === 'number' && value > predicate.value
+  }
+}
+
+function retain(state: Evidence, snapshot: ActivitySnapshot) {
+  const lastRows = { ...state.lastRows }
+  for (const key of Object.keys(snapshot.rows)) lastRows[key] = snapshot
+  return { ...state, revision: snapshot.revision, lastRows, history: [...state.history.slice(-15), snapshot] }
+}
+
+/** Deterministic transition. The host stamps frame times on the same clock as now. */
+export function observe(plan: ModulePlan, state: Evidence, frame: Candidate, now: number): Decision {
+  const { runId, sourceId, generation } = state.source
+  const skip = (reason: string, next = state): Decision => ({ state: next, matched: [], reason })
+  if (!frame || frame.runId !== runId || frame.sourceId !== sourceId || frame.generation !== generation) {
+    return skip('Different source or run.')
+  }
+  const { sequence, atMs } = frame
+  if (!Number.isSafeInteger(sequence) || sequence <= state.sequence || !Number.isFinite(atMs)
+    || atMs < 0 || atMs < state.time || atMs > now || !Number.isFinite(now)) return skip('Stale or repeated source sequence.')
+  const tick = { ...state, sequence, time: atMs }
+  if (frame.transient) return skip('Transient view. Waiting for a stable reading.', tick)
+  const values = normalize(plan, frame)
+  if (!values) return skip('Invalid reading. Check the selected reader.')
+  const previous = state.history.at(-1)
+  const reading = JSON.stringify(values)
+  if (state.reading === reading) return skip('Same reading. No new change.', tick)
+
+  const snapshot = { ...values, snapshotId: 's' + sequence, revision: state.revision + 1 }
+  const next = retain({ ...tick, reading }, snapshot)
+  const rules = new Map<string, Memory>()
+  const matched: string[] = []
+  let reason = !previous ? 'First reading. Waiting for a change.' : 'No matching change.'
+  let caption: string | undefined
+  let expiresAt: number | undefined
+  for (const rule of plan.document.recipe.rules) {
+    const memory = state.rules.get(rule.id)
+    const result: Memory = { active: false, fired: memory?.fired }
+    rules.set(rule.id, result)
+    if (rule.frequency === 'oncePerRun' && result.fired !== undefined) {
+      reason = 'Already celebrated this run.'
+      continue
+    }
+    const held = memory?.pending && memory.pending.until > atMs ? memory.pending : undefined
+    const before = held?.before ?? previous?.facts ?? {}
+    const until = held?.until ?? atMs + rule.ttlMs
+    const partial = rule.all.some(p => values.facts[p.field] == null)
+    if (partial) {
+      // Keep the pre-transition evidence only as long as this occurrence can matter.
+      if (previous && rule.all.every(p => values.facts[p.field] == null || test(p, before, values.facts))) {
+        result.pending = { before, until }
+      }
+      result.active = !!memory?.active
+      reason = 'Uncertain reading. Waiting for confirmation.'
+      continue
+    }
+    result.active = rule.all.every(p => test(p, before, values.facts))
+    const edge = rule.all.some(p => p.op === 'changed' || p.op === 'crossDownTo')
+    if (!previous || !result.active || (!edge && memory?.active)) continue
+    if (now >= until) { reason = 'Moment expired.'; continue }
+    if (result.fired !== undefined && atMs - result.fired < (rule.cooldownMs ?? 0)) {
+      reason = 'Cooling down.'
+      continue
+    }
+    result.fired = atMs
+    matched.push(rule.id)
+    caption ??= rule.sampleLine
+    expiresAt ??= until
+  }
+  return { state: { ...next, rules }, reason: matched.length ? 'Matched ' + matched.join(', ') : reason,
+    matched, caption, expiresAt, occurrenceId: matched.length ? 'event-' + sequence : undefined }
+}
+
+export function correctObservation(plan: ModulePlan, state: Evidence, target: ActivitySnapshot, action: Correction) {
+  if (action.runId !== state.source.runId || action.snapshotId !== target.snapshotId
+    || action.revision !== target.revision) return
+  const corrected = { ...target, revision: state.revision + 1 }
+  if (action.type === 'correct') {
+    const { row, slot, value } = action
+    const slots = target.rows[row]
+    if (!Object.hasOwn(target.rows, row) || !Number.isInteger(slot) || slot < 1 || slot > slots.length
+      || !(value === null || short(value, 120))) return
+    corrected.rows = { ...target.rows, [row]: slots.with(slot - 1, value) }
+  } else {
+    const { field, value } = action
+    const specs = plan.document.recipe.reader.fields
+    if (!Object.hasOwn(specs, field) || !valid(specs[field], value)) return
+    corrected.facts = { ...target.facts, [field]: value }
+    const rows = { ...target.rows }
+    for (const row of plan.document.recipe.reader.rows ?? []) {
+      if (row.when && row.when !== corrected.facts.phase) delete rows[row.id]
+    }
+    corrected.rows = rows
+  }
+  const history = state.history.map(s => s.snapshotId === target.snapshotId ? corrected : s)
+  const lastRows = { ...state.lastRows }
+  for (const [row, s] of Object.entries(lastRows)) {
+    if (s.snapshotId !== target.snapshotId) continue
+    if (Object.hasOwn(corrected.rows, row)) lastRows[row] = corrected
+    else delete lastRows[row]
+  }
+  const rules = new Map(state.rules)
+  if (history.at(-1) === corrected) {
+    for (const [key, memory] of rules) rules.set(key, { ...memory, pending: undefined })
+  }
+  return { state: { ...state, revision: corrected.revision, history, lastRows, rules }, corrected }
+}
+
+export interface ReplayStep {
+  example: number
+  step: number
+  matched: string[]
+  expected: readonly string[]
+  ok: boolean
+  reason: string
+  caption?: string
+}
+
+/** Used by Studio, the CLI and the registry. No I/O, clocks or user preferences. */
+export function replayModule(plan: ModulePlan): ReplayStep[] {
+  return plan.document.examples.flatMap(({ steps }, example) => {
+    const binding = { runId: 'replay', sourceId: 'example', generation: example }
+    let state = initialEvidence(binding)
+    return steps.map(({ atMs, facts, rows, expect: expected }, step) => {
+      const result = observe(plan, state, { ...binding, sequence: step, atMs, facts, rows }, atMs)
+      const { reason, matched, caption } = result
+      const ok = state !== result.state && expected.length === matched.length && expected.every(id => matched.includes(id))
+      state = result.state
+      return { example, step, matched, expected, ok, reason, caption }
+    })
+  })
+}

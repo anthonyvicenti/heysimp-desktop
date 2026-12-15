@@ -1,0 +1,82 @@
+.studio {
+  width: min(100%, 56rem);
+  margin: 1.25rem auto;
+  padding: clamp(.9rem, 3vw, 2rem);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 1.35rem;
+  box-shadow: 0 .25rem 1rem rgb(18 62 69 / 4%);
+}
+.studio :is(nav, .studio-top, .studio-footer, .studio-feedback) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.studio-top strong { margin-inline-end: auto; font: bold 1.8rem/1.15 Georgia, serif; color: #123e45; }
+.studio p, .studio small { color: var(--muted); margin: .45rem 0; }
+.studio small { display: block; }
+.studio .studio-status { font-size: .85rem; margin: .4rem 0 .85rem; }
+.studio h2 { margin: 1.1rem 0 .2rem; font: 1.6rem/1.2 Georgia, serif; color: #123e45; }
+.studio h3 { font-size: 1rem; margin: .9rem 0 .2rem; color: var(--accent); }
+.studio :is(button, input, textarea, select) {
+  border-color: #a6bdb7;
+  padding: .45rem .75rem;
+  font-size: .92rem;
+}
+.studio button:hover:enabled { border-color: var(--accent); }
+.studio nav {
+  background: var(--paper);
+  border-radius: 1rem;
+  padding: .45rem;
+  gap: .15rem;
+}
+.studio nav button { flex-grow: 1; background: none; border-color: transparent; color: var(--muted); }
+.studio nav button[aria-current] { background: #134742; color: #fff; }
+.studio-page {
+  max-height: max(22rem, calc(100dvh - 25rem));
+  overflow: auto;
+  padding: 0 .4rem .8rem;
+  scrollbar-gutter: stable;
+}
+.studio label {
+  margin: .75rem 0;
+  font-size: .9rem;
+  font-weight: 600;
+}
+.studio label :is(input, textarea, select) { font-weight: 400; min-width: 0; }
+.studio textarea { resize: vertical; min-height: 5rem; }
+.studio .studio-toggle { display: flex; align-items: center; gap: .65rem; margin-block: .3rem; }
+.studio input[type="checkbox"] { width: 1.2rem; min-height: 1.2rem; accent-color: var(--accent); }
+.studio fieldset {
+  margin: 1rem 0;
+  min-width: 0;
+  padding: .7rem 1rem 1rem;
+  border-radius: 1rem;
+  border: 1px solid #c8dfd5;
+  background: #f0f7f2;
+}
+.studio legend { color: var(--accent); font-weight: 700; padding: 0 .35rem; }
+.studio-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 0 .8rem;
+}
+.studio-page button { margin: .35rem .45rem .15rem 0; }
+.studio-footer { padding-top: 1rem; border-top: 1px solid var(--line); }
+.studio-feedback:not(:empty), .studio-step.different {
+  margin-top: .8rem;
+  padding: .85rem;
+  border-radius: .8rem;
+  background: #fff1d6;
+  color: #684027;
+}
+.studio-feedback :is(span, strong) { flex: 1 1 15rem; font-size: .9rem; }
+.studio-step { padding: 1rem .15rem; border-bottom: 1px solid var(--line); }
+.studio-step strong { display: block; }
+.studio-step blockquote { margin: .75rem 0; font: 1.35rem/1.35 Georgia, serif; color: var(--accent); }
+@media (max-width: 38rem) {
+  .studio-top strong { flex-basis: 100%; }
+  .studio-footer button { flex: 1 1 45%; }
+  .studio .studio-page { padding-inline: 0; }
+}

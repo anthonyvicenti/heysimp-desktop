@@ -1,0 +1,9 @@
+# Explicit activities
+
+Create one controller with `createActivity({ now, allowed, publish, update, deliver })`. For a fixture, supply an injected clock and `schedule(callback, delayMs)` returning a cleanup callback. `start({runId, source, owner, destination, end, expiresAt}, open)` is the only launch operation. The caller must issue a fresh unique run ID and obtain approval first. The synchronous open function returns a matching `ConnectorHandle`. Its stop operation detaches its listeners immediately and reports confirmation asynchronously. Forward authenticated F2 events to `receive(event)`. The caller stops the run on termination, loss or revocation with `await stop(runId)`.
+
+Observation is quiet. Status goes to the status callback. Updates call the asynchronous update policy and then deliver a still-current result. Only an explicit `answer(runId, questionId, text)` can answer a live question. React to the supplied cancellation signal in every pending operation. Release any playing output separately at host Stop. No activity action uses the personal conversation.
+
+The controller caps runs at one day, 4096 occurrences and 16 pending questions or updates. Each occurrence has at most 32 scalar facts and 512 characters per text fact. Identifiers are retained until the run ends. Exhaustion drops further events. Stop invalidates the run before waiting up to 1500 ms for the connector. Unconfirmed termination remains visible and can be retried.
+
+Run `npm run test:area -- src/activities`. The reference replay accepts one quiet baseline and two distinct updates with identical prose. One wrong source, one expiry and one duplicate are rejected. The successful path shows running → stopping → idle. Lost contact shows unconfirmed with zero local timers, pending jobs or observers. A late answer cannot update a replacement run.

@@ -1,0 +1,366 @@
+{
+  "format": "heysimp.module",
+  "version": 2,
+  "publisherId": "example.studio",
+  "moduleId": "battlegrounds",
+  "edition": "1.1.0",
+  "hostVersions": [
+    2
+  ],
+  "capabilities": [
+    "activity"
+  ],
+  "remix": "with-credit",
+  "title": "Battlegrounds · Top four",
+  "summary": "Celebrate reaching the final four in an invented recording, then wait for questions.",
+  "recipe": {
+    "reader": {
+      "kind": "visual",
+      "version": 1,
+      "inputs": [
+        "sample",
+        "image"
+      ],
+      "fields": {
+        "phase": {
+          "type": "choice",
+          "values": [
+            "recruit",
+            "combat",
+            "choice",
+            "end"
+          ]
+        },
+        "players": {
+          "type": "integer",
+          "min": 1,
+          "max": 8
+        },
+        "hp": {
+          "type": "integer",
+          "min": 0,
+          "max": 9999
+        },
+        "armor": {
+          "type": "integer",
+          "min": 0,
+          "max": 9999
+        }
+      },
+      "rows": [
+        {
+          "id": "shop",
+          "when": "recruit",
+          "hint": "Tavern offers in upper row"
+        },
+        {
+          "id": "warband",
+          "when": "recruit",
+          "hint": "Your minions beneath the shop"
+        },
+        {
+          "id": "hand",
+          "when": "recruit",
+          "hint": "Cards along the bottom"
+        },
+        {
+          "id": "opponent",
+          "when": "combat",
+          "hint": "Opponent's row above yours"
+        }
+      ]
+    },
+    "context": "Use only the chosen recording. During Recruit, keep the shop, warband and hand separate. An unreadable slot still counts. Keep the last Recruit board through Combat, but treat the upper row as the opponent. Do not infer a purchase, sale or triple from a new position. Cite a permitted source and matching patch before discussing card strength. Otherwise explain what you saw.",
+    "feedback": "Celebrate the first time four players remain. Keep it brief and wait for questions.",
+    "references": [
+      "battlegrounds.cards",
+      "battlegrounds.patch",
+      "battlegrounds.trends"
+    ],
+    "rules": [
+      {
+        "id": "top-four",
+        "all": [
+          {
+            "field": "players",
+            "op": "crossDownTo",
+            "value": 4
+          }
+        ],
+        "frequency": "oncePerRun",
+        "ttlMs": 5000,
+        "sampleLine": "You made the top four!"
+      }
+    ]
+  },
+  "examples": [
+    {
+      "name": "A close finish",
+      "steps": [
+        {
+          "atMs": 0,
+          "facts": {
+            "phase": "recruit",
+            "players": 4,
+            "hp": 5,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": []
+        },
+        {
+          "atMs": 1000,
+          "facts": {
+            "phase": "combat",
+            "players": 4,
+            "hp": 5,
+            "armor": 0
+          },
+          "rows": {
+            "opponent": [
+              "Elm"
+            ]
+          },
+          "expect": []
+        },
+        {
+          "atMs": 2000,
+          "facts": {
+            "phase": "recruit",
+            "players": 2,
+            "hp": 1,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": []
+        },
+        {
+          "atMs": 3000,
+          "facts": {
+            "phase": "recruit",
+            "players": 2,
+            "hp": 1,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": []
+        }
+      ]
+    },
+    {
+      "name": "Wait until health is clear",
+      "steps": [
+        {
+          "atMs": 0,
+          "facts": {
+            "phase": "recruit",
+            "players": 3,
+            "hp": 6,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": []
+        },
+        {
+          "atMs": 800,
+          "facts": {
+            "phase": "recruit",
+            "players": 2,
+            "hp": null,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": []
+        },
+        {
+          "atMs": 1800,
+          "facts": {
+            "phase": "recruit",
+            "players": 2,
+            "hp": 1,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": []
+        },
+        {
+          "atMs": 2600,
+          "facts": {
+            "phase": "recruit",
+            "players": 2,
+            "hp": 1,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": []
+        }
+      ]
+    },
+    {
+      "name": "A different shop and a comfortable finish",
+      "steps": [
+        {
+          "atMs": 0,
+          "facts": {
+            "phase": "recruit",
+            "players": 5,
+            "hp": 8,
+            "armor": 0
+          },
+          "rows": {
+            "shop": [
+              "Beech",
+              "Pine"
+            ],
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ],
+            "hand": []
+          },
+          "expect": []
+        },
+        {
+          "atMs": 1000,
+          "facts": {
+            "phase": "recruit",
+            "players": 4,
+            "hp": 4,
+            "armor": 0
+          },
+          "rows": {
+            "shop": [
+              "Elm",
+              "Elm"
+            ],
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ],
+            "hand": []
+          },
+          "expect": [
+            "top-four"
+          ]
+        },
+        {
+          "atMs": 2200,
+          "facts": {
+            "phase": "recruit",
+            "players": 2,
+            "hp": 4,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": []
+        },
+        {
+          "atMs": 3100,
+          "facts": {
+            "phase": "recruit",
+            "players": 2,
+            "hp": 1,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": []
+        }
+      ]
+    },
+    {
+      "name": "Four remain",
+      "steps": [
+        {
+          "atMs": 0,
+          "facts": {
+            "players": 5,
+            "phase": "recruit"
+          },
+          "expect": []
+        },
+        {
+          "atMs": 1000,
+          "facts": {
+            "players": null,
+            "phase": "recruit"
+          },
+          "expect": []
+        },
+        {
+          "atMs": 2000,
+          "facts": {
+            "players": 4,
+            "phase": "recruit"
+          },
+          "expect": [
+            "top-four"
+          ]
+        },
+        {
+          "atMs": 3000,
+          "facts": {
+            "players": 4,
+            "phase": "recruit"
+          },
+          "expect": []
+        }
+      ]
+    }
+  ]
+}

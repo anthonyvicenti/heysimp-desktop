@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install Linux build tools (for overlay X11 pointer adapter)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxcb1-dev libxcb-shape0-dev
+
+      - name: Install dependencies
+        run: npm run setup
+
+      - name: Typecheck all packages
+        run: npm run typecheck
+
+      - name: Build companion, avatar stage, and desktop
+        run: npm run build
+
+      - name: Test engine & stage protocol conformance
+        run: npm run test:engine && node companion/src/avatar/check-stage.mjs
+
+      - name: Test companion
+        if: runner.os == 'Linux'
+        run: npm run test:companion
+
+      - name: Test desktop
+        if: runner.os == 'Linux'
+        run: npm run test:desktop

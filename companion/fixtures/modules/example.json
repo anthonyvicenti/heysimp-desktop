@@ -1,0 +1,57 @@
+{
+  "format": "heysimp.module",
+  "version": 2,
+  "publisherId": "example.studio",
+  "moduleId": "battlegrounds",
+  "edition": "1.0.0",
+  "hostVersions": [2],
+  "capabilities": ["activity"],
+  "remix": "with-credit",
+  "title": "One more round",
+  "summary": "Watch Solo Battlegrounds, cheer for a close finish and talk through the match.",
+  "recipe": {
+    "reader": {
+      "kind": "visual",
+      "version": 1,
+      "inputs": ["sample", "image", "window"],
+      "fields": {
+        "phase": { "type": "choice", "values": ["recruit", "combat", "choice", "end"] },
+        "players": { "type": "integer", "min": 1, "max": 8 },
+        "hp": { "type": "integer", "min": 0, "max": 9999 },
+        "armor": { "type": "integer", "min": 0, "max": 9999 }
+      },
+      "rows": [
+        { "id": "shop", "when": "recruit", "hint": "Tavern offers in upper row" },
+        { "id": "warband", "when": "recruit", "hint": "Your minions beneath the shop" },
+        { "id": "hand", "when": "recruit", "hint": "Cards along the bottom" },
+        { "id": "opponent", "when": "combat", "hint": "Opponent's row above yours" }
+      ]
+    },
+    "context": "Distinguish owned cards from offers. Preserve unknown positions. Keep the player's last Recruit board through combat.",
+    "feedback": "Cheer for the player's goal in a short line. Save strategic tradeoffs for review. Name uncertainty.",
+    "references": ["battlegrounds.cards", "battlegrounds.patch", "battlegrounds.trends"],
+    "rules": [
+      {
+        "id": "final-two",
+        "all": [
+          { "field": "players", "op": "crossDownTo", "value": 2 },
+          { "field": "hp", "op": "eq", "value": 1 }
+        ],
+        "frequency": "oncePerRun",
+        "ttlMs": 5000,
+        "sampleLine": "You made the final two on one health!"
+      }
+    ]
+  },
+  "examples": [
+    {
+      "name": "A close finish",
+      "steps": [
+        { "atMs": 0, "facts": { "phase": "recruit", "players": 4, "hp": 5, "armor": 0 }, "rows": { "warband": ["Elm", null, "Oak"] }, "expect": [] },
+        { "atMs": 1000, "facts": { "phase": "combat", "players": 4, "hp": 5, "armor": 0 }, "rows": { "opponent": ["Elm"] }, "expect": [] },
+        { "atMs": 2000, "facts": { "phase": "recruit", "players": 2, "hp": 1, "armor": 0 }, "rows": { "warband": ["Elm", null, "Oak"] }, "expect": ["final-two"] },
+        { "atMs": 3000, "facts": { "phase": "recruit", "players": 2, "hp": 1, "armor": 0 }, "rows": { "warband": ["Elm", null, "Oak"] }, "expect": [] }
+      ]
+    }
+  ]
+}

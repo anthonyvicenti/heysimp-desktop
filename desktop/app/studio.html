@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Character studio · HeySimp</title>
+  <link rel="stylesheet" href="welcome.css">
+  <link rel="stylesheet" href="studio.css">
+  <script type="module" src="js/studio.js"></script>
+</head>
+<body>
+  <header>
+    <div class="heading">
+      <span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21 3.7 12.6C-2 6.6 6.2-1.2 12 5c5.8-6.2 14 1.6 8.3 7.6Z"/></svg></span>
+      <h1>Character studio</h1>
+    </div>
+    <div class="actions">
+      <button id="fresh" class="secondary" title="Start with an empty character" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span id="fresh-label">New</span>
+      </button>
+      <button id="import" class="secondary" title="Open a PNG, JSON, CHARX or TXT character card" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 8 5 5 5-5M4 16v4h16v-4"/></svg>
+        Import card
+      </button>
+      <button id="export" class="secondary" title="Save the draft as a V2 character card" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 16v4h16v-4"/></svg>
+        Export V2
+      </button>
+    </div>
+  </header>
+  <main>
+    <fieldset id="editor" disabled hidden>
+      <aside id="imported" hidden aria-labelledby="import-title">
+        <div class="row">
+          <h2 id="import-title">Imported draft</h2>
+          <button id="undo" class="link">Undo import</button>
+        </div>
+        <p>Review the text, including Advanced, before saving or using AI Assist. Portraits and scripts stay out of the draft.</p>
+        <ul id="warnings"></ul>
+      </aside>
+      <section class="card" aria-label="Character">
+        <div class="identity">
+          <div class="initial" aria-hidden="true"><span id="initial"></span></div>
+          <div class="fill">
+            <label for="name">Name</label>
+            <input id="name" required autocomplete="off" placeholder="Character name">
+          </div>
+          <label id="looks">Alya style
+            <select id="look">
+              <option value="Nova">Nova · Silver</option>
+              <option value="Luna">Luna · Lavender</option>
+              <option value="Sage">Sage · Deep teal</option>
+              <option value="Riley">Riley · Copper</option>
+            </select>
+          </label>
+        </div>
+        <div class="row">
+          <h2 id="traits-title">Quick traits</h2>
+          <span class="count" id="trait-count"></span>
+        </div>
+        <div class="picks" id="traits" role="group" aria-labelledby="traits-title"></div>
+        <div class="row">
+          <label for="personality">Role &amp; personality</label>
+          <span id="personality-count" class="count"></span>
+        </div>
+        <textarea id="personality" rows="4" placeholder="A thoughtful stargazer who loves bad puns and asks about the best part of my day."></textarea>
+        <div class="assist">
+          <button id="assist" aria-describedby="assist-note">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 2 6 6 2-6 2-2 6-2-6-6-2 6-2ZM18 2v6m-3-3h6"/></svg>
+            AI Assist
+          </button>
+          <p id="assist-note"></p>
+        </div>
+        <aside id="suggestion" hidden aria-labelledby="suggestion-title">
+          <h2 id="suggestion-title" tabindex="-1">Suggested personality</h2>
+          <p id="proposed"></p>
+          <div class="actions">
+            <button id="accept" class="primary">Use suggestion</button>
+            <button id="dismiss" class="link">Keep mine</button>
+          </div>
+        </aside>
+      </section>
+      <details id="advanced" class="card">
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h10m6 0h2M3 12h2m6 0h10M3 18h8m6 0h4"/><circle cx="16" cy="6" r="2.6"/><circle cx="8" cy="12" r="2.6"/><circle cx="14" cy="18" r="2.6"/></svg>
+          <span class="fill"><b>Advanced</b><small>Behavior, background, greetings and dialogue</small></span>
+          <span class="count" id="total"></span>
+          <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <section aria-labelledby="behavior-title">
+          <h2 id="behavior-title">Behavior</h2>
+          <div id="behavior"></div>
+          <div class="row">
+            <label for="style">Speaking style</label>
+            <span id="style-count" class="count"></span>
+          </div>
+          <textarea id="style" rows="2" placeholder="How should they sound?"></textarea>
+        </section>
+        <section aria-label="Background">
+          <div class="row">
+            <label for="description">Character description</label>
+            <span id="description-count" class="count"></span>
+          </div>
+          <textarea id="description" rows="4" placeholder="Background, interests and details worth remembering."></textarea>
+        </section>
+        <section aria-label="Setting">
+          <div class="row">
+            <label for="scenario">Scenario</label>
+            <span id="scenario-count" class="count"></span>
+          </div>
+          <textarea id="scenario" rows="3" placeholder="Where are you, and how do you know each other?"></textarea>
+        </section>
+        <section aria-label="Greetings">
+          <div class="row">
+            <label for="greetings">Opening greeting</label>
+            <button id="add" class="link">+ Add alternate</button>
+          </div>
+          <div class="row">
+            <select id="greetings" class="fill"></select>
+            <button id="remove" class="secondary">Remove</button>
+          </div>
+          <textarea id="greeting" aria-label="Greeting text" rows="3" placeholder="Hey, you’re just in time. See that bright star over there?"></textarea>
+          <div class="row">
+            <p id="greeting-note">Choose the greeting to use, then edit it here.</p>
+            <span id="greeting-count" class="count"></span>
+          </div>
+        </section>
+        <section aria-label="Dialogue">
+          <div class="row">
+            <label for="examples">Dialogue examples</label>
+            <span id="examples-count" class="count"></span>
+          </div>
+          <textarea id="examples" rows="4" placeholder="Write a short exchange to show how your character talks."></textarea>
+        </section>
+        <section aria-label="Prompt preview">
+          <div class="row">
+            <h2 id="prompt-title">Character prompt</h2>
+            <span class="count" id="prompt-count"></span>
+          </div>
+          <pre id="prompt" aria-labelledby="prompt-title" tabindex="0"></pre>
+        </section>
+      </details>
+    </fieldset>
+  </main>
+  <footer>
+    <p id="notice" role="status">Opening your character…</p>
+    <div class="row">
+      <span id="mode"></span>
+      <select id="destination" aria-label="Save as" hidden>
+        <option value="current">Update current character</option>
+        <option value="new">Create a new character</option>
+      </select>
+      <button id="cancel" class="link">Cancel</button>
+      <button id="save" class="primary" disabled>Save character</button>
+    </div>
+  </footer>
+</body>
+</html>

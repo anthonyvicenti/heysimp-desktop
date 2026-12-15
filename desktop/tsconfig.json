@@ -1,0 +1,21 @@
+// Type checking only: none of the three tsconfig files writes anything
+// (scripts/build.mjs does the building). `npm run typecheck` runs all three.
+//
+// This one: the desktop's own code that runs outside a page (src/lib, the
+// preloads) and tests without the phone bundle, under the strictest settings.
+// tsconfig.main.json has the main process and integration tests with the phone's shared
+// code; tsconfig.renderer.json has the pages' scripts.
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "lib": ["ES2023"],
+    "types": ["node"],
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["src/lib", "src/preload", "test"],
+  "exclude": ["test/integration"]
+}

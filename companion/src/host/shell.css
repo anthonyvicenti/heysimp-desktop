@@ -1,0 +1,88 @@
+.masthead {
+  min-height: 4.25rem;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  padding: .65rem max(1rem, calc((100% - 66rem) / 2 + 1.35rem));
+  flex-wrap: wrap;
+}
+.masthead strong { font: bold 1.28rem Georgia, serif; color: #174b47; letter-spacing: -.025em; }
+.masthead strong::before { content: '✦'; color: #bd622e; margin-right: .45rem; }
+.masthead nav { display: flex; gap: .25rem; flex-wrap: wrap; align-items: center; min-width: 0; }
+.masthead button, .masthead select { font-size: .875rem; padding: .45rem .75rem; }
+.masthead select { max-width: min(11rem, 100%); }
+.masthead button { background: transparent; border-color: transparent; }
+.masthead [aria-current] { background: var(--accent-soft); color: var(--accent); }
+.notice:not(:empty) { background: #fff1cd; padding: .7rem 1rem; text-align: center; }
+.portrait-slot .setup-portrait { width: 100%; display: block; box-shadow: none; }
+@media (max-width: 44rem) {
+  .masthead { justify-content: center; padding: .5rem; }
+  .masthead nav { justify-content: center; }
+}
+.masthead .active-stop { color: var(--danger); border-color: var(--danger); }
+.assets:not(:empty) { max-width: 64rem; margin: 0 auto 2rem; padding: 1rem; color: var(--muted); }
+.backup { width: min(90vw, 32rem); border-radius: var(--radius); border: 1px solid var(--line); padding: 1.5rem; color: var(--ink); }
+.backup::backdrop { background: rgb(17 45 51 / 40%); }
+.backup h2 { margin: 0 0 .8rem; font: 600 1.7rem Georgia, serif; }
+.backup select { margin-block: .5rem; padding: .5rem; }
+.backup option { padding: .4rem; white-space: normal; }
+.backup button { margin: .5rem .35rem 0 0; }
+.story-access:not(:empty) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .6rem;
+  align-items: center;
+  padding: .5rem max(1rem, calc((100% - 68rem) / 2));
+  font-size: .9rem;
+  background: var(--accent-soft);
+}
+.story-access span { flex: 1 1 20rem; }
+.story-access button { font-size: .88rem; padding: .4rem .75rem; }
+.story-dialog textarea { width: 100%; }
+.story-dialog textarea[readonly] { background: var(--paper); }
+.story-dialog p { color: var(--muted); }
+.story-access:not(:empty) + main .chat-thread { height: clamp(15rem, calc(100dvh - 23rem), 60rem); }
+@media (max-width: 48rem) {
+  .story-access:not(:empty) + main .chat-thread { height: clamp(11rem, calc(100dvh - 36rem), 44rem); }
+}
+@media (max-width: 34rem) {
+  .masthead button { font-size: .8rem; padding-inline: .45rem; }
+  .masthead nav { gap: 0; }
+}
+.watcher {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .6rem;
+  background: var(--accent-soft);
+  padding: .5rem max(1rem, calc((100% - 63rem) / 2));
+}
+.watcher strong { color: var(--accent); }
+.watcher small { flex: 1 1 14rem; }
+.watcher button { font-size: .9rem; padding: .4rem .7rem; }
+.watcher span { width: 100%; }
+.services:not(:empty) {
+  margin: 1rem auto;
+  padding: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  max-width: 54rem;
+}
+.services p { color: var(--muted); margin-block: .35rem; }
+.services button { margin: .4rem .4rem 0 0; }
+
+.connect canvas { display: block; margin: 1rem auto; max-width: 100%; height: auto !important; }
+.connect button { margin: .35rem .4rem .35rem 0; }
+.connect strong { display: block; overflow-wrap: anywhere; font-size: 1.25rem; }
+.creator-tools button { margin: .35rem .45rem .35rem 0; }
+.creator-tools small { display: block; margin: 1rem 0; color: var(--muted); }
+.creator-tools h1 { font: bold 2rem Georgia, serif; margin: .25rem 0; }
+.creator-tools p { white-space: pre-wrap; }
+.module-shelf details { margin: .75rem 0; }
+.module-shelf code { display: block; padding: .75rem; background: #eff6f3; overflow-wrap: anywhere; user-select: all; }
+.module-shelf details button { margin: .5rem .5rem 0 0; }
+.module-shelf input[type=checkbox] { width: 1.2rem; min-height: auto; }
+.module-shelf label:has(input[type=checkbox]) { display: flex; align-items: center; gap: .6rem; margin: .5rem 0; }

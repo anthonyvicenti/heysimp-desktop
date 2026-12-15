@@ -1,0 +1,12 @@
+body { margin: 0; background: #17141f; color: #f4f0ff; font: 15px/1.45 system-ui, sans-serif; }
+main { padding: 28px 32px; display: flex; flex-direction: column; gap: 12px; }
+h1 { font-size: 22px; margin: 0; }
+.lead { margin: 0 0 8px; opacity: 0.8; }
+button, input { font: inherit; border-radius: 10px; border: 1px solid rgba(255,255,255,.18); padding: 10px 12px; color: inherit; background: rgba(255,255,255,.06); }
+button { cursor: pointer; }
+button.primary { background: #ff7ac8; color: #17141f; border: none; font-weight: 600; }
+button:disabled { opacity: .5; cursor: default; }
+form { display: flex; flex-direction: column; gap: 8px; }
+.or { text-align: center; margin: 4px 0; opacity: .6; }
+.note { min-height: 2.8em; margin: 0; opacity: .9; }
+.link { background: none; border: none; text-decoration: underline; padding: 0; align-self: flex-start; }

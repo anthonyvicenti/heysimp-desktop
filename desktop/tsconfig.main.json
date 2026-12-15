@@ -1,0 +1,17 @@
+// Type checking only (see tsconfig.json). The main process and the phone's
+// shared code it runs (shared/index.ts). The phone's code names browser types
+// (the avatar's canvas) and is not written for noUncheckedIndexedAccess, which
+// is why this is a project of its own.
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "lib": ["ES2023", "DOM"],
+    "types": ["node"],
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "resolveJsonModule": true
+  },
+  "include": ["src/main", "shared", "test/integration"]
+}

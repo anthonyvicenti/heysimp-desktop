@@ -1,0 +1,30 @@
+HeySimp Desktop — Legal & Third-Party Notices
+=============================================
+
+1. Source Code vs. Brand & Character Art
+----------------------------------------
+The source code in this repository is licensed under the MIT License (see LICENSE).
+
+The MIT License does NOT grant permission to use the "HeySimp" name, logos,
+trademarks, or official proprietary character artwork (such as Alya or other
+first-party character packs distributed with official HeySimp releases) in ways
+that imply official endorsement or redistribute proprietary artwork.
+
+Open-source builds include a procedural stand-in avatar and full runtime support
+for importing your own 3D (.vrm) and 2D (.pro2d) models locally.
+
+2. Third-Party Open-Source Software & Models
+--------------------------------------------
+HeySimp Desktop builds upon the following open-source projects:
+
+- Electron (MIT License) — https://www.electronjs.org/
+- Three.js (MIT License) — https://threejs.org/
+- @pixiv/three-vrm (MIT License) — https://github.com/pixiv/three-vrm
+- fflate (MIT License) — https://github.com/101arrowz/fflate
+- esbuild (MIT License) — https://esbuild.github.io/
+- sherpa-onnx / sherpa-onnx-node (Apache-2.0 License) — https://github.com/k2-fsa/sherpa-onnx
+- OpenAI Whisper tiny.en weights (MIT License) — downloaded on demand and verified by SHA-256
+- Kroko Streaming Zipformer EN model (CC-BY-SA 4.0, Banafo) — optional call-notes speech model
+- loopback-capture (MIT License) — Windows per-application audio loopback capture
+- @supabase/supabase-js (MIT License) — optional HeySimp account sign-in client
+- jsdom (MIT License) — test runner DOM environment

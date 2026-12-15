@@ -1,0 +1,397 @@
+{
+  "format": "heysimp.module",
+  "version": 2,
+  "publisherId": "example.studio",
+  "moduleId": "battlegrounds",
+  "edition": "1.3.0",
+  "hostVersions": [
+    2
+  ],
+  "capabilities": [
+    "activity"
+  ],
+  "remix": "with-credit",
+  "title": "Battlegrounds · One more round",
+  "summary": "Read a solo Hearthstone Battlegrounds board. Compare combat, see card effects, choose a reward or plan a Tavern turn. Includes three scripted replays.",
+  "recipe": {
+    "reader": {
+      "kind": "visual",
+      "version": 1,
+      "inputs": [
+        "sample",
+        "image",
+        "window"
+      ],
+      "target": {
+        "name": "Hearthstone",
+        "windows": [
+          "hearthstone"
+        ],
+        "hint": "Open Hearthstone in windowed or borderless mode so HeySimp can see the board."
+      },
+      "fields": {
+        "phase": {
+          "type": "choice",
+          "values": [
+            "recruit",
+            "combat",
+            "choice",
+            "end"
+          ]
+        },
+        "players": {
+          "type": "integer",
+          "min": 1,
+          "max": 8
+        },
+        "hp": {
+          "type": "integer",
+          "min": 0,
+          "max": 9999
+        },
+        "armor": {
+          "type": "integer",
+          "min": 0,
+          "max": 9999
+        },
+        "opponentHp": {
+          "type": "integer",
+          "min": 0,
+          "max": 9999
+        },
+        "gold": {
+          "type": "integer",
+          "min": 0,
+          "max": 999
+        },
+        "tier": {
+          "type": "integer",
+          "min": 1,
+          "max": 7
+        },
+        "levelCost": {
+          "type": "integer",
+          "min": 0,
+          "max": 99
+        },
+        "refreshCost": {
+          "type": "integer",
+          "min": 0,
+          "max": 99
+        },
+        "buyCost": {
+          "type": "integer",
+          "min": 0,
+          "max": 99
+        },
+        "turn": {
+          "type": "integer",
+          "min": 1,
+          "max": 999
+        },
+        "secondsLeft": {
+          "type": "integer",
+          "min": 0,
+          "max": 999
+        },
+        "strength": {
+          "type": "choice",
+          "values": [
+            "strong",
+            "even",
+            "weak"
+          ]
+        }
+      },
+      "rows": [
+        {
+          "id": "shop",
+          "when": "recruit",
+          "hint": "Tavern minions and spells above our board. Include stats and golden borders."
+        },
+        {
+          "id": "warband",
+          "hint": "Our lower row in combat or Recruit. During a choice omit if obscured. Include visible attack and health even if identity is unclear."
+        },
+        {
+          "id": "hand",
+          "hint": "During Recruit or Discover only, identify held cards along the bottom, including raised cards. Keep unknown slots. Omit during combat."
+        },
+        {
+          "id": "opponent",
+          "when": "combat",
+          "hint": "Enemy upper row. Include visible attack and health for every portrait, even if its name is unknown."
+        },
+        {
+          "id": "choices",
+          "when": "choice",
+          "hint": "Large selectable cards in the foreground, left to right. Transcribe titles exactly."
+        },
+        {
+          "id": "lobby",
+          "hint": "Recruit or Discover only. Living rivals in order down the sidebar, skipping self. Use a single digit for an explicit Tavern tier. Keep unknown slots. Never use rank, HP or hero power cost. Omit if no tiers are shown."
+        }
+      ]
+    },
+    "context": "Solo Battlegrounds. The lower warband is ours. In combat compare both sides, including attack, health and visible effects. Explain how each side works separately. During a choice, rank the actual options against our build. In Recruit use available gold, actual upgrade cost, board space, health and visible opponent tiers. The clock shows seconds left at capture. Keep late moves short. A missing opponent tier is unknown. Never treat leaderboard rank as tier. Strength is a recent combat estimate, never a guess from health. Use the matching card version when known. Do not invent odds, actions or patch trends.",
+    "feedback": "Lead with one specific recommendation or the favored side. Give the concrete reason. Explain a card or a combo when asked. Keep uncertain slots and separate earlier observations. In scripted replays celebrate a close finish once.",
+    "references": [
+      "battlegrounds.cards",
+      "battlegrounds.patch",
+      "battlegrounds.trends"
+    ],
+    "rules": [
+      {
+        "id": "final-two",
+        "all": [
+          {
+            "field": "players",
+            "op": "crossDownTo",
+            "value": 2
+          },
+          {
+            "field": "hp",
+            "op": "eq",
+            "value": 1
+          }
+        ],
+        "frequency": "oncePerRun",
+        "ttlMs": 5000,
+        "sampleLine": "You made the final two on one health!"
+      }
+    ]
+  },
+  "examples": [
+    {
+      "name": "A close finish",
+      "steps": [
+        {
+          "atMs": 0,
+          "facts": {
+            "phase": "recruit",
+            "players": 4,
+            "hp": 5,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": []
+        },
+        {
+          "atMs": 1000,
+          "facts": {
+            "phase": "combat",
+            "players": 4,
+            "hp": 5,
+            "armor": 0
+          },
+          "rows": {
+            "opponent": [
+              "Elm"
+            ]
+          },
+          "expect": []
+        },
+        {
+          "atMs": 2000,
+          "facts": {
+            "phase": "recruit",
+            "players": 2,
+            "hp": 1,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": [
+            "final-two"
+          ]
+        },
+        {
+          "atMs": 3000,
+          "facts": {
+            "phase": "recruit",
+            "players": 2,
+            "hp": 1,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": []
+        }
+      ]
+    },
+    {
+      "name": "Wait until health is clear",
+      "steps": [
+        {
+          "atMs": 0,
+          "facts": {
+            "phase": "recruit",
+            "players": 3,
+            "hp": 6,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": []
+        },
+        {
+          "atMs": 800,
+          "facts": {
+            "phase": "recruit",
+            "players": 2,
+            "hp": null,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": []
+        },
+        {
+          "atMs": 1800,
+          "facts": {
+            "phase": "recruit",
+            "players": 2,
+            "hp": 1,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": [
+            "final-two"
+          ]
+        },
+        {
+          "atMs": 2600,
+          "facts": {
+            "phase": "recruit",
+            "players": 2,
+            "hp": 1,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": []
+        }
+      ]
+    },
+    {
+      "name": "A different shop and a comfortable finish",
+      "steps": [
+        {
+          "atMs": 0,
+          "facts": {
+            "phase": "recruit",
+            "players": 5,
+            "hp": 8,
+            "armor": 0
+          },
+          "rows": {
+            "shop": [
+              "Beech",
+              "Pine"
+            ],
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ],
+            "hand": []
+          },
+          "expect": []
+        },
+        {
+          "atMs": 1000,
+          "facts": {
+            "phase": "recruit",
+            "players": 4,
+            "hp": 4,
+            "armor": 0
+          },
+          "rows": {
+            "shop": [
+              "Elm",
+              "Elm"
+            ],
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ],
+            "hand": []
+          },
+          "expect": []
+        },
+        {
+          "atMs": 2200,
+          "facts": {
+            "phase": "recruit",
+            "players": 2,
+            "hp": 4,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": []
+        },
+        {
+          "atMs": 3100,
+          "facts": {
+            "phase": "recruit",
+            "players": 2,
+            "hp": 1,
+            "armor": 0
+          },
+          "rows": {
+            "warband": [
+              "Elm",
+              null,
+              "Oak"
+            ]
+          },
+          "expect": []
+        }
+      ]
+    }
+  ]
+}

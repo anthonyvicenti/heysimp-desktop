@@ -1,0 +1,500 @@
+/**
+ * Embedded single-process module host for the unified HeySimp desktop app.
+ *
+ * Runs the modular activity system (Battlegrounds, Cooking, imported .heymod
+ * packages) inside HeySimp's single Electron process instead of spawning a
+ * detached second Electron process (--heysimp-modules). Active module state is
+ * pushed directly to the unified desktop overlay HUD.
+ */
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { BrowserWindow, IpcMainEvent } from 'electron'
+import { isHostAction } from '../desktop/actions.ts'
+import { createLifecycle } from '../desktop/lifecycle.ts'
+import { channels } from '../desktop/preload.ts'
+import type { HostAction, HostView, ModuleAction } from '../contracts/index.ts'
+import type { DesktopPersona, DirectAskResult } from '../activities/module.ts'
+import type { AccountChatFn } from './byok.ts'
+import type { SecretSealer } from './byokStore.ts'
+import { createHost } from './index.ts'
+import type { Files } from './files.ts'
+import { readModuleFile } from './modules.ts'
+
+export interface EmbeddedModuleState {
+  runId: string
+  revision: number
+  title: string
+  source: string
+  status: string
+  mode: 'active' | 'company' | 'quiet' | 'review'
+  muted: boolean
+  caption: string
+  notes: string[]
+  facts: Record<string, string>
+  rows: Record<string, string[]>
+  canNext: boolean
+  canAsk: boolean
+  canCorrect: boolean
+  reason?: string
+  busy?: boolean
+  adviserLabel?: string
+  hasExternalAdviser?: boolean
+  framesRead?: number
+  notice?: string
+}
+
+export type EmbeddedModuleCommand =
+  | { type: 'stop' }
+  | { type: 'mute'; muted: boolean }
+  | { type: 'mode'; mode: 'active' | 'company' | 'quiet' | 'review' }
+  | { type: 'next' }
+  | { type: 'ask'; text: string }
+  | { type: 'correct'; text: string }
+  | { type: 'open' }
+
+export interface EmbeddedAskResult {
+  status: 'answered' | 'no-board' | 'unavailable'
+  answer?: string
+  reason?: string
+  adviser?: string
+}
+
+export interface EmbeddedModulesHandle {
+  open(): void
+  act(command: EmbeddedModuleCommand): Promise<void>
+  ask(question: string, timeoutMs?: number): Promise<EmbeddedAskResult>
+  summarizeMatch(timeoutMs?: number): Promise<string>
+  setLastMatchSummary(summary: string): void
+  state(): EmbeddedModuleState | null
+  close(): Promise<void>
+}
+
+function summarizeRun(view: HostView): EmbeddedModuleState | null {
+  const run = view.modules?.run
+  if (!run || (run.status !== 'running' && run.status !== 'review')) return null
+  const facts: Record<string, string> = {}
+  if (run.snapshot?.facts) {
+    for (const [k, v] of Object.entries(run.snapshot.facts)) {
+      if (v !== null && v !== undefined && String(v).trim()) facts[k] = String(v)
+    }
+  }
+  const rows: Record<string, string[]> = {}
+  if (run.snapshot?.rows) {
+    for (const [k, list] of Object.entries(run.snapshot.rows)) {
+      const items = list.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      if (items.length) rows[k] = items
+    }
+  }
+  const installed = view.modules?.installed.find(m => m.installationId === run.installationId)
+  return {
+    runId: run.runId,
+    revision: view.revision,
+    title: installed?.title ?? run.source,
+    source: run.source,
+    status: run.status,
+    mode: run.mode,
+    muted: run.muted,
+    caption: run.caption ?? '',
+    notes: [...(run.notes ?? [])],
+    facts,
+    rows,
+    canNext: run.canChoosePicture === true,
+    canAsk: Boolean(run.snapshot),
+    canCorrect: Boolean(run.snapshot),
+    reason: run.reason,
+    busy: Boolean(run.busy),
+    adviserLabel: run.adviserLabel,
+    hasExternalAdviser: run.externalAdviser === true,
+    framesRead: run.framesRead,
+    notice: view.modules?.notice,
+  }
+}
+
+export function startEmbeddedModules(
+  electron: typeof import('electron'),
+  options: {
+    distDir: string
+    onModuleRun: (state: EmbeddedModuleState | null) => void
+    hasDesktopVoice?: () => boolean
+    desktopCharacter?: () => DesktopPersona | null
+    accountChat?: () => { label: string; chat: AccountChatFn } | null
+    sealer?: SecretSealer
+  },
+): EmbeddedModulesHandle {
+  const { app, BrowserWindow, dialog } = electron
+  const appDir = join(app.getPath('appData'), 'heysimp-open-companion')
+  const profileDir = join(appDir, 'profile')
+  mkdirSync(profileDir, { recursive: true, mode: 0o700 })
+
+  const files: Files = {
+    async choose(kind) {
+      if (kind === 'image' || kind === 'evidence') {
+        const opened = await dialog.showOpenDialog({
+          title: kind === 'image' ? 'Choose a picture from this PC' : 'Choose a dated reference file',
+          properties: ['openFile'],
+          filters: kind === 'image'
+            ? [{ name: 'PNG or JPEG', extensions: ['png', 'jpg', 'jpeg'] }]
+            : [{ name: 'Reference snapshot', extensions: ['json'] }],
+        })
+        return opened.canceled ? undefined : opened.filePaths[0]
+      }
+      if (kind === 'project') {
+        const result = await dialog.showOpenDialog({
+          title: 'Choose a folder for the new project',
+          properties: ['openDirectory'],
+        })
+        return result.canceled ? undefined : result.filePaths[0]
+      }
+      if (kind === 'module' || kind === 'skill') {
+        const isMod = kind === 'module'
+        const saved = await dialog.showSaveDialog({
+          title: isMod ? 'Export a new module' : 'Export a skill document',
+          defaultPath: isMod ? 'activity.heymod' : 'SKILL.md',
+          filters: [{ name: isMod ? 'HeySimp module' : 'Markdown', extensions: [isMod ? 'heymod' : 'md'] }],
+        })
+        return saved.canceled ? undefined : saved.filePath
+      }
+      const filters = kind === 'setup'
+        ? [{ name: 'Modules and character setups', extensions: ['heymod', 'json'] }]
+        : [{ name: 'JSON documents', extensions: ['json'] }]
+      if (kind === 'export' || kind === 'share') {
+        const saved = await dialog.showSaveDialog({
+          title: kind === 'share' ? 'Save a shareable setup' : 'Save a new private backup',
+          defaultPath: kind === 'share' ? 'character.setup.json' : 'companion-backup.json',
+          filters,
+        })
+        return saved.canceled ? undefined : saved.filePath
+      }
+      const opened = await dialog.showOpenDialog({
+        title: kind === 'setup' ? 'Review a setup or module' : 'Choose a file',
+        properties: ['openFile'],
+        filters,
+      })
+      return opened.canceled ? undefined : opened.filePaths[0]
+    },
+    async confirmAssets(message) {
+      const { response } = await dialog.showMessageBox({
+        title: 'Review offline assets',
+        message,
+        buttons: ['Cancel', 'Copy files'],
+        defaultId: 0,
+        cancelId: 0,
+      })
+      return response === 1
+    },
+  }
+
+  let win: BrowserWindow | null = null
+  let listening = false
+  let closing = false
+  let latest: EmbeddedModuleState | null = null
+  let shell: ReturnType<typeof createLifecycle> | null = null
+  let activityCtrl: { askDirect(question: string, opts?: { silent?: boolean; timeoutMs?: number }): Promise<DirectAskResult> } | null = null
+  let lastMatchSummary = ''
+  let unsubscribe: (() => void) | null = null
+  let overlayAskRunId: string | null = null
+
+  function closeStuckAskPanel(runId: string): void {
+    if (!shell) return
+    const current = shell.view()
+    const activeRun = current.modules?.run
+    if (!activeRun || activeRun.runId !== runId || activeRun.panel !== 'ask') return
+    void Promise.resolve(shell.dispatch({
+      id: randomUUID(),
+      revision: current.revision,
+      type: 'module',
+      action: { type: 'closePanel', runId },
+    })).catch(() => undefined)
+  }
+
+  const waiters = new Set<(view: HostView) => void>()
+
+  function notifyWaiters(view: HostView): void {
+    for (const listener of [...waiters]) listener(view)
+  }
+
+  function ensureWindow(): BrowserWindow {
+    if (win && !win.isDestroyed()) return win
+    const created = new BrowserWindow({
+      width: 1120,
+      height: 820,
+      minWidth: 360,
+      minHeight: 520,
+      title: 'HeySimp · Modules',
+      autoHideMenuBar: true,
+      backgroundColor: '#faf8f2',
+      show: false,
+      webPreferences: {
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webviewTag: false,
+        preload: join(options.distDir, 'preload.cjs'),
+        partition: 'open-companion',
+      },
+    })
+    const contents = created.webContents
+    const { ipc, session } = contents
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    contents.on('will-navigate', event => event.preventDefault())
+    session.setPermissionRequestHandler((_c, _p, done) => done(false))
+    session.setPermissionCheckHandler(() => false)
+    session.webRequest.onBeforeRequest(
+      { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
+      (_request, done) => done({ cancel: true }),
+    )
+
+    if (!shell) {
+      const startersManifest = join(options.distDir, 'starters.json')
+      const starterList: { id: string; title: string; edition?: string; file: string }[] = existsSync(startersManifest)
+        ? (JSON.parse(readFileSync(startersManifest, 'utf8')) as { id: string; title: string; edition?: string; file: string }[])
+        : [
+            { id: 'example.studio.battlegrounds', title: 'Battlegrounds', edition: '1.4.0', file: 'battlegrounds.heymod' },
+            { id: 'example.kitchen.cooking', title: 'Cooking together', edition: '1.0.0', file: 'cooking.heymod' },
+          ]
+      const open = createHost({
+        equipment: { electron, distDir: options.distDir },
+        hasDesktopVoice: options.hasDesktopVoice,
+        desktopCharacter: options.desktopCharacter,
+        accountChat: options.accountChat,
+        sealer: options.sealer,
+        lastMatchSummary: () => (lastMatchSummary ? `Previous match summary: ${lastMatchSummary}` : undefined),
+        onActivity: (ctrl) => { activityCtrl = ctrl },
+        starters: starterList
+          .filter((item) => existsSync(join(options.distDir, item.file)))
+          .map((item) => ({
+            id: item.id,
+            title: item.title,
+            ...(item.edition ? { edition: item.edition } : {}),
+            read: () => readModuleFile(join(options.distDir, item.file)),
+          })),
+        files,
+      })
+      shell = createLifecycle({
+        profileDir,
+        open(context) {
+          mkdirSync(profileDir, { recursive: true, mode: 0o700 })
+          return open(context)
+        },
+      }, created)
+      unsubscribe = shell.subscribe((view) => {
+        latest = summarizeRun(view)
+        notifyWaiters(view)
+        options.onModuleRun(latest)
+        if (listening && win && !win.isDestroyed()) {
+          win.webContents.send(channels.view, view)
+        }
+        // If an overlay-initiated question expired while the Modules window is hidden,
+        // close the invisible ask panel so live board reactions resume instead of stalling.
+        if (overlayAskRunId) {
+          const activeRun = view.modules?.run
+          if (!activeRun || activeRun.runId !== overlayAskRunId || !activeRun.panel) {
+            overlayAskRunId = null
+          } else if (
+            activeRun.panel === 'ask'
+            && !activeRun.busy
+            && activeRun.reason
+            && /unavailable|expired/i.test(activeRun.reason)
+            && (!win || win.isDestroyed() || !win.isVisible())
+          ) {
+            const stuckRunId = overlayAskRunId
+            overlayAskRunId = null
+            queueMicrotask(() => closeStuckAskPanel(stuckRunId))
+          }
+        }
+      })
+    }
+
+    const ready = (event: IpcMainEvent) => {
+      if (event.senderFrame !== contents.mainFrame || !shell) return
+      listening = true
+      contents.send(channels.view, shell.view())
+    }
+    const action = (event: IpcMainEvent, value: unknown) => {
+      if (event.senderFrame !== contents.mainFrame || !isHostAction(value) || !shell) return
+      const fail = () => {
+        if (!contents.isDestroyed() && shell) {
+          contents.send(channels.view, {
+            ...shell.view(),
+            notice: 'The action failed. Check your local history before retrying.',
+          })
+        }
+      }
+      try {
+        const pending = shell.dispatch(value)
+        if (pending) void pending.catch(fail)
+      } catch {
+        fail()
+      }
+    }
+    ipc.on(channels.ready, ready)
+    ipc.on(channels.action, action)
+
+    // Closing the Modules window hides it while an activity is running on the overlay,
+    // so the user can play with just the overlay HUD and reopen the hub anytime.
+    created.on('close', (event) => {
+      if (closing) return
+      event.preventDefault()
+      created.hide()
+    })
+    created.once('closed', () => {
+      ipc.off(channels.ready, ready)
+      ipc.off(channels.action, action)
+      listening = false
+      if (win === created) win = null
+    })
+    win = created
+    void created.loadFile(join(options.distDir, 'index.html')).then(() => {
+      if (!created.isDestroyed()) {
+        created.show()
+        created.focus()
+      }
+      if (shell) {
+        const current = shell.view()
+        if (current.screen !== 'library' && !current.modules?.run) {
+          void shell.dispatch({ id: randomUUID(), revision: current.revision, type: 'navigate', screen: 'library' })
+        }
+      }
+    })
+    return created
+  }
+
+  function showWindow(): void {
+    const target = ensureWindow()
+    if (target.isMinimized()) target.restore()
+    if (!target.isVisible()) target.show()
+    target.focus()
+  }
+
+  async function act(command: EmbeddedModuleCommand): Promise<void> {
+    if (command.type === 'open') {
+      showWindow()
+      return
+    }
+    if (!shell) return
+    const view = shell.view()
+    const run = view.modules?.run
+    if (!run) return
+    let mod: ModuleAction
+    switch (command.type) {
+      case 'stop':
+        mod = { type: 'stop', runId: run.runId }
+        break
+      case 'mute':
+        mod = { type: 'mute', runId: run.runId, muted: command.muted }
+        break
+      case 'mode':
+        mod = { type: 'mode', runId: run.runId, mode: command.mode }
+        break
+      case 'next':
+        mod = { type: 'next', runId: run.runId }
+        break
+      case 'ask': {
+        if (!run.snapshot) return
+        // module.ts requires the ask panel to be open (pinning the snapshot) before dispatching 'ask'.
+        await shell.dispatch({
+          id: randomUUID(),
+          revision: view.revision,
+          type: 'module',
+          action: { type: 'askOpen', runId: run.runId },
+        })
+        const nextView = shell.view()
+        const pinned = nextView.modules?.run?.pinned
+        if (!pinned || nextView.modules?.run?.runId !== run.runId) return
+        overlayAskRunId = run.runId
+        await shell.dispatch({
+          id: randomUUID(),
+          revision: nextView.revision,
+          type: 'module',
+          action: {
+            type: 'ask',
+            runId: run.runId,
+            snapshotId: pinned.snapshotId,
+            revision: pinned.revision,
+            question: command.text,
+          },
+        })
+        return
+      }
+      case 'correct':
+        showWindow()
+        mod = { type: 'correctOpen', runId: run.runId }
+        break
+    }
+    const hostAction: HostAction = {
+      id: randomUUID(),
+      revision: view.revision,
+      type: 'module',
+      action: mod,
+    }
+    await shell.dispatch(hostAction)
+  }
+
+  async function ask(question: string, timeoutMs = 28_000): Promise<EmbeddedAskResult> {
+    const clean = question.trim().slice(0, 1000)
+    if (!shell || !clean) return { status: 'unavailable', reason: 'No active module.' }
+    const initial = shell.view()
+    const run = initial.modules?.run
+    if (!run || (run.status !== 'running' && run.status !== 'review')) {
+      return { status: 'unavailable', reason: 'No active module.' }
+    }
+    const adviser = run.adviserLabel
+    if (activityCtrl) {
+      const result = await activityCtrl.askDirect(clean, { timeoutMs })
+      return { ...result, adviser }
+    }
+    if (!run.snapshot) {
+      return {
+        status: 'no-board',
+        adviser,
+        reason: initial.modules?.notice || run.reason || 'Waiting for a visible board reading.',
+      }
+    }
+    return { status: 'unavailable', adviser, reason: 'Module adviser controller unavailable.' }
+  }
+
+  async function summarizeMatch(timeoutMs = 12_000): Promise<string> {
+    if (!shell || !latest || !latest.hasExternalAdviser || !activityCtrl) return ''
+    const title = latest.title.trim() || 'activity'
+    const prompt = `Summarize the ${title} session that just happened in 2-3 concise sentences for long-term memory: outcome or standing, key state or items, and notable moments. Plain prose, no markdown or bullet points.`
+    try {
+      const res = await activityCtrl.askDirect(prompt, { silent: true, timeoutMs })
+      if (res.status === 'answered' && res.answer?.trim()) {
+        return res.answer.replace(/\s+/g, ' ').trim().slice(0, 500)
+      }
+    } catch { /* fall through to deterministic summary */ }
+    return ''
+  }
+
+  function setLastMatchSummary(summary: string): void {
+    lastMatchSummary = summary.replace(/\s+/g, ' ').trim().slice(0, 320)
+  }
+
+  async function close(): Promise<void> {
+    if (closing) return
+    closing = true
+    waiters.clear()
+    unsubscribe?.()
+    unsubscribe = null
+    activityCtrl = null
+    latest = null
+    options.onModuleRun(null)
+    if (shell) {
+      await shell.close().catch(() => undefined)
+      shell = null
+    }
+    if (win && !win.isDestroyed()) win.destroy()
+    win = null
+  }
+
+  return {
+    open: showWindow,
+    act,
+    ask,
+    summarizeMatch,
+    setLastMatchSummary,
+    state: () => latest,
+    close,
+  }
+}

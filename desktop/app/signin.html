@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sign in to HeySimp</title>
+<link rel="stylesheet" href="signin.css">
+</head>
+<body>
+<main>
+  <h1>Sign in to HeySimp</h1>
+  <p class="lead">The same account as your phone: one conversation, her memories, and your computer's sessions.</p>
+  <button id="google" type="button" class="primary">Continue with Google</button>
+  <p class="or">or</p>
+  <form id="password-form">
+    <input id="email" type="email" autocomplete="username" placeholder="Email" required>
+    <input id="password" type="password" autocomplete="current-password" placeholder="Password" required>
+    <button id="password-go" type="submit">Sign in</button>
+  </form>
+  <p id="note" class="note" role="status" aria-live="polite"></p>
+  <button id="cancel" type="button" class="link" hidden>Cancel</button>
+</main>
+<script type="module" src="js/signin.js"></script>
+</body>
+</html>
