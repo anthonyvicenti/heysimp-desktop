@@ -170,7 +170,7 @@ test('a second chosen picture uses the earlier build, retains details on redraw,
   await next()
   draw()
   assert.match(document.querySelector('blockquote')!.textContent!, /option 2.*Titus.*last visible warband/)
-  const cards = Array.from(document.querySelectorAll('details')).find(d => d.textContent?.includes('What each card does'))
+  const cards = Array.from(document.querySelectorAll('details')).find(d => d.textContent?.includes('Reference notes'))
   assert.ok(cards?.open)
   assert.match(cards.textContent!, /Titus Rivendare/)
   await host.act({ type: 'askOpen', runId })
