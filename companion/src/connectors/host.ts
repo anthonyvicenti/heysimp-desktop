@@ -1,8 +1,8 @@
 /**
  * Generic stdio JSON-lines Connector Protocol v1 host for HeySimp modules.
  *
- * Allows any standalone module repository (such as heysimp-battlegrounds,
- * heysimp-league, etc.) to supply a read-only local sensor process that streams
+ * Allows any standalone module repository (games, dev tools, creative apps,
+ * etc.) to supply a read-only local sensor process that streams
  * structured `Candidate` observations without putting game-specific code in
  * HeySimp core.
  */

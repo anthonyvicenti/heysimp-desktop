@@ -22,10 +22,10 @@ test('the public file replays one transition after a repeated shot and an obscur
   assert.deepEqual(plan.access.fields, ['step', 'technique'])
   assert.deepEqual(plan.access.references, [])
   const trace = replayModule(plan)
-  assert.deepEqual(trace.map(s => s.matched), [[], [], [], ['start-folding'], []])
+  assert.deepEqual(trace.map(s => s.matched), [[], [], [], ['start-folding'], [], [], ['ready-to-pour'], []])
   assert.ok(trace.every(s => s.ok))
   assert.match(trace[2].reason, /Uncertain/)
-  assert.deepEqual(trace.filter(s => s.caption).map(s => s.step), [3])
+  assert.deepEqual(trace.filter(s => s.caption).map(s => [s.example, s.step]), [[0, 3], [1, 1]])
 })
 
 test('Ask follows the selected step. Correcting folding to stirring survives the repeated shot.', t => {

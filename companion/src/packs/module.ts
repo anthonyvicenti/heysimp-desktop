@@ -2,7 +2,10 @@ import type { Fact, FieldSpec, ModuleDiagnostic, ModulePlan, ModuleV2, ReaderInp
 import {
   PackError, check, decode, keyName, moduleIdentity, object, packByteLimit, parsePack, publicId, read, text,
 } from './parse.ts'
-import { editionPattern, moduleSchema, type Shape } from './schema.ts'
+import { editionPattern, HOST_APP_VERSION, moduleSchema, type Shape } from './schema.ts'
+
+export const unsafeTextPattern =
+  /[<>\\\u0000-\u0008\u000b\u000c\u000e-\u001f]|(?:[a-z][a-z0-9+.-]*:|^|\s|\.\.)\/|\b(?:javascript|vbscript|data|file):(?=\S)/i
 
 function freeze<T>(item: T): T {
   if (item && typeof item === 'object' && !Object.isFrozen(item)) {
@@ -49,8 +52,8 @@ function copy(shape: Shape, value: unknown, path: string, budget: { steps: numbe
     case 'string': {
       const result = text(value, path, shape.maxLength)
       check(new RegExp(shape.pattern).test(result), path, 'Use the expected identifier or numeric edition format.')
-      check(!/[<>\\\u0000-\u0008\u000b\u000c\u000e-\u001f]|(?:[a-z]+:|^|\s|\.\.)\/|(?:javascript|data|file):/i.test(result),
-        path, 'Use plain text without markup, paths or external addresses.')
+      const bad = unsafeTextPattern.exec(result)
+      check(!bad, path, `Use plain text without markup, paths or external addresses (disallowed token "${bad?.[0]}").`)
       return result
     }
     case 'array': {
@@ -135,6 +138,21 @@ function semantics(doc: ModuleV2) {
     if (when !== undefined) check(fields.phase?.type === 'choice' && fields.phase.values.includes(when),
       path + '.when', 'Choose one of the declared phase values.')
   })
+  const settingIds = new Set<string>()
+  const settingsList = reader.settings ?? []
+  if (settingsList.length > 0) {
+    check(inputs.includes('connector'), 'recipe.reader.settings', 'Connector settings require "connector" in reader.inputs.')
+  }
+  settingsList.forEach((setting, index) => {
+    const path = `recipe.reader.settings[${index}]`
+    check(!settingIds.has(setting.id) && !Object.hasOwn(Object.prototype, setting.id), path + '.id',
+      'Choose a distinct setting identifier.')
+    settingIds.add(setting.id)
+    if (setting.type === 'choice' && setting.default !== undefined) {
+      check(setting.values.includes(setting.default), path + '.default', 'Default value must be one of the declared choices.')
+    }
+  })
+  const numericOps = new Set(['gt', 'gte', 'lt', 'lte', 'crossDownTo', 'crossBelow', 'crossAbove'])
   const ids = new Set<string>()
   rules.forEach((rule, index) => {
     const path = `recipe.rules[${index}]`
@@ -142,13 +160,21 @@ function semantics(doc: ModuleV2) {
     ids.add(rule.id)
     check(rule.frequency === 'perOccurrence' || rule.cooldownMs === undefined, path + '.cooldownMs',
       'Only recurring events have a cooldown.')
-    rule.all.forEach((condition, i) => {
-      const field = `${path}.all[${i}]`
-      const spec = fields[condition.field]
-      check(Object.hasOwn(fields, condition.field), field + '.field', 'Choose a declared field.')
-      if (condition.op === 'changed') return
-      check(validFact(spec, condition.value), field + '.value', 'Use a value within the declared field range or choices.')
-    })
+    check(Boolean(rule.all?.length || rule.any?.length), path, 'Add at least one condition under all or any.')
+    const checkPredicateList = (branch: 'all' | 'any', list: readonly import('../contracts/index.ts').Predicate[] | undefined) => {
+      list?.forEach((condition, i) => {
+        const field = `${path}.${branch}[${i}]`
+        const spec = fields[condition.field]
+        check(Object.hasOwn(fields, condition.field), field + '.field', 'Choose a declared field.')
+        if (condition.op === 'changed') return
+        if (numericOps.has(condition.op)) {
+          check(spec.type === 'integer' || spec.type === 'number', field + '.op', 'Numeric comparison requires an integer or number field.')
+        }
+        check(validFact(spec, condition.value), field + '.value', 'Use a value within the declared field range or choices.')
+      })
+    }
+    checkPredicateList('all', rule.all)
+    checkPredicateList('any', rule.any)
   })
   doc.examples.forEach((example, e) => {
     let last = -1
@@ -180,6 +206,10 @@ export function compileModule(input: unknown): ModulePlan {
   if (document.derivedFrom) {
     const parent = publicId(document.derivedFrom.qualifiedId, 'derivedFrom.qualifiedId', true)
     check(parent !== qualifiedId, 'derivedFrom.qualifiedId', 'A remix needs its own identity.')
+  }
+  if (document.minAppVersion) {
+    check(compareEditions(document.minAppVersion, HOST_APP_VERSION) <= 0, 'minAppVersion',
+      `This module requires HeySimp Desktop ${document.minAppVersion} or newer (current ${HOST_APP_VERSION}).`)
   }
   semantics(document)
   const { reader, references = [] } = document.recipe
@@ -218,7 +248,7 @@ export function compareEditions(a: string, b: string): number {
 export function moduleDiagnostic(error: unknown): ModuleDiagnostic {
   if (!(error instanceof PackError)) return { code: 'invalid', path: '$', message: 'Invalid module.', remedy: 'Choose a v2 file.' }
   const path = error.field
-  const code = ['version', 'recipe.reader.version', 'hostVersions[0]'].includes(path) ? 'unsupported'
+  const code = ['version', 'minAppVersion', 'recipe.reader.version', 'hostVersions[0]'].includes(path) ? 'unsupported'
     : error.message.includes('256 KiB') ? 'limit' : 'invalid'
   return { path, code, message: error.message, remedy: error.message.slice(path.length + 3) }
 }

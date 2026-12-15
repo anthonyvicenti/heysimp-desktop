@@ -100,7 +100,7 @@ export function compatibility(document: SetupDocument | ModuleManifest, inventor
   }
 }
 
-export { moduleSchema, referenceIds } from './schema.ts'
+export { HOST_APP_VERSION, moduleSchema, referenceIdPattern } from './schema.ts'
 export {
   compareEditions, compileModule, encodeModule, moduleCompatibility, moduleDiagnostic, parseDocument, validFact,
 } from './module.ts'

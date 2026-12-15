@@ -19,10 +19,8 @@ function schema(spec: ReaderSpec, sparse: boolean) {
   const map = (fn: (field: FieldSpec) => object) =>
     structure(Object.fromEntries(Object.entries(spec.fields).map(([id, field]) => [id, fn(field)])),
       sparse ? ['phase'] : undefined)
-  const stat = optional({ type: 'integer', minimum: 0, maximum: 999999 })
   const item = structure({
     center: confidence, confidence, name: optional({ type: 'string', maxLength: 100 }),
-    golden: optional({ type: 'boolean' }), attack: stat, health: stat,
   }, ['center', 'confidence', 'name'])
   return structure({
     facts: map(f => optional(scalar(f))), confidence: map(() => confidence),
@@ -36,22 +34,17 @@ interface Slot {
   center: number
   confidence: number
   name: string | null
-  golden?: boolean | null
-  attack?: number | null
-  health?: number | null
 }
 export interface Reading extends Candidate {
   positions: Record<string, Slot[]>
 }
 function slot(value: unknown, names?: ReadonlySet<string>): Slot {
   const s = object(value, 'slot')
-  check(Object.keys(s).every(k => ['center','confidence','name','golden','attack','health'].includes(k)) &&
+  check(Object.keys(s).every(k => ['center', 'confidence', 'name'].includes(k)) &&
     score(s.center) && score(s.confidence) && (s.name === null || typeof s.name === 'string' && s.name.length <= 100 &&
       !!s.name.trim() && !/[<>\n\r\0]/.test(s.name)), 'slot', 'Expected a visible position and a name or null.')
-  check((s.golden == null || typeof s.golden === 'boolean') && [s.attack,s.health].every(n => n == null ||
-    (typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 999999)), 'slot', 'Invalid public attributes.')
   const name = s.name && s.confidence >= 0.9 && (!names || names.has(s.name)) ? s.name : null
-  return { ...s, center:s.center, confidence:s.confidence, name }
+  return { center: s.center, confidence: s.confidence, name }
 }
 
 export function parseReading(frame: SourceFrame, spec: ReaderSpec, bytes: string, names?: ReadonlySet<string>,

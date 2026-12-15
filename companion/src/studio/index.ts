@@ -115,8 +115,10 @@ export function renameField(work: WorkingCopy, from: string, to: string) {
   }
   fields[to] = fields[from]
   delete fields[from]
-  for (const rule of work.recipe.rules) for (const condition of rule.all) {
-    if (condition.field === from) condition.field = to
+  for (const rule of work.recipe.rules) {
+    for (const condition of [...(rule.all ?? []), ...(rule.any ?? [])]) {
+      if (condition.field === from) condition.field = to
+    }
   }
   for (const example of work.examples) for (const { facts } of example.steps) {
     if (Object.hasOwn(facts, from)) {
@@ -128,7 +130,7 @@ export function renameField(work: WorkingCopy, from: string, to: string) {
 
 export function removeField(work: WorkingCopy, field: string) {
   if (Object.keys(work.recipe.reader.fields).length < 2) throw Error('Keep at least one observation.')
-  if (work.recipe.rules.some(rule => rule.all.some(p => p.field === field))) {
+  if (work.recipe.rules.some(rule => [...(rule.all ?? []), ...(rule.any ?? [])].some(p => p.field === field))) {
     throw Error('Change the rules that use this field first.')
   }
   delete work.recipe.reader.fields[field]
@@ -144,21 +146,32 @@ export function removeRule(work: WorkingCopy, index: number) {
 }
 
 /** Generate a transition from a numeric threshold. Keep earlier examples for comparison. */
-export function addDropExample(work: WorkingCopy, ruleIndex: number, conditionIndex: number) {
+export function addDropExample(
+  work: WorkingCopy,
+  ruleIndex: number,
+  conditionIndex: number,
+  branch: 'all' | 'any' = 'all',
+) {
   const rule = work.recipe.rules[ruleIndex]
-  const condition = rule.all[conditionIndex]
-  if (condition.op !== 'crossDownTo') throw Error('Choose a drop first.')
+  const list = (branch === 'any' ? rule.any : rule.all) ?? []
+  const condition = list[conditionIndex]
+  if (!condition || (condition.op !== 'crossDownTo' && condition.op !== 'crossBelow')) throw Error('Choose a drop first.')
   const { field, value } = condition
   const spec = work.recipe.reader.fields[field]
   if (!spec || (spec.type !== 'integer' && spec.type !== 'number') || !Number.isFinite(value) || spec.max < value + 1) {
     throw Error('Choose a threshold below the maximum.')
   }
-  const facts = Object.fromEntries(rule.all.map(p => {
+  const targetValue = condition.op === 'crossBelow' ? Math.max(spec.min, value - 1) : value
+  const required = [...(rule.all ?? []), ...(branch === 'any' ? [condition] : [])]
+  const facts = Object.fromEntries(required.map(p => {
     const spec = work.recipe.reader.fields[p.field]
-    return [p.field, p.op === 'changed' ? defaultValue(spec) : p.op === 'gt' ? p.value + 1 : p.value]
+    return [p.field, p.op === 'changed' ? defaultValue(spec)
+      : p.op === 'gt' || p.op === 'crossAbove' ? p.value + 1
+      : p.op === 'lt' || p.op === 'crossBelow' ? Math.max('min' in spec ? spec.min : p.value - 1, p.value - 1)
+      : p.value]
   }))
-  const next = { ...facts, [field]: value }
-  work.examples.push({ name: (field + ' drops to ' + value).slice(0, 80), steps: [
+  const next = { ...facts, [field]: targetValue }
+  work.examples.push({ name: (field + ' drops ' + (condition.op === 'crossBelow' ? 'below ' : 'to ') + value).slice(0, 80), steps: [
     { atMs: 0, facts: { ...facts, [field]: value + 1 }, expect: [] },
     { atMs: 1000, facts: { ...next }, expect: [rule.id] },
     { atMs: 2000, facts: { ...next }, expect: [] },

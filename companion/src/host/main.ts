@@ -1,6 +1,8 @@
+import { existsSync, readFileSync } from 'node:fs'
 import { registryHTTP } from '../distribution/index.ts'
 import { join } from 'node:path'
 import { readModuleFile } from './modules.ts'
+import { connectorSha256 } from '../connectors/store.ts'
 import * as electron from 'electron'
 import { startDesktop } from '../desktop/index.ts'
 import { createHost } from './index.ts'
@@ -57,12 +59,41 @@ const files: Files = {
 // Only the separate local rehearsal builder supplies a simulator origin and public verification key.
 declare const __MODULE_REGISTRY__: { origin:string; keys:[string,string][] } | null
 const site = __MODULE_REGISTRY__
+type StarterManifestEntry = { id: string; replaces?: string[]; title: string; edition?: string; repo?: string; file?: string; connector?: string }
+const startersManifest = join(__dirname, 'starters.json')
+const starterList: StarterManifestEntry[] = existsSync(startersManifest)
+  ? (JSON.parse(readFileSync(startersManifest, 'utf8')) as StarterManifestEntry[])
+  : []
 void startDesktop(electron, { distDir: __dirname, open: createHost({
   registry: site ? { origin:site.origin, keys:new Map(site.keys), port:registryHTTP(site.origin) } : undefined,
   publish: site ? () => electron.shell.openExternal(site.origin + '/publish') : undefined,
   equipment: { electron, distDir: __dirname },
-  starters: [{ id: 'example.studio.battlegrounds', title: 'Battlegrounds', edition: '1.3.0',
-    read: () => readModuleFile(join(__dirname, 'battlegrounds.heymod')) },
-    { id: 'example.kitchen.cooking', title: 'Cooking together', read: () => readModuleFile(join(__dirname, 'cooking.heymod')) }],
+  starters: starterList
+    .filter((item) => Boolean((item.file && existsSync(join(__dirname, item.file))) || item.repo))
+    .map((item) => {
+      const localFile = item.file && existsSync(join(__dirname, item.file)) ? join(__dirname, item.file) : undefined
+      return {
+        id: item.id,
+        ...(item.replaces?.length ? { replaces: item.replaces } : {}),
+        title: item.title,
+        ...(item.edition ? { edition: item.edition } : {}),
+        ...(item.repo ? { repo: item.repo } : {}),
+        ...(localFile ? { read: () => readModuleFile(localFile) } : {}),
+        ...(localFile && item.connector && existsSync(join(__dirname, item.connector))
+          ? {
+              readConnector: () => {
+                const full = join(__dirname, item.connector!)
+                const bytes = readFileSync(full)
+                return {
+                  bytes,
+                  name: item.connector!,
+                  sha256: connectorSha256(bytes),
+                  source: item.repo || item.connector!,
+                }
+              },
+            }
+          : {}),
+      }
+    }),
   files,
 }) })

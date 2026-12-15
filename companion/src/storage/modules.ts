@@ -143,7 +143,7 @@ export function moduleJournal(db: DatabaseSync) {
     })
   }
   function commit(id: string, token: string, expected: string | undefined, next: StoredEdition,
-    rollback: boolean, verify: (bytes: Uint8Array) => void) {
+    rollback: boolean, verify: (bytes: Uint8Array) => void, expectedQualifiedId?: string) {
     transaction(db, () => {
       const { digest, origin, qualifiedId } = next.summary
       requireWrite(db.prepare('DELETE FROM module_stages WHERE installation_id=? AND token=? AND digest=?')
@@ -154,13 +154,13 @@ export function moduleJournal(db: DatabaseSync) {
       if (!expected) {
         db.prepare('INSERT INTO module_sources VALUES (?,?,?,?,?,NULL,NULL)').run(id, qualifiedId, origin, digest, data)
       } else if (rollback) {
-        requireWrite(db.prepare(`UPDATE module_sources SET digest=previous_digest,current=previous,
+        requireWrite(db.prepare(`UPDATE module_sources SET qualified_id=?,digest=previous_digest,current=previous,
           previous_digest=NULL,previous=NULL WHERE installation_id=? AND digest=? AND previous_digest=?`)
-          .run(id, expected, digest).changes)
+          .run(qualifiedId, id, expected, digest).changes)
       } else {
-        requireWrite(db.prepare(`UPDATE module_sources SET previous_digest=digest,previous=current,digest=?,current=?
+        requireWrite(db.prepare(`UPDATE module_sources SET previous_digest=digest,previous=current,qualified_id=?,digest=?,current=?
           WHERE installation_id=? AND digest=? AND qualified_id=? AND origin=?`)
-          .run(digest, data, id, expected, qualifiedId, origin).changes)
+          .run(qualifiedId, digest, data, id, expected, expectedQualifiedId ?? qualifiedId, origin).changes)
       }
       prune()
     })

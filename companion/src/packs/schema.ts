@@ -1,5 +1,6 @@
 /** Structural JSON Schema for authoring tools. Run compileModule for cross-field constraints. */
-export const referenceIds = Object.freeze(['battlegrounds.cards', 'battlegrounds.patch', 'battlegrounds.trends'] as const)
+export const referenceIdPattern = '^[a-z0-9]+(?:-[a-z0-9]+)*\\.[a-z0-9]+(?:[.-][a-z0-9]+)*$'
+export const HOST_APP_VERSION = '0.5.26'
 
 export type Shape =
   | { enum: readonly (string | number)[] }
@@ -37,24 +38,35 @@ const target = record({
   windows: list(text(80), 1, 8, true),
   hint: text(240),
 }, ['windows', 'hint'])
+const setting: Shape = {
+  anyOf: [
+    record({ id, type: choice('boolean'), label: text(80), description: text(240), default: { type: 'boolean' } }, ['description', 'default']),
+    record({ id, type: choice('text'), label: text(80), description: text(240), default: text(240) }, ['description', 'default']),
+    record({ id, type: choice('choice'), label: text(80), description: text(240), values: list(text(80), 1, 32, true), default: text(80) }, ['description', 'default']),
+  ],
+}
 const reader = record({
   kind: choice('visual', 'facts'), version: choice(1),
   inputs: list(choice('sample', 'image', 'window', 'connector'), 1, 4, true),
   fields: dictionary(field, 1, 32),
   rows: list(record({ id, hint: text(256), when: text(80) }, ['when']), 0, 8),
   target,
-}, ['rows', 'target'])
+  settings: list(setting, 0, 12),
+}, ['rows', 'target', 'settings'])
 const predicate: Shape = {
   anyOf: [
     record({ op: choice('changed'), field: id }),
-    record({ op: choice('eq'), field: id, value: scalar }),
-    record({ op: choice('gt', 'crossDownTo'), field: id, value: numeric }),
+    record({ op: choice('eq', 'neq'), field: id, value: scalar }),
+    record({ op: choice('gt', 'gte', 'lt', 'lte', 'crossDownTo', 'crossBelow', 'crossAbove'), field: id, value: numeric }),
   ],
 }
 const rule = record({
-  id, all: list(predicate, 1, 8, true), frequency: choice('oncePerRun', 'perOccurrence'),
+  id,
+  all: list(predicate, 1, 8, true),
+  any: list(predicate, 1, 8, true),
+  frequency: choice('oncePerRun', 'perOccurrence'),
   cooldownMs: integer(0, 86_400_000), ttlMs: integer(1000, 30000), sampleLine: text(240),
-}, ['cooldownMs'])
+}, ['all', 'any', 'cooldownMs'])
 const step = record({
   atMs: integer(0, 86_400_000),
   facts: dictionary({ anyOf: [scalar, { type: 'null' }] }, 0, 32),
@@ -68,15 +80,18 @@ export const moduleSchema = record({
   format: choice('heysimp.module'), version: choice(2),
   publisherId: text(128, '^[a-z0-9]+([.-][a-z0-9]+)*$'),
   moduleId: text(128, '^[a-z0-9]+(-[a-z0-9]+)*$'), edition,
-  hostVersions: list(choice(2), 1, 1), capabilities: list(choice('activity'), 1, 1),
+  hostVersions: list(choice(2), 1, 1),
+  minAppVersion: edition,
+  capabilities: list(choice('activity'), 1, 1),
   remix: choice('closed', 'with-credit'),
   derivedFrom: record({ qualifiedId: text(128), edition, credit: text(120) }),
   title: text(80), summary: text(300),
   recipe: record({
     reader, context: text(2048), feedback: text(1024),
-    references: list(choice(...referenceIds), 0, referenceIds.length, true),
+    references: list(text(64, referenceIdPattern), 0, 8, true),
     proactive: choice('rules', 'changes'),
+    sessionMinutes: integer(5, 480),
     rules: list(rule, 1, 32),
-  }, ['references', 'proactive']),
+  }, ['references', 'proactive', 'sessionMinutes']),
   examples: list(record({ name: text(80), steps: list(step, 1, 256) }), 1, 256),
-}, ['remix', 'derivedFrom'])
+}, ['minAppVersion', 'remix', 'derivedFrom'])

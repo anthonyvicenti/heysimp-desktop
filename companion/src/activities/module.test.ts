@@ -4,7 +4,6 @@ import { readFileSync } from 'node:fs'
 import type { AdviserJob, AdviserReply, Candidate } from '../contracts/index.ts'
 import { compileModule } from '../packs/module.ts'
 import { deferred } from '../../fixtures/index.ts'
-import { boardInsight } from '../battlegrounds/analysis.ts'
 import { createModuleRun, initialEvidence, observe, replayModule, type ModuleRunOptions } from './module.ts'
 
 const plan = compileModule(readFileSync(new URL('../../fixtures/modules/example.json', import.meta.url)))
@@ -313,57 +312,70 @@ test('phase changes keep the prior row separate and a paused source cancels a pe
   run.stop()
 })
 
-const boardPlan = compileModule(readFileSync(new URL('../../examples/match/battlegrounds.heymod', import.meta.url)))
+const boardPlan = compileModule(readFileSync(new URL('../../examples/match/match.heymod', import.meta.url)))
+const genericInsight: NonNullable<ModuleRunOptions['insight']> = (snapshot) => {
+  const ours = snapshot.rows.squad?.[0] ?? ''
+  const theirs = snapshot.rows.opponent?.[0] ?? ''
+  const shop = snapshot.rows.shop?.[0] ?? ''
+  const headline = snapshot.facts.phase === 'round'
+    ? (ours.includes(' 1/1') ? `They look ahead. ${ours} vs ${theirs}` : `You look ahead. ${ours} vs ${theirs}`)
+    : shop ? `Consider ${shop}` : `Turn ${String(snapshot.facts.turn ?? 1)}`
+  return {
+    headline,
+    notes: [ours, shop].filter(Boolean),
+    answer: (q) => q ? `Based on current state: ${headline}` : undefined,
+  }
+}
 function boardRun(options: Partial<ModuleRunOptions> = {}) {
-  const f = fixture({ plan: boardPlan, insight: boardInsight, ...options })
+  const f = fixture({ plan: boardPlan, insight: genericInsight, ...options })
   const show = (sequence: number, facts: Candidate['facts'], rows: Candidate['rows'], atMs = sequence * 100) =>
     f.push(0, { sequence, atMs, facts, rows })
-  const combat = (sequence: number, ours = 12, theirs = 2, atMs?: number) =>
-    show(sequence, { phase: 'combat' }, {
-      warband: ['Sewer Rat ' + ours + '/' + ours], opponent: ['? ' + theirs + '/' + theirs],
+  const round = (sequence: number, ours = 12, theirs = 2, atMs?: number) =>
+    show(sequence, { phase: 'round' }, {
+      squad: ['Unit ' + ours + '/' + ours], opponent: ['Rival ' + theirs + '/' + theirs],
     }, atMs)
-  const recruit = (sequence: number, atMs?: number) => show(sequence, {
-    phase: 'recruit', players: 4, gold: 5, tier: 3, levelCost: 5, hp: 18,
-  }, { warband: ['Sewer Rat'], shop: ['Titus Rivendare'], lobby: ['4', '4', '3'] }, atMs)
-  return { ...f, show, combat, recruit }
+  const prep = (sequence: number, atMs?: number) => show(sequence, {
+    phase: 'prep', players: 4, gold: 5, hp: 18, turn: 3,
+  }, { squad: ['Unit 12/12'], shop: ['Anchor'] }, atMs)
+  return { ...f, show, round, prep }
 }
 
 test('an unreadable interval hides the board, rejects old frames and restores an identical reading once', () => {
-  const { run, combat, recruit, ask, jobs } = boardRun()
-  combat(1)
+  const { run, round, prep, ask, jobs } = boardRun()
+  round(1)
   const initial = run.view()
   assert.match(initial.caption!, /You look ahead/)
   run.pause()
   assert.equal(run.view().snapshot, undefined)
   assert.equal(run.view().notes, undefined)
   assert.equal(run.act({ type: 'askOpen', runId }), false)
-  combat(1)
+  round(1)
   assert.equal(run.view().snapshot, undefined)
-  combat(2)
+  round(2)
   const restored = run.view()
   assert.equal(restored.caption, initial.caption)
   assert.deepEqual(restored.notes, initial.notes)
   assert.ok(restored.snapshot!.revision > initial.snapshot!.revision)
-  combat(3)
+  round(3)
   assert.deepEqual(run.view().snapshot, restored.snapshot)
   ask()
-  assert.match(run.view().caption!, /visible trades/)
+  assert.match(run.view().caption!, /You look ahead/)
   assert.equal(jobs.length, 0)
   run.pause()
-  recruit(4)
-  assert.match(run.view().caption!, /^Buy Titus/)
+  prep(4)
+  assert.match(run.view().caption!, /Consider Anchor/)
   assert.deepEqual(run.view().lastSeen, {})
   run.stop()
 })
 
 test('a correction, interrupted capture and Stop each discard short-lived visual observations', () => {
   let resets = 0
-  const { run, recruit } = boardRun({ resetReader() { resets++ } })
-  recruit(1)
+  const { run, prep } = boardRun({ resetReader() { resets++ } })
+  prep(1)
   assert.equal(resets, 0)
   assert.ok(run.act({ type: 'correctOpen', runId }))
   const { revision, snapshotId } = run.view().pinned!
-  assert.ok(run.act({ type: 'correct', runId, revision, snapshotId, row: 'lobby', slot: 1, value: '3' }))
+  assert.ok(run.act({ type: 'correct', runId, revision, snapshotId, row: 'shop', slot: 1, value: 'Beacon' }))
   assert.equal(resets, 1)
   run.pause()
   assert.equal(resets, 2)
@@ -371,22 +383,22 @@ test('a correction, interrupted capture and Stop each discard short-lived visual
   assert.equal(resets, 3)
 })
 
-test('combat animation updates the caption while a short accurate verdict keeps playing', () => {
+test('repeated round updates keep a matching spoken verdict playing and interrupt when the verdict changes', () => {
   const gate = deferred<void>()
   const spoken: { text: string; valid(): boolean; signal: AbortSignal }[] = []
-  const { run, combat, timers } = boardRun({ muted: false, async deliver(line, signal) {
+  const { run, round, timers } = boardRun({ muted: false, async deliver(line, signal) {
     spoken.push({ text: line.caption, valid: line.valid, signal })
     await gate.promise
   } })
-  combat(1)
-  assert.equal(spoken[0].text, 'You look ahead on visible trades.')
+  round(1)
+  assert.equal(spoken[0].text, 'You look ahead.')
   assert.match(run.view().caption!, /12\/12/)
-  combat(2, 11)
+  round(2, 11)
   assert.match(run.view().caption!, /11\/11/)
   assert.equal(spoken.length, 1)
   assert.equal(spoken[0].signal.aborted, false)
   assert.equal(spoken[0].valid(), true)
-  combat(3, 1, 10)
+  round(3, 1, 10)
   assert.equal(spoken[0].signal.aborted, true)
   assert.equal(spoken[0].valid(), false)
   assert.match(run.view().caption!, /They look ahead/)
@@ -395,141 +407,168 @@ test('combat animation updates the caption while a short accurate verdict keeps 
   assert.equal(timers.size, 0)
 })
 
-test('only the opening formation informs leveling, even after the rolling frame history fills', () => {
-  const { run, combat, recruit } = boardRun()
-  combat(1)
-  for (let i = 2; i <= 30; i++) combat(i, 1, i)
-  recruit(31)
-  assert.match(run.view().caption!, /^Level to Tier 4.*strong last combat/)
-  combat(32, 1, 40)
-  combat(33, 40, 1)
-  recruit(34)
-  assert.match(run.view().caption!, /^Buy Titus.*behind last combat/)
-  combat(35)
-  combat(36, 22, 2, 100000)
-  combat(37, 20, 2, 101000)
-  recruit(38, 102000)
-  assert.doesNotMatch(run.view().caption!, /strong last combat/)
-  run.stop()
-})
-
-test('the latest visible recruit board survives a long fight for a hidden Discover, but never a match end', () => {
-  const { run, show, recruit, combat } = boardRun()
-  recruit(1)
-  for (let i = 2; i <= 30; i++) combat(i, i)
-  const choices = { choices: ['Titus Rivendare', 'Bonker'] }
-  show(31, { phase: 'choice' }, choices)
-  assert.match(run.view().caption!, /Titus.*Sewer Rat.*last visible warband/)
-  show(32, { phase: 'end' }, {})
-  show(33, { phase: 'choice' }, choices)
-  assert.match(run.view().caption!, /build fit is unknown/)
-  run.stop()
-})
-
 test('review keeps the verdict and reconsiders corrections locally after the source is released', () => {
   let released = false
-  const { run, combat, jobs, ask } = boardRun({
+  const { run, round, jobs, ask } = boardRun({
     mode: 'review', muted: false, allowed: () => !released, release() { released = true },
     async deliver() { assert.fail('Review must remain silent') },
   })
-  combat(1)
+  round(1)
   run.finish()
   assert.equal(released, true)
   assert.match(run.view().highlights![0], /You look ahead.*12\/12/)
   assert.ok(run.act({ type: 'correctOpen', runId }))
   const { revision, snapshotId } = run.view().pinned!
-  assert.ok(run.act({ type: 'correct', runId, revision, snapshotId, row: 'warband', slot: 1, value: 'Bonker 1/1' }))
+  assert.ok(run.act({ type: 'correct', runId, revision, snapshotId, row: 'squad', slot: 1, value: 'Unit 1/1' }))
   assert.match(run.view().highlights![0], /They look ahead.*1\/1/)
-  assert.ok(run.view().notes?.some(line => line.includes('Bonker')))
+  assert.ok(run.view().notes?.some(line => line.includes('Unit 1/1')))
   ask()
   assert.match(run.view().caption!, /They look ahead/)
   assert.equal(jobs.length, 0)
   run.stop()
 })
 
-test('pause, correction and repeated combat never reopen a spent board reply allowance', () => {
-  const { run, combat, timers } = boardRun({ replyLimit: 1 })
-  combat(1)
-  combat(2, 11)
+test('pause, correction and repeated updates never reopen a spent reply allowance', () => {
+  const { run, round, timers } = boardRun({ replyLimit: 1 })
+  round(1)
+  round(2, 11)
   assert.equal(run.view().status, 'running')
   run.pause()
-  combat(3)
+  round(3)
   assert.equal(run.view().status, 'stopped')
   assert.match(run.view().reason!, /Reply limit/)
   assert.equal(timers.size, 0)
 })
 
-test('external adviser receives live board reactions and survives clock-only ticks during Recruit', async () => {
+test('external adviser receives live reactions and survives clock-only ticks', async () => {
   const { run, show, jobs } = boardRun({ externalAdviser: true, mode: 'active' })
-  show(1, { phase: 'recruit', tier: 2, gold: 6, levelCost: 5, hp: 30, secondsLeft: 45 }, {
-    warband: ['Wrath Weaver 5/4'],
-    shop: ['Refreshing Anomaly 1/4'],
+  show(1, { phase: 'prep', gold: 6, hp: 30, secondsLeft: 45 }, {
+    squad: ['Elm'],
+    shop: ['Oak'],
   }, 1000)
   assert.equal(jobs.length, 1)
   assert.equal(jobs[0].job.kind, 'reaction')
   assert.equal(jobs[0].signal.aborted, false)
-  // A secondsLeft-only countdown tick while Codex is still thinking must NOT abort the reaction.
-  show(2, { phase: 'recruit', tier: 2, gold: 6, levelCost: 5, hp: 30, secondsLeft: 42 }, {
-    warband: ['Wrath Weaver 5/4'],
-    shop: ['Refreshing Anomaly 1/4'],
+  // A secondsLeft-only countdown tick while the adviser is thinking must NOT abort the reaction.
+  show(2, { phase: 'prep', gold: 6, hp: 30, secondsLeft: 42 }, {
+    squad: ['Elm'],
+    shop: ['Oak'],
   }, 2000)
   assert.equal(jobs[0].signal.aborted, false)
-  jobs[0].finish({ text: 'Level to Tavern 3 now while the shop is weak.' })
+  jobs[0].finish({ text: 'Hold your gold for next round.' })
   await flush()
-  assert.equal(run.view().caption, 'Level to Tavern 3 now while the shop is weak.')
-  // Buying/rolling in Active mode triggers a fresh reaction after the 2.5s cooldown.
-  show(3, { phase: 'recruit', tier: 3, gold: 1, levelCost: 7, hp: 30, secondsLeft: 38 }, {
-    warband: ['Wrath Weaver 5/4'],
-    shop: ['Refreshing Anomaly 1/4', 'Pickled Slime 2/2'],
+  assert.equal(run.view().caption, 'Hold your gold for next round.')
+  // A real board change in Active mode triggers a fresh reaction after the 2.5s cooldown.
+  show(3, { phase: 'prep', gold: 1, hp: 30, secondsLeft: 38 }, {
+    squad: ['Elm'],
+    shop: ['Oak', 'Pine'],
   }, 4600)
   assert.equal(jobs.length, 2)
-  jobs[1].finish({ text: 'Nice level—hold your last gold for next turn.' })
+  jobs[1].finish({ text: 'Good pickup.' })
   await flush()
-  assert.equal(run.view().caption, 'Nice level—hold your last gold for next turn.')
+  assert.equal(run.view().caption, 'Good pickup.')
   run.stop()
 })
 
-test('external adviser survives rival lobby updates and schedules a trailing reaction after cooldown', async () => {
+test('external adviser queues one trailing reaction when state changes during company cooldown', async () => {
   const { run, show, jobs, advance } = boardRun({ externalAdviser: true, mode: 'company' })
-  show(1, { phase: 'recruit', turn: 2, tier: 1, gold: 4, levelCost: 4, hp: 30, players: 8 }, {
-    warband: ['Alleycat 1/1'],
-    shop: ['Rockpool Hunter 2/3'],
-    lobby: ['1', '1', '1', '1', '1', '1', '1'],
+  show(1, { phase: 'prep', turn: 2, gold: 4, hp: 30, players: 8 }, {
+    squad: ['Elm'],
+    shop: ['Oak'],
   }, 1000)
   assert.equal(jobs.length, 1)
-  assert.equal(jobs[0].signal.aborted, false)
-
-  // A rival levels up while Codex is thinking: snapshot updates, but job-1 is NOT aborted!
-  show(2, { phase: 'recruit', turn: 2, tier: 1, gold: 4, levelCost: 4, hp: 30, players: 8 }, {
-    warband: ['Alleycat 1/1'],
-    shop: ['Rockpool Hunter 2/3'],
-    lobby: ['2', '1', '1', '1', '1', '1', '1'],
-  }, 2000)
-  assert.equal(jobs.length, 1)
-  assert.equal(jobs[0].signal.aborted, false)
-  assert.deepEqual(run.view().snapshot?.rows.lobby, ['2', '1', '1', '1', '1', '1', '1'])
-  jobs[0].finish({ text: 'Upgrade to Tavern Tier 2 on 4 gold.' })
+  jobs[0].finish({ text: 'Upgrade now on 4 gold.' })
   await flush()
-  assert.equal(run.view().caption, 'Upgrade to Tavern Tier 2 on 4 gold.')
+  assert.equal(run.view().caption, 'Upgrade now on 4 gold.')
 
-  // Player refreshes shop 2s later (inside 6s Company cooldown): does NOT overwrite with offline text,
-  // and queues a trailing reaction so Codex sees the new shop once cooldown ends.
-  show(3, { phase: 'recruit', turn: 2, tier: 1, gold: 3, levelCost: 4, hp: 30, players: 8 }, {
-    warband: ['Alleycat 1/1'],
-    shop: ['Wrath Weaver 1/3', 'Zoatroid 3/2'],
-    lobby: ['2', '1', '1', '1', '1', '1', '1'],
+  // State changes 2s later (inside 6s Company cooldown): queues one trailing reaction.
+  show(2, { phase: 'prep', turn: 2, gold: 3, hp: 30, players: 8 }, {
+    squad: ['Elm'],
+    shop: ['Pine', 'Birch'],
   }, 3000)
   assert.equal(jobs.length, 1)
   assert.equal(run.view().caption, undefined)
 
-  // Advance clock past the 6s cooldown -> trailing timer fires and sends the latest board to Codex.
+  // Advance clock past the 6s cooldown -> trailing timer fires with the latest snapshot.
   advance(7500)
   assert.equal(jobs.length, 2)
   assert.equal(jobs[1].job.facts.gold, 3)
-  jobs[1].finish({ text: 'Grab Zoatroid to round out your board.' })
+  jobs[1].finish({ text: 'Grab Birch to round out the lineup.' })
   await flush()
-  assert.equal(run.view().caption, 'Grab Zoatroid to round out your board.')
+  assert.equal(run.view().caption, 'Grab Birch to round out the lineup.')
   run.stop()
+})
+
+test('extended rule operators (lt, lte, gte, neq, crossBelow, crossAbove) and any OR conditions work cleanly', () => {
+  const leaguePlan = compileModule({
+    format: 'heysimp.module',
+    version: 2,
+    publisherId: 'acme.coach',
+    moduleId: 'moba',
+    edition: '1.0.0',
+    hostVersions: [2],
+    capabilities: ['activity'],
+    title: 'MOBA Coach',
+    summary: 'Reads live game data: health, gold and lane alerts.',
+    recipe: {
+      reader: {
+        kind: 'facts',
+        version: 1,
+        inputs: ['sample', 'connector'],
+        fields: {
+          hp: { type: 'integer', min: 0, max: 100 },
+          gold: { type: 'integer', min: 0, max: 20000 },
+          objective: { type: 'choice', values: ['none', 'dragon', 'baron'] },
+        },
+      },
+      context: 'Watch lane state.',
+      feedback: 'Keep callouts brief.',
+      rules: [
+        {
+          id: 'low-hp-cross',
+          all: [{ field: 'hp', op: 'crossBelow', value: 30 }],
+          frequency: 'perOccurrence',
+          cooldownMs: 0,
+          ttlMs: 5000,
+          sampleLine: 'Careful, HP just dropped below 30!',
+        },
+        {
+          id: 'low-hp-state',
+          all: [{ field: 'hp', op: 'lt', value: 30 }],
+          frequency: 'perOccurrence',
+          cooldownMs: 0,
+          ttlMs: 5000,
+          sampleLine: 'Health is under 30.',
+        },
+        {
+          id: 'big-moment',
+          any: [
+            { field: 'gold', op: 'crossAbove', value: 1300 },
+            { field: 'objective', op: 'neq', value: 'none' },
+          ],
+          frequency: 'perOccurrence',
+          cooldownMs: 0,
+          ttlMs: 5000,
+          sampleLine: 'Big spike or objective!',
+        },
+      ],
+    },
+    examples: [{
+      name: 'Drop from 45 to 22 and stay low, then recover and spike gold',
+      steps: [
+        { atMs: 0, facts: { hp: 45, gold: 900, objective: 'none' }, expect: [] },
+        { atMs: 1000, facts: { hp: 22, gold: 900, objective: 'none' }, expect: ['low-hp-cross', 'low-hp-state'] },
+        { atMs: 2000, facts: { hp: 18, gold: 900, objective: 'none' }, expect: [] },
+        { atMs: 3000, facts: { hp: 60, gold: 1450, objective: 'none' }, expect: ['big-moment'] },
+        { atMs: 3500, facts: { hp: 60, gold: 1450, objective: 'none' }, expect: [] },
+        { atMs: 3750, facts: { hp: 60, gold: 1200, objective: 'none' }, expect: [] },
+        { atMs: 4000, facts: { hp: 60, gold: null, objective: 'dragon' }, expect: ['big-moment'] },
+      ],
+    }],
+  })
+  const trace = replayModule(leaguePlan)
+  assert.equal(trace.length, 7)
+  assert.ok(trace.every((s) => s.ok), JSON.stringify(trace))
 })
 
 test('askDirect supports between-game lobby chat, persona injection within 2048 chars, and silent summaries', async () => {
@@ -717,28 +756,28 @@ test('offlineRuleLines speaks the matched rule sampleLine directly when running 
 })
 
 test('proactive: rules suppresses board headline calls even with an insight analyzer and respects short rule ttlMs', async () => {
-  const bgDoc = JSON.parse(readFileSync('examples/match/battlegrounds.heymod', 'utf8'))
-  bgDoc.recipe.proactive = 'rules'
-  bgDoc.recipe.rules = [{
+  const doc = JSON.parse(readFileSync('examples/match/match.heymod', 'utf8'))
+  doc.recipe.proactive = 'rules'
+  doc.recipe.rules = [{
     id: 'short-rule',
-    all: [{ field: 'phase', op: 'changed' }, { field: 'phase', op: 'eq', value: 'combat' }],
+    all: [{ field: 'phase', op: 'changed' }, { field: 'phase', op: 'eq', value: 'round' }],
     frequency: 'oncePerRun',
     ttlMs: 2000,
-    sampleLine: 'Combat starting!',
+    sampleLine: 'Round starting!',
   }]
-  bgDoc.examples = [{
-    name: 'Combat',
+  doc.examples = [{
+    name: 'Round',
     steps: [
-      { atMs: 0, facts: { phase: 'recruit', hp: 30, turn: 1 }, expect: [] },
-      { atMs: 1000, facts: { phase: 'combat', hp: 30, turn: 1 }, expect: ['short-rule'] },
+      { atMs: 0, facts: { phase: 'prep', hp: 30, turn: 1 }, expect: [] },
+      { atMs: 1000, facts: { phase: 'round', hp: 30, turn: 1 }, expect: ['short-rule'] },
     ],
   }]
-  const plan = compileModule(bgDoc)
+  const plan = compileModule(doc)
   let clock = 0
   const timers: { at: number; run: () => void; cancelled?: boolean }[] = []
   const jobs: { job: AdviserJob; finish: (text: string) => void }[] = []
   const run = createModuleRun({
-    plan, installationId: 'bg', runId: 'bg-rules', source: 'Power.log', sourceId: 's', generation: 1,
+    plan, installationId: 'm1', runId: 'm-rules', source: 'Connector', sourceId: 's', generation: 1,
     input: 'window', mode: 'company', goal: '', now: () => clock, changed() {}, allowed: () => true,
     externalAdviser: true,
     insight: () => ({ headline: 'Always has a board headline', notes: [], answer: () => undefined }),
@@ -762,15 +801,15 @@ test('proactive: rules suppresses board headline calls even with an insight anal
     },
   })
 
-  // Recruit frame has a board headline but matches no rule -> MUST NOT call external adviser.
+  // Prep frame has a board headline but matches no rule -> MUST NOT call external adviser.
   clock = 1000
-  run.receive({ runId: 'bg-rules', sourceId: 's', generation: 1, sequence: 1, atMs: 1000, facts: { phase: 'recruit', hp: 30, turn: 1 } })
+  run.receive({ runId: 'm-rules', sourceId: 's', generation: 1, sequence: 1, atMs: 1000, facts: { phase: 'prep', hp: 30, turn: 1 } })
   await flush()
   assert.equal(jobs.length, 0)
 
-  // Combat frame matches the 2-second rule -> exactly 1 adviser call with remainingMs <= 2000.
+  // Round frame matches the 2-second rule -> exactly 1 adviser call with remainingMs <= 2000.
   clock = 2000
-  run.receive({ runId: 'bg-rules', sourceId: 's', generation: 1, sequence: 2, atMs: 2000, facts: { phase: 'combat', hp: 30, turn: 1 } })
+  run.receive({ runId: 'm-rules', sourceId: 's', generation: 1, sequence: 2, atMs: 2000, facts: { phase: 'round', hp: 30, turn: 1 } })
   await flush()
   assert.equal(jobs.length, 1)
   assert.ok(jobs[0].job.remainingMs <= 2000)

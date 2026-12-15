@@ -1,7 +1,7 @@
 /**
  * Activity Focus Mode controller for the desktop companion.
  *
- * When a game/activity module (such as Hearthstone Battlegrounds) is running:
+ * When an activity module is running:
  * - Auto-enters Focus Mode and pauses redundant Continuous Screen Watch.
  * - Routes chat, Live Talk, and name-addressed Listen-in questions directly to
  *   the module's connected adviser (Codex / Claude Code / BYOK) as her single
@@ -93,7 +93,7 @@ export function buildDeterministicMatchSummary(
   const bits: string[] = [];
   const used = new Set<string>(['phase']);
   if (facts.turn) { bits.push(`Turn ${facts.turn}`); used.add('turn'); }
-  if (facts.tier) { bits.push(`Tavern Tier ${facts.tier}`); used.add('tier'); }
+  if (facts.tier) { bits.push(`Tier ${facts.tier}`); used.add('tier'); }
   if (facts.hp) { bits.push(`${facts.hp} HP`); used.add('hp'); }
   if (facts.players) { bits.push(`${facts.players} players left`); used.add('players'); }
   for (const [key, val] of Object.entries(facts)) {
@@ -102,10 +102,7 @@ export function buildDeterministicMatchSummary(
     used.add(key);
   }
   const parts = [`Session: ${title}${bits.length ? ` (${bits.join(', ')})` : ''}.`];
-  const warband = state?.rows?.warband?.filter(Boolean).slice(0, 7) ?? [];
-  if (warband.length) {
-    parts.push(`Final warband: ${warband.join(', ')}.`);
-  } else if (state?.rows) {
+  if (state?.rows) {
     const firstRow = Object.entries(state.rows).find(([, items]) => items.some(Boolean));
     if (firstRow) {
       const [rowName, items] = firstRow;

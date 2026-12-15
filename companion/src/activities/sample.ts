@@ -29,12 +29,13 @@ export function sampleAnswer(plan: ModulePlan, job: AdviserJob, ruleId?: string)
   if (!why && !relevant.length && !/\b(what|how many|where|which)\b/.test(q)) {
     return insufficient('This scripted replay can explain a moment, a visible field, a slot or your goal.')
   }
-  const fields = why && rule ? rule.all.map(p => p.field) : relevant.length ? relevant : Object.keys(job.facts)
+  const rulePredicates = rule ? [...(rule.all ?? []), ...(rule.any ?? [])] : []
+  const fields = why && rule ? rulePredicates.map(p => p.field) : relevant.length ? relevant : Object.keys(job.facts)
   const details = [...new Set(fields)].map(key => {
     const label = key.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_]/g, ' ').toLowerCase()
     const value = job.facts[key]
     if (value == null) return 'I couldn’t read ' + label
-    if (why && rule?.all.some(p => p.field === key && p.op === 'crossDownTo')) {
+    if (why && rulePredicates.some(p => p.field === key && (p.op === 'crossDownTo' || p.op === 'crossBelow'))) {
       return 'we were down to ' + value + ' ' + label
     }
     return label + ' stood at ' + value

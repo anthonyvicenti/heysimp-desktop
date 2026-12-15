@@ -1,8 +1,8 @@
 {
   "format": "heysimp.module",
   "version": 2,
-  "publisherId": "example.studio",
-  "moduleId": "battlegrounds",
+  "publisherId": "example.arena",
+  "moduleId": "match",
   "edition": "1.1.0",
   "hostVersions": [
     2
@@ -11,7 +11,7 @@
     "activity"
   ],
   "remix": "with-credit",
-  "title": "Battlegrounds · Top four",
+  "title": "Arena Match · Top four",
   "summary": "Celebrate reaching the final four in an invented recording, then wait for questions.",
   "recipe": {
     "reader": {
@@ -25,8 +25,8 @@
         "phase": {
           "type": "choice",
           "values": [
-            "recruit",
-            "combat",
+            "prep",
+            "round",
             "choice",
             "end"
           ]
@@ -50,32 +50,30 @@
       "rows": [
         {
           "id": "shop",
-          "when": "recruit",
-          "hint": "Tavern offers in upper row"
+          "when": "prep",
+          "hint": "Available items in upper row"
         },
         {
-          "id": "warband",
-          "when": "recruit",
-          "hint": "Your minions beneath the shop"
+          "id": "squad",
+          "when": "prep",
+          "hint": "Your lineup beneath the shop"
         },
         {
           "id": "hand",
-          "when": "recruit",
-          "hint": "Cards along the bottom"
+          "when": "prep",
+          "hint": "Reserve items along the bottom"
         },
         {
           "id": "opponent",
-          "when": "combat",
+          "when": "round",
           "hint": "Opponent's row above yours"
         }
       ]
     },
-    "context": "Use only the chosen recording. During Recruit, keep the shop, warband and hand separate. An unreadable slot still counts. Keep the last Recruit board through Combat, but treat the upper row as the opponent. Do not infer a purchase, sale or triple from a new position. Cite a permitted source and matching patch before discussing card strength. Otherwise explain what you saw.",
+    "context": "Use only the chosen recording. During Prep, keep the shop, squad and hand separate. An unreadable slot still counts. Keep the last Prep board through Round, but treat the upper row as the opponent. Do not infer a purchase, sale or upgrade from a new position. Cite a permitted source before discussing item strength. Otherwise explain what you saw.",
     "feedback": "Celebrate the first time four players remain. Keep it brief and wait for questions.",
     "references": [
-      "battlegrounds.cards",
-      "battlegrounds.patch",
-      "battlegrounds.trends"
+      "arena.guide"
     ],
     "rules": [
       {
@@ -100,13 +98,13 @@
         {
           "atMs": 0,
           "facts": {
-            "phase": "recruit",
+            "phase": "prep",
             "players": 4,
             "hp": 5,
             "armor": 0
           },
           "rows": {
-            "warband": [
+            "squad": [
               "Elm",
               null,
               "Oak"
@@ -117,7 +115,7 @@
         {
           "atMs": 1000,
           "facts": {
-            "phase": "combat",
+            "phase": "round",
             "players": 4,
             "hp": 5,
             "armor": 0
@@ -132,13 +130,13 @@
         {
           "atMs": 2000,
           "facts": {
-            "phase": "recruit",
+            "phase": "prep",
             "players": 2,
             "hp": 1,
             "armor": 0
           },
           "rows": {
-            "warband": [
+            "squad": [
               "Elm",
               null,
               "Oak"
@@ -149,13 +147,13 @@
         {
           "atMs": 3000,
           "facts": {
-            "phase": "recruit",
+            "phase": "prep",
             "players": 2,
             "hp": 1,
             "armor": 0
           },
           "rows": {
-            "warband": [
+            "squad": [
               "Elm",
               null,
               "Oak"
@@ -171,13 +169,13 @@
         {
           "atMs": 0,
           "facts": {
-            "phase": "recruit",
+            "phase": "prep",
             "players": 3,
             "hp": 6,
             "armor": 0
           },
           "rows": {
-            "warband": [
+            "squad": [
               "Elm",
               null,
               "Oak"
@@ -188,13 +186,13 @@
         {
           "atMs": 800,
           "facts": {
-            "phase": "recruit",
+            "phase": "prep",
             "players": 2,
             "hp": null,
             "armor": 0
           },
           "rows": {
-            "warband": [
+            "squad": [
               "Elm",
               null,
               "Oak"
@@ -205,13 +203,13 @@
         {
           "atMs": 1800,
           "facts": {
-            "phase": "recruit",
+            "phase": "prep",
             "players": 2,
             "hp": 1,
             "armor": 0
           },
           "rows": {
-            "warband": [
+            "squad": [
               "Elm",
               null,
               "Oak"
@@ -222,13 +220,13 @@
         {
           "atMs": 2600,
           "facts": {
-            "phase": "recruit",
+            "phase": "prep",
             "players": 2,
             "hp": 1,
             "armor": 0
           },
           "rows": {
-            "warband": [
+            "squad": [
               "Elm",
               null,
               "Oak"
@@ -244,7 +242,7 @@
         {
           "atMs": 0,
           "facts": {
-            "phase": "recruit",
+            "phase": "prep",
             "players": 5,
             "hp": 8,
             "armor": 0
@@ -254,7 +252,7 @@
               "Beech",
               "Pine"
             ],
-            "warband": [
+            "squad": [
               "Elm",
               null,
               "Oak"
@@ -266,7 +264,7 @@
         {
           "atMs": 1000,
           "facts": {
-            "phase": "recruit",
+            "phase": "prep",
             "players": 4,
             "hp": 4,
             "armor": 0
@@ -276,7 +274,7 @@
               "Elm",
               "Elm"
             ],
-            "warband": [
+            "squad": [
               "Elm",
               null,
               "Oak"
@@ -290,13 +288,13 @@
         {
           "atMs": 2200,
           "facts": {
-            "phase": "recruit",
+            "phase": "prep",
             "players": 2,
             "hp": 4,
             "armor": 0
           },
           "rows": {
-            "warband": [
+            "squad": [
               "Elm",
               null,
               "Oak"
@@ -307,13 +305,13 @@
         {
           "atMs": 3100,
           "facts": {
-            "phase": "recruit",
+            "phase": "prep",
             "players": 2,
             "hp": 1,
             "armor": 0
           },
           "rows": {
-            "warband": [
+            "squad": [
               "Elm",
               null,
               "Oak"
@@ -330,7 +328,7 @@
           "atMs": 0,
           "facts": {
             "players": 5,
-            "phase": "recruit"
+            "phase": "prep"
           },
           "expect": []
         },
@@ -338,7 +336,7 @@
           "atMs": 1000,
           "facts": {
             "players": null,
-            "phase": "recruit"
+            "phase": "prep"
           },
           "expect": []
         },
@@ -346,7 +344,7 @@
           "atMs": 2000,
           "facts": {
             "players": 4,
-            "phase": "recruit"
+            "phase": "prep"
           },
           "expect": [
             "top-four"
@@ -356,7 +354,7 @@
           "atMs": 3000,
           "facts": {
             "players": 4,
-            "phase": "recruit"
+            "phase": "prep"
           },
           "expect": []
         }

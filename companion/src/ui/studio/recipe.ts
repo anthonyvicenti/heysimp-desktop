@@ -1,6 +1,5 @@
 import type { WorkingCopy, Field, Condition } from '../../studio/index.ts'
 import { addDropExample, defaultValue, nextName, removeField, removeRule, renameField } from '../../studio/index.ts'
-import { referenceIds } from '../../packs/schema.ts'
 import type { Form } from './form.ts'
 
 export function overview(work: WorkingCopy, f: Form) {
@@ -89,20 +88,25 @@ export function observations(work: WorkingCopy, f: Form) {
   if (rows.length < 8) root.append(modify('Add row', () => {
     reader.rows = [...rows, { id: nextName('row', rows.map(r => r.id)), hint: 'Read from left to right.' }]
   }, 'add-row'))
-  root.append(el('h3', 'Optional references'), el('p', 'A source must be available and current before supporting a claim.'))
-  const labels = ['Battlegrounds card text', 'Battlegrounds patch notes', 'Battlegrounds trends']
-  referenceIds.forEach((id, index) => {
-    const refs = recipe.references ?? []
-    root.append(toggle(labels[index], 'recipe.references.' + index, refs.includes(id),
-      value => recipe.references = value ? [...refs, id] : refs.filter(ref => ref !== id)))
-  })
+  root.append(
+    el('h3', 'Optional references'),
+    el('p', 'Namespaced reference keys (for example studio.guide), one per line. A source must be available before supporting a claim.'),
+    text('Reference keys', 'recipe.references', (recipe.references ?? []).join('\n'), value => {
+      const next = value.split('\n').map(v => v.trim()).filter(Boolean)
+      if (next.length) recipe.references = next
+      else delete recipe.references
+    }, 600),
+  )
   return root
 }
 
+const numericOps = new Set(['gt', 'gte', 'lt', 'lte', 'crossDownTo', 'crossBelow', 'crossAbove'])
 function condition(field: string, spec: Field, op: string): Condition {
   const value = defaultValue(spec)
-  if (op === 'eq') return { field, op, value }
-  if ((op === 'gt' || op === 'crossDownTo') && typeof value === 'number') return { field, op, value }
+  if (op === 'eq' || op === 'neq') return { field, op, value }
+  if (numericOps.has(op) && typeof value === 'number') {
+    return { field, op: op as 'gt' | 'gte' | 'lt' | 'lte' | 'crossDownTo' | 'crossBelow' | 'crossAbove', value }
+  }
   return { field, op: 'changed' }
 }
 
@@ -111,7 +115,10 @@ export function rules(work: WorkingCopy, f: Form, example: (n: number) => void) 
   const root = el('section')
   const { reader, rules } = work.recipe
   const { fields } = reader
-  root.append(el('h2', 'Choose a moment'), el('p', 'All conditions must be true. An unknown reading waits for confirmation.'))
+  root.append(
+    el('h2', 'Choose a moment'),
+    el('p', 'Match all listed conditions, any alternative condition, or both. An unknown reading waits for confirmation.'),
+  )
   rules.forEach((rule, i) => {
     const path = 'recipe.rules[' + i + ']'
     const box = el('fieldset')
@@ -122,29 +129,67 @@ export function rules(work: WorkingCopy, f: Form, example: (n: number) => void) 
       }
       rule.id = id
     }, 64, true))
-    rule.all.forEach((p, j) => {
-      const spec = fields[p.field]
-      const key = path + '.all[' + j + ']'
-      const ops: Record<string, string> = { changed: 'Changes', eq: 'Equals' }
-      if (spec && 'min' in spec) Object.assign(ops, { gt: 'Greater than', crossDownTo: 'Drops to exactly' })
-      const row = grid(
-        select(j ? 'And' : 'When', key + '.field', p.field, Object.fromEntries(Object.keys(fields).map(k => [k, k])),
-          field => rule.all[j] = condition(field, fields[field], p.op)),
-        select('Change', key + '.op', p.op, ops, op => rule.all[j] = condition(p.field, spec, op)))
-      if (p.op !== 'changed') row.append(scalar('Value', key + '.value', p.value, spec,
-        value => p.value = value ?? '', false))
-      box.append(row)
-      if (rule.all.length > 1) box.append(modify('Remove condition', () => rule.all.splice(j, 1), key + '.remove'))
-      if (p.op === 'crossDownTo') {
-        box.append(modify('Add a test drop', () => {
-          addDropExample(work, i, j)
-          example(work.examples.length - 1)
-        }, key + '.drop'), el('small', 'For a top-four finish, set the value to 4 and test a drop from 5 to 4.'))
-      }
-    })
-    if (rule.all.length < 8) box.append(modify('Add condition', () => {
+    const allList = rule.all ?? []
+    const anyList = rule.any ?? []
+    const totalConditions = allList.length + anyList.length
+    const drawBranch = (branch: 'all' | 'any', items: readonly Condition[]) => {
+      items.forEach((p, j) => {
+        const spec = fields[p.field]
+        const key = `${path}.${branch}[${j}]`
+        const ops: Record<string, string> = { changed: 'Changes', eq: 'Equals', neq: 'Does not equal' }
+        if (spec && 'min' in spec) {
+          Object.assign(ops, {
+            gt: 'Greater than',
+            gte: 'At least',
+            lt: 'Less than',
+            lte: 'At most',
+            crossBelow: 'Crosses below',
+            crossAbove: 'Crosses above',
+            crossDownTo: 'Drops to exactly',
+          })
+        }
+        const label = branch === 'all'
+          ? (j ? 'And' : 'When')
+          : (j ? 'Or' : (allList.length ? 'And any of' : 'When any of'))
+        const row = grid(
+          select(label, key + '.field', p.field, Object.fromEntries(Object.keys(fields).map(k => [k, k])),
+            field => {
+              const target = rule[branch]
+              if (target) target[j] = condition(field, fields[field], p.op)
+            }),
+          select('Change', key + '.op', p.op, ops, op => {
+            const target = rule[branch]
+            if (target) target[j] = condition(p.field, spec, op)
+          }))
+        if (p.op !== 'changed') row.append(scalar('Value', key + '.value', p.value, spec,
+          value => { p.value = value ?? '' }, false))
+        box.append(row)
+        if (totalConditions > 1) {
+          box.append(modify('Remove condition', () => {
+            const target = rule[branch]
+            if (!target) return
+            target.splice(j, 1)
+            if (target.length === 0) delete rule[branch]
+          }, key + '.remove'))
+        }
+        if (p.op === 'crossDownTo' || p.op === 'crossBelow') {
+          box.append(modify('Add a test drop', () => {
+            addDropExample(work, i, j, branch)
+            example(work.examples.length - 1)
+          }, key + '.drop'), el('small', 'Generates a replay testing a drop across this threshold.'))
+        }
+      })
+    }
+    drawBranch('all', allList)
+    drawBranch('any', anyList)
+    if (allList.length < 8) box.append(modify('Add condition', () => {
+      if (!rule.all) rule.all = []
       rule.all.push({ field: Object.keys(fields)[0], op: 'changed' })
     }, path + '.add'))
+    if (anyList.length < 8) box.append(modify('Add alternative', () => {
+      if (!rule.any) rule.any = []
+      rule.any.push({ field: Object.keys(fields)[0], op: 'changed' })
+    }, path + '.addAny'))
     box.append(text('Sample caption', path + '.sampleLine', rule.sampleLine, value => rule.sampleLine = value, 240),
       grid(select('Frequency', path + '.frequency', rule.frequency, { oncePerRun: 'Once per run', perOccurrence: 'Each occurrence' },
         value => {

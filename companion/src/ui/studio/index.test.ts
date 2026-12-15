@@ -13,7 +13,7 @@ function mount(t: TestContext) {
   const root = doc.querySelector('main')!
   const pending: ModuleDraft[] = []
   const commands: string[] = []
-  let current = { ...remixDraft(compileModule(readFileSync('examples/match/battlegrounds.heymod')).document,
+  let current = { ...remixDraft(compileModule(readFileSync('examples/match/match.heymod')).document,
     'digest', 'fresh'), revision: 1 }
   const studio = Studio(root, { save(draft) { pending.push(draft) },
     command(kind, draft) { assert.deepEqual(draft, current); commands.push(kind) } })
@@ -101,4 +101,45 @@ test('an invalid value cannot overwrite the saved draft, and the repair link fin
   assert.deepEqual(commands, [])
   button('Discard unsaved changes').click()
   assert.equal(input('recipe.rules[0].all[0].value').value, '2')
+})
+
+test('opening Rules on a valid any-only rule preserves validity and keeps Export enabled without edits', t => {
+  const { window } = new JSDOM('<main></main>')
+  const doc = window.document
+  const root = doc.querySelector('main')!
+  const base = compileModule(readFileSync('examples/match/match.heymod')).document
+  const anyDoc = compileModule({
+    ...base,
+    recipe: {
+      ...base.recipe,
+      rules: [{
+        id: 'urgent-phase',
+        any: [
+          { field: 'phase', op: 'eq', value: 'choice' },
+          { field: 'hp', op: 'lt', value: 10 },
+        ],
+        frequency: 'oncePerRun',
+        ttlMs: 5000,
+        sampleLine: 'Big moment!',
+      }],
+    },
+    examples: [{
+      name: 'Any match',
+      steps: [
+        { atMs: 0, facts: { phase: 'prep', players: 4, hp: 20, armor: 0 }, expect: [] },
+        { atMs: 1000, facts: { phase: 'prep', players: 4, hp: 5, armor: 0 }, expect: ['urgent-phase'] },
+      ],
+    }],
+  }).document
+  const current = { ...remixDraft(anyDoc, 'digest', 'any-only'), revision: 1 }
+  const studio = Studio(root, { save() {}, command() {} })
+  t.after(() => { studio.dispose(); window.close() })
+  studio.update(current)
+  const button = (name: string) => [...root.querySelectorAll('button')].find(b => b.textContent === name)!
+  assert.equal(button('Export file').disabled, false)
+  button('Rules').click()
+  assert.equal(button('Export file').disabled, false)
+  button('Try a replay').click()
+  assert.equal(button('Export file').disabled, false)
+  assert.match(root.textContent!, /All 2 steps match/)
 })

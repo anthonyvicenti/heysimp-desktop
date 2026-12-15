@@ -3,7 +3,7 @@
  * active game/activity module.
  *
  * - `moduleContextSection` gives `core.reply` only a tiny 1–2 line awareness
- *   summary (no raw shop/warband/hand/notes dump, no split-brain strategy
+ *   summary (no raw row/notes dump, no split-brain strategy
  *   contradictions, minimal tokens).
  * - `looksLikeModuleQuestion` + `formatModuleAskNote` route live strategy or
  *   module questions from chat / Live Talk directly to the active module's
@@ -20,7 +20,7 @@ export interface ModuleAskResult {
   adviser?: string;
 }
 
-const PRIORITY_FACT_KEYS = ['phase', 'turn', 'tier', 'gold', 'levelCost', 'hp', 'players'] as const;
+const PRIORITY_FACT_KEYS = ['phase', 'status', 'step', 'round', 'turn', 'score', 'hp', 'level'] as const;
 const MAX_SLIM_FACTS = 8;
 
 /** Tiny awareness-only ContextSection for casual banter (no raw rows or reference notes). */
@@ -70,16 +70,16 @@ export function moduleContextSection(state: ModuleOverlayView | null): ContextSe
 }
 
 const STRATEGY_PATTERNS = [
-  /\b(should|do|shall|can)\s+(i|we)\s+(level|upgrade|buy|sell|roll|refresh|freeze|pick|take|play|keep|hold|pivot|triple|stay|skip|push|recall|contest|gank|ban|draft|add|swap|substitute)\b/i,
-  /\b(what(?:'s| is)?\s+(?:the\s+)?(?:play|move|pick|call|best\s+(?:play|move|pick|card|option)))\b/i,
-  /\b(which\s+(?:one|card|minion|spell|hero|trinket|reward|quest|offer|option|item|champ(?:ion)?))\b/i,
+  /\b(should|do|shall|can)\s+(i|we)\s+(level|upgrade|buy|sell|roll|refresh|freeze|pick|take|play|keep|hold|pivot|stay|skip|push|recall|contest|gank|ban|draft|add|swap|substitute)\b/i,
+  /\b(what(?:'s| is)?\s+(?:the\s+)?(?:play|move|pick|call|best\s+(?:play|move|pick|option|step)))\b/i,
+  /\b(which\s+(?:one|option|item|choice|pick|reward|offer|route|build|step))\b/i,
   /\b(who\s+(?:wins|looks\s+ahead|is\s+ahead|is\s+stronger)|am\s+i\s+(?:ahead|behind|strong|weak|winning|losing)|are\s+we\s+(?:ahead|behind|winning|losing|strong|weak))\b/i,
-  /\b(how(?:'s| is| do you feel about| are you feeling about| are we doing in)|what do you think (?:of|about))\s+(?:this\s+|the\s+|my\s+|our\s+)?(?:game|match|run|round|board|build|comp|shop|lobby|turn|spot|position)\b/i,
-  /\b(how(?:'s| is)\s+(?:it|this|the game|my game|my run|the match|my board|my build)\s+(?:going|looking)|how\s+(?:am i|are we)\s+(?:doing|looking))\b/i,
+  /\b(how(?:'s| is| do you feel about| are you feeling about| are we doing in)|what do you think (?:of|about))\s+(?:this\s+|the\s+|my\s+|our\s+)?(?:game|match|run|round|board|build|comp|session|turn|spot|position|project)\b/i,
+  /\b(how(?:'s| is)\s+(?:it|this|the game|my game|my run|the match|my board|my build|this session)\s+(?:going|looking)|how\s+(?:am i|are we)\s+(?:doing|looking))\b/i,
   /\b(do we|do i)\s+(?:win|lose|have a shot|look good|look strong|survive)\b/i,
   /\b(what\s+does\s+.{1,40}\s+do|how\s+does\s+.{1,40}\s+work)\b/i,
-  /\b(my\s+(?:board|warband|shop|hand|gold|tier|build|comp|health|hp)|the\s+(?:board|shop|lobby|tavern|opponent|rivals?)|rival\s+tiers?|level\s+cost|hero\s+power|tavern\s+tier|discover)\b/i,
-  /\b(what(?:'s| is)\s+on\s+(?:my|the)\s+(?:board|shop)|can\s+you\s+see\s+(?:my|the)\s+(?:board|game|shop|cards))\b/i,
+  /\b(my\s+(?:board|build|comp|health|hp|score|progress)|the\s+(?:board|opponent|rivals?|score))\b/i,
+  /\b(what(?:'s| is)\s+on\s+(?:my|the)\s+(?:board|screen)|can\s+you\s+see\s+(?:my|the)\s+(?:board|game|screen|app))\b/i,
 ];
 
 /** Whether a chat or Live Talk turn is asking a question for the active module's adviser. */
@@ -88,7 +88,7 @@ export function looksLikeModuleQuestion(message: string, state: ModuleOverlayVie
   const text = message.trim();
   if (!text || text.length > 400) return false;
   if (STRATEGY_PATTERNS.some((pattern) => pattern.test(text))) return true;
-  // Also match direct mentions of active row or fact keys (e.g. "choices", "warband", "technique", "score") paired with a question.
+  // Also match direct mentions of active row or fact keys (e.g. "choices", "squad", "technique", "score") paired with a question.
   if (text.includes('?') || /^(what|which|who|should|how|can|do)\b/i.test(text)) {
     const lower = text.toLowerCase();
     for (const key of [...Object.keys(state.rows), ...Object.keys(state.facts)]) {

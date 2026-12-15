@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import { adviserPrompt } from './adviserPrompt.ts'
 import { accountAdviser, byokAdviser, normalizeByokConfig, type AccountChatFn, type ByokConfig, type ByokSummary } from './byok.ts'
 import type { ByokStore } from './byokStore.ts'
@@ -11,27 +9,15 @@ import type { BrowserWindow, NativeImage } from 'electron'
 import { type AdviserConnection, type Client, openAdviser } from '../advisers/index.ts'
 import { captureSupport, listWindowTitles, matchTargetWindows, pickWindow, type WindowSelection } from '../capture/index.ts'
 import { cropImage, ollamaVision } from '../vision/index.ts'
-import { boardInsight, supportsBoard } from '../battlegrounds/analysis.ts'
-import { lobbyReader } from '../battlegrounds/lobby.ts'
-import {
-  ensureHearthstoneClientConfig,
-  ensureHearthstoneLogConfig,
-  findHearthstoneLogsDir,
-  hearthstoneClientConfigPath,
-  inspectHearthstoneLogConfig,
-  watchPowerLog,
-} from '../battlegrounds/powerLogWatcher.ts'
-import { boardPrompt, inspectBoard } from '../battlegrounds/vision.ts'
-import { createBoardWorker } from '../battlegrounds/workerClient.ts'
 import { decideActivityRoute } from '../policy/activity.ts'
 import { activityVoice } from '../voices/activity.ts'
 import type {
   ActivityRoute,
   AdviserPort,
-  Candidate,
   Character,
   DeviceTransport,
   PlaybackEvent,
+  ReaderSetting,
   Voice,
 } from '../contracts/index.ts'
 import type { LiveView, LiveAction } from '../contracts/live.ts'
@@ -39,6 +25,27 @@ import { createModuleRun, type DesktopPersona, type ModuleRunOptions } from '../
 import type { localServices } from './local.ts'
 import type { Files } from './files.ts'
 import { readModuleFile } from './modules.ts'
+
+function sanitizeConnectorConfig(
+  specs: readonly ReaderSetting[] | undefined,
+  supplied: Readonly<Record<string, boolean | string>> | undefined,
+): Record<string, boolean | string> {
+  const out: Record<string, boolean | string> = {}
+  if (!specs?.length) return out
+  for (const spec of specs) {
+    const raw = supplied && Object.hasOwn(supplied, spec.id) ? supplied[spec.id] : undefined
+    if (spec.type === 'boolean') {
+      out[spec.id] = typeof raw === 'boolean' ? raw : (spec.default ?? false)
+    } else if (spec.type === 'choice') {
+      out[spec.id] = typeof raw === 'string' && spec.values.includes(raw)
+        ? raw
+        : (spec.default ?? spec.values[0] ?? '')
+    } else {
+      out[spec.id] = typeof raw === 'string' ? raw.slice(0, 240) : (spec.default ?? '')
+    }
+  }
+  return out
+}
 
 export type Equipment = { electron: typeof import('electron'); distDir: string }
 export interface ActivityTools {
@@ -51,7 +58,7 @@ export interface ActivityTools {
   hasDesktopVoice?(): boolean
   desktopCharacter?(): DesktopPersona | null
   lastMatchSummary?(scope?: { installationId: string; offline: boolean; destination: string }): string | undefined
-  connectorFor?(installationId: string, qualifiedId: string): InstalledConnector | undefined
+  connectorFor?(installationId: string, qualifiedId: string, expectedDigest?: string): InstalledConnector | undefined
   accountChat?(): { label: string; chat: AccountChatFn } | null
   byokStore?: ByokStore
   character(): Character
@@ -154,19 +161,13 @@ export function prepareActivity(
   const { title, recipe } = plan.document
   const { access } = plan
   const target = recipe.reader.target
-  const battlegrounds = supportsBoard(plan)
   const controller = new AbortController()
   const { signal } = controller
   let waiting = false
   let message: string | undefined
   let models: string[] = []
   let detectedWindows: string[] = []
-  let powerLogFound = false
-  let powerLogConfigured = false
-  let powerLogOptIn = false
-  let usePowerLog = false
   let useConnector = false
-  let powerLogHandle: ReturnType<typeof watchPowerLog> | undefined
   let connectorHandle: ConnectorHandle | undefined
   let latestExtraContext = ''
   let latestConnectorNotes: string[] = []
@@ -191,13 +192,6 @@ export function prepareActivity(
     }
   }
   async function scanTargetWindows() {
-    if (battlegrounds) {
-      const logsDir = findHearthstoneLogsDir()
-      const clientCfgPath = hearthstoneClientConfigPath(logsDir)
-      powerLogFound = Boolean(logsDir)
-      const status = inspectHearthstoneLogConfig(undefined, clientCfgPath)
-      powerLogConfigured = status.configured
-    }
     if (!equipment || !target?.windows?.length || !support().available) {
       detectedWindows = []
       return
@@ -217,8 +211,6 @@ export function prepareActivity(
   let voice: Voice | undefined
   let count = 0
   let framesRead = 0
-  let missedReads = 0
-  let hadBoard = false
   let expiresAt = 0
   let persistent = false
   let unlimited = false
@@ -265,14 +257,6 @@ export function prepareActivity(
       title,
       mode: selectedMode(),
       moduleId: plan.qualifiedId,
-      builtInReader: battlegrounds,
-      ...(battlegrounds && {
-        powerLog: {
-          logsFound: powerLogFound,
-          configured: powerLogConfigured,
-          needsConfig: !powerLogConfigured,
-        },
-      }),
       ...(access.inputs.includes('connector') && conn && {
         connector: {
           available: true,
@@ -280,6 +264,7 @@ export function prepareActivity(
           sha256: conn.sha256,
           ...(conn.source ? { source: conn.source } : {}),
         },
+        ...(recipe.reader.settings?.length ? { connectorSettings: recipe.reader.settings } : {}),
       }),
       ...(acct ? { account: { available: true, label: acct.label } } : {}),
       ...(savedByok ? { savedByok } : {}),
@@ -322,8 +307,6 @@ export function prepareActivity(
   function release() {
     clearTimeout(timeout)
     controller.abort()
-    powerLogHandle?.stop()
-    powerLogHandle = undefined
     connectorHandle?.stop()
     connectorHandle = undefined
     selection?.stop()
@@ -375,7 +358,7 @@ export function prepareActivity(
     ]
     if (key.input !== 'sample') {
       routes.push({ operation: 'capture', destination: device, fields: [key.input] })
-      if (!usePowerLog && !useConnector) routes.push({ operation: 'images', destination: reader, fields: ['pixels'] })
+      if (!useConnector) routes.push({ operation: 'images', destination: reader, fields: ['pixels'] })
     }
     if (!agent && (accountChoice || byokChoice || key.model) && key.persona) {
       const personaFields = ['name', 'role', 'personality']
@@ -420,7 +403,7 @@ export function prepareActivity(
   async function act(action: LiveAction) {
     if (waiting || signal.aborted || chosen) return
     const mode = selectedMode()
-    if (['check', 'choose', 'refreshWindows', 'enablePowerLog'].includes(action.type) && !mode) return
+    if (['check', 'choose', 'refreshWindows'].includes(action.type) && !mode) return
     const setupSignal = choice ? AbortSignal.any([signal, choice.controller.signal]) : signal
     message = undefined
     waiting = true
@@ -479,29 +462,6 @@ export function prepareActivity(
         case 'refreshWindows':
           await scanTargetWindows()
           return
-        case 'enablePowerLog': {
-          if (!battlegrounds) return
-          const logsDir = findHearthstoneLogsDir()
-          const clientCfgPath = hearthstoneClientConfigPath(logsDir)
-          powerLogFound = Boolean(logsDir)
-          const logCfg = ensureHearthstoneLogConfig()
-          const clientCfg = ensureHearthstoneClientConfig(clientCfgPath)
-          const status = inspectHearthstoneLogConfig(undefined, clientCfgPath)
-          powerLogConfigured = status.configured
-          powerLogOptIn = true
-          if (logCfg.changed || clientCfg.changed) {
-            const edits = [
-              logCfg.changed ? 'log.config ([Power])' : '',
-              clientCfg.changed ? 'client.config (FileSizeLimit.Int=-1)' : '',
-            ].filter(Boolean).join(' and ')
-            message = `Enabled Hearthstone Power.log in ${edits} — restart Hearthstone once if it is already open.`
-          } else if (status.configured) {
-            message = 'Hearthstone Power.log is already configured.'
-          } else {
-            message = 'Could not update Hearthstone log settings automatically. You can still watch the window instead.'
-          }
-          return
-        }
         case 'confirm':
           if (choice || !agent) return
           if (pendingPeer() !== action.peer) {
@@ -518,11 +478,9 @@ export function prepareActivity(
           models = found.writers.filter((w) => w.availability.status === 'ready').map((w) => w.model)
           message = models.length
             ? 'For pictures or windows, choose a model that can read images.'
-            : battlegrounds
-              ? 'No compatible local model found. The built-in reader can still read your board.'
-              : (agent || choice?.provider === 'byok') && access.inputs.includes('sample')
-                ? 'No compatible local model found. Start an Ollama vision model to read windows or screenshots.'
-                : 'No compatible local model found. Start a vision model in Ollama or go back and try a replay.'
+            : (agent || choice?.provider === 'byok') && access.inputs.includes('sample')
+              ? 'No compatible local model found. Start an Ollama vision model to read windows or screenshots.'
+              : 'No compatible local model found. Start a vision model in Ollama or go back and try a replay.'
           return
         }
         case 'copyPrompt':
@@ -580,14 +538,12 @@ export function prepareActivity(
           if (!access.inputs.includes(action.input)) throw Error()
           const byokChoice = choice?.provider === 'byok' ? choice : undefined
           const accountChoice = choice?.provider === 'account' ? choice : undefined
-          const powerLogSelected = battlegrounds && action.input === 'window' && action.source === 'powerlog'
           const connectorSelected = action.input === 'connector'
           if (connectorSelected && !moduleConnector()) {
             message = 'No verified connector script is installed for this module.'
             return
           }
-          const builtIn = (battlegrounds && action.input !== 'sample' && (action.model === '' || powerLogSelected)) || connectorSelected
-          if (!builtIn && (action.input !== 'sample' || (!agent && !byokChoice && !accountChoice))) {
+          if (!connectorSelected && (action.input !== 'sample' || (!agent && !byokChoice && !accountChoice))) {
             if (!models.includes(action.model)) throw Error()
             const found = await local.checkText(setupSignal)
             if (!selectedMode()) return
@@ -599,11 +555,8 @@ export function prepareActivity(
             message = 'This voice is unavailable. Choose a voice on this PC or continue with captions.'
             return
           }
-          usePowerLog = false
           useConnector = false
-          if (powerLogSelected) {
-            usePowerLog = true
-          } else if (connectorSelected) {
+          if (connectorSelected) {
             useConnector = true
           } else if (action.input === 'window') {
             if (!equipment || !tools.window || !support().available) throw Error()
@@ -627,16 +580,17 @@ export function prepareActivity(
           message = undefined
           declare(action)
           chosen = action
+          const sessionMinutes = recipe.sessionMinutes ?? 30
+          const replyCap = Math.max(60, Math.round(sessionMinutes * 2))
+          const offlineUnlimited = useConnector && !action.model && !agent && !byokChoice && !accountChoice
           return {
             runId,
             installationId,
             input: action.input,
             mode: agentState()?.request?.mode ?? ('company' as const),
-            source: usePowerLog
-              ? 'Hearthstone · Game Log (Power.log)'
-              : useConnector
-                ? `${target?.name || title} · ${moduleConnector()?.label || 'Connector'}`
-                : (selection?.label ?? (image ? 'Selected screenshot' : title + ' · Sample replay')),
+            source: useConnector
+              ? `${target?.name || title} · ${moduleConnector()?.label || 'Connector'}`
+              : (selection?.label ?? (image ? 'Selected screenshot' : title + ' · Sample replay')),
             muted: !voice && (choice?.provider === 'local' || !tools.hasDesktopVoice?.()),
             status: 'pending' as const,
             routes,
@@ -648,23 +602,18 @@ export function prepareActivity(
                 : byokChoice
                   ? 'Replies use your API key (' + byokChoice.summary.model + ' at ' + byokChoice.summary.host + '). Provider API rates apply. No HeySimp credits.'
                   : useConnector ? 'Runs the verified local connector script on this PC with no external AI charges.'
-                  : builtIn ? 'Built-in board reader and offline card guide. No AI charges.'
                   : 'Your local model runs on this PC. No AI charges.') +
               (voice?.route.destination.kind === 'remote' ? ' Your voice provider may charge separately.' : '') +
               (agentState()?.persistent
-                ? (usePowerLog || useConnector
+                ? (useConnector
                     ? ' Live connector reading lasts until you press Stop or your agent disconnects.'
                     : ' Access to this window lasts until you press Stop or your agent disconnects.')
-                : ' Up to 30 minutes' + (action.input === 'sample' || usePowerLog || useConnector ? '' : ', 180 changed frames') + ' and 60 replies.') +
+                : offlineUnlimited
+                  ? ' Runs locally on this PC until you press Stop.'
+                  : ` Up to ${sessionMinutes} minutes` + (action.input === 'sample' || useConnector ? '' : ', 180 changed frames') + ` and ${replyCap} replies.`) +
               (useConnector
                 ? ' Executes the installed connector script (' + (moduleConnector()?.label ?? 'connector') + ', SHA-256 verified) with host secrets scrubbed from its environment. Zero screen capture.'
-                : ' No game controls.' +
-                  (usePowerLog
-                    ? ' Reads Hearthstone\'s local Power.log file on this PC (board, Hero, Hero Power, Trinkets, Spells). Zero screen capture.'
-                    : battlegrounds && action.input !== 'sample'
-                      ? ' This PC estimates visible trades and ranks offers. Unreadable cards may need correction.' : '')) +
-              (battlegrounds && action.input === 'image'
-                ? ' Only screenshots you choose. Start with your warband, then add a Discover screenshot.' : '') +
+                : ' No game controls.') +
               (voice ? ' Speech uses your selected voice.' : ' Captions only.'),
           }
         }
@@ -692,20 +641,18 @@ export function prepareActivity(
 
   function begin(mode: ModuleRunOptions['mode'], goal: string, releasePin: () => void) {
     if (!chosen || approved || !selectedMode()) throw Error('Review this activity again.')
-    const { input, model, persona } = chosen
+    const { input, model, persona, settings: suppliedSettings } = chosen
     const sourceId = selection?.sourceId ?? randomUUID()
     const source = { runId, sourceId, generation }
     persistent = agentState()?.persistent === true
     const byokChoice = choice?.provider === 'byok' ? choice : undefined
     const accountChoice = choice?.provider === 'account' ? choice : undefined
-    const board = battlegrounds && input !== 'sample'
-    unlimited = persistent || (board && !model && !agent && !byokChoice && !accountChoice)
-    if (!unlimited) expiresAt = now() + 1800000
+    const sessionMinutes = recipe.sessionMinutes ?? 30
+    const sessionMs = sessionMinutes * 60_000
+    const replyCap = Math.max(60, Math.round(sessionMinutes * 2))
+    unlimited = persistent || (useConnector && !model && !agent && !byokChoice && !accountChoice)
+    if (!unlimited) expiresAt = now() + sessionMs
     approved = true
-    // A continuous capture may show several rivals leveling in succession.
-    // Separately chosen pictures each need their own lobby evidence.
-    const notices = board && input === 'window' && !usePowerLog ? lobbyReader() : undefined
-    const boardWorker = board && !usePowerLog ? createBoardWorker(equipment?.distDir) : undefined
     const effectiveCharacter = (): Character => {
       const base = tools.character()
       const desk = tools.desktopCharacter?.()
@@ -746,27 +693,17 @@ export function prepareActivity(
     const active = createModuleRun({
       ...settings,
       sourceId,
-      source: usePowerLog
-        ? 'Hearthstone · Game Log (Power.log)'
-        : useConnector
-          ? `${target?.name || title} · ${moduleConnector()?.label || 'Connector'}`
-          : (selection?.label ?? (image ? 'Selected screenshot' : title + ' · Sample replay')),
+      source: useConnector
+        ? `${target?.name || title} · ${moduleConnector()?.label || 'Connector'}`
+        : (selection?.label ?? (image ? 'Selected screenshot' : title + ' · Sample replay')),
       input,
       mode,
       goal,
-      resetReader: () => {
-        notices?.clear()
-        boardWorker?.clear()
-      },
       now,
       changed,
       allowed,
-      insight: board ? (snapshot, recent) => {
-        const info = boardInsight(snapshot, recent)
-        return (agent || byokChoice || accountChoice) ? { ...info, answer: () => undefined } : info
-      } : undefined,
-      extraContext: usePowerLog || useConnector ? () => latestExtraContext : undefined,
-      extraNotes: usePowerLog || useConnector ? () => latestConnectorNotes : undefined,
+      extraContext: useConnector ? () => latestExtraContext : undefined,
+      extraNotes: useConnector ? () => latestConnectorNotes : undefined,
       persona: persona
         ? () => (allowed('persona', ['name', 'role', 'personality']) ? (tools.desktopCharacter?.() ?? null) : null)
         : undefined,
@@ -775,7 +712,7 @@ export function prepareActivity(
         offline: choice?.provider === 'local',
         destination: agent ? agent.args[1] : accountChoice ? 'heysimp' : byokChoice ? 'api:' + byokChoice.summary.host : 'local',
       }),
-      replyLimit: persistent ? undefined : 60,
+      replyLimit: unlimited ? undefined : replyCap,
       untilDisconnect: persistent ? signal : undefined,
       externalAdviser: !!(agent || byokChoice || accountChoice),
       offlineRuleLines: !adviser,
@@ -786,9 +723,7 @@ export function prepareActivity(
             protocol: 1, runId, jobId: job.jobId, snapshotId: job.snapshotId, revision: job.revision,
             questionId: job.kind === 'question' ? job.questionId : undefined,
             kind: job.kind === 'question' ? 'insufficient' : 'answer',
-            text: battlegrounds
-              ? 'Ask who looks ahead, what a card does, which offer to take or when to level.'
-              : 'No AI adviser is connected. Connect an AI or local Ollama model to ask open questions.',
+            text: 'No AI adviser is connected. Connect an AI or local Ollama model to ask open questions.',
           }
         },
       },
@@ -805,13 +740,11 @@ export function prepareActivity(
           },
         }),
       release() {
-        notices?.clear()
-        boardWorker?.dispose()
         releasePin()
         return release()
       },
     })
-    if (!unlimited) timeout = setTimeout(() => lost('Activity time limit reached.'), 1800000)
+    if (!unlimited) timeout = setTimeout(() => lost('Activity time limit reached.'), sessionMs)
     function start() {
       if (input === 'sample') return
       if (useConnector) {
@@ -827,13 +760,12 @@ export function prepareActivity(
           runId,
           sourceId,
           generation,
+          config: sanitizeConnectorConfig(recipe.reader.settings, suppliedSettings),
           now,
           allowed: canReadConn,
           deliver(candidate, meta) {
             if (!canReadConn()) return
             framesRead++
-            hadBoard = true
-            missedReads = 0
             paused = false
             latestExtraContext = meta.extraContext ?? ''
             latestConnectorNotes = meta.notes ?? []
@@ -861,141 +793,25 @@ export function prepareActivity(
         })
         return
       }
-      if (usePowerLog) {
-        const canReadLog = () => allowed('capture', [input])
-        const connectorScript = moduleConnector()?.path
-          ?? (equipment?.distDir ? join(equipment.distDir, 'battlegrounds-connector.cjs') : '')
-        // Only run an external Power.log connector when Hearthstone logging is already configured or explicitly opted in,
-        // so legacy connector builds can never silently modify log.config / client.config without user consent.
-        if (connectorScript && existsSync(connectorScript) && (powerLogOptIn || powerLogConfigured)) {
-          connectorHandle = startConnector({
-            scriptPath: connectorScript,
-            runId,
-            sourceId,
-            generation,
-            config: { autoConfigure: powerLogOptIn },
-            now,
-            allowed: canReadLog,
-            deliver(candidate, meta) {
-              if (!canReadLog()) return
-              framesRead++
-              hadBoard = true
-              missedReads = 0
-              paused = false
-              latestExtraContext = meta.extraContext ?? ''
-              latestConnectorNotes = meta.notes ?? []
-              active.receive(candidate)
-            },
-            status(nextMessage) {
-              if (message !== nextMessage) {
-                message = nextMessage
-                changed()
-              }
-            },
-            stale(staleMessage) {
-              message = staleMessage
-              active.pause()
-              changed()
-            },
-            onExit(code, detail) {
-              if (!signal.aborted && active.view().status === 'running') {
-                message = code === 0
-                  ? 'Connector stopped.'
-                  : `Connector exited unexpectedly (code ${code ?? 'unknown'})${detail ? `: ${detail}` : ''}.`
-                changed()
-              }
-            },
-          })
-          return
-        }
-        powerLogHandle = watchPowerLog({
-          runId,
-          sourceId,
-          generation,
-          autoConfigure: powerLogOptIn,
-          now,
-          allowed: canReadLog,
-          deliver(candidate, extraContext) {
-            if (!canReadLog()) return
-            framesRead++
-            hadBoard = true
-            missedReads = 0
-            paused = false
-            latestExtraContext = extraContext
-            active.receive(candidate)
-          },
-          status(nextMessage) {
-            if (message !== nextMessage) {
-              message = nextMessage
-              changed()
-            }
-          },
-        })
-        return
-      }
       const canRead = () => allowed('capture', [input]) && allowed('images', ['pixels'])
-      const reader = model ? ollamaVision({ source, model, transport: local.ollama, allowed: canRead,
-        ...(board && { timeoutMs: 7800, fastPrompt: boardPrompt }) }) : undefined
+      const reader = model ? ollamaVision({ source, model, transport: local.ollama, allowed: canRead }) : undefined
       const read = async (
         frame: import('../contracts/modules.ts').SourceFrame,
         picture: NativeImage,
         abort: AbortSignal,
-        previewStill?: (local: Candidate) => void,
       ) => {
         if (!canRead() || (!unlimited && ++count > 180)) {
           lost('Image limit reached. Start a fresh review.')
           return
         }
-        if (board) {
-          framesRead++
-          const candidate = await inspectBoard(frame, picture, recipe.reader, abort, reader, previewStill, notices, boardWorker)
-          if (abort.aborted || !canRead()) return
-          if (!candidate) {
-            if (input === 'image') {
-              if (!paused) {
-                paused = true
-                message = 'No clear board. Show the full board or select a local vision model for more layouts.'
-                active.pause()
-              }
-            } else {
-              // On live window capture, menus, hero select, loading screens, and animations
-              // are normal. Keep the last board reading in context instead of wiping history.
-              missedReads++
-              if (missedReads >= 3) {
-                const nextMessage = hadBoard
-                  ? 'Menu or transition — keeping your last board in context.'
-                  : 'In menu, hero select, or lobby — waiting for a Battlegrounds board.'
-                if (message !== nextMessage) {
-                  message = nextMessage
-                  changed()
-                }
-              } else if (framesRead === 1) {
-                changed()
-              }
-            }
-          } else {
-            hadBoard = true
-            missedReads = 0
-            paused = false
-            message = undefined
-          }
-          return candidate
-        }
         framesRead++
         if (!reader) throw Error('Select a reader.')
         const result = await reader.read(frame, cropImage(picture), recipe.reader, abort)
-        // Keep the identity attached to its own slot. Do not materialize a
-        // guessed name or expose image coordinates to an adviser.
         const positions = result.positions
         const rows = Object.fromEntries(
           Object.entries(positions).map(([id, slots]) => [
             id,
-            slots.map((slot) => {
-              if (!slot.name) return null
-              const stats = slot.attack != null && slot.health != null ? ' ' + slot.attack + '/' + slot.health : ''
-              const visible = (slot.golden ? 'Golden ' : '') + slot.name + stats
-              return visible.length <= 120 ? visible : slot.name
-            }),
+            slots.map((slot) => slot.name),
           ]),
         )
         return { ...frame, facts: result.facts, confidence: result.confidence, rows }
@@ -1004,7 +820,6 @@ export function prepareActivity(
         selection.start({
           runId,
           generation,
-          animatedBoard: board,
           now,
           allowed: canRead,
           read,
@@ -1027,36 +842,16 @@ export function prepareActivity(
           try {
             const selected = first ?? await pickPicture(canRead)
             if (!selected || !canRead() || active.view().panel) return
-            let preview: ReturnType<typeof active.view> | undefined
-            const result = await read({ ...source, sequence: ++sequence, atMs: now() }, selected, signal, local => {
-              if (!canRead()) return
-              paused = false
-              message = undefined
-              active.receive(local)
-              preview = active.view()
-            })
+            const result = await read({ ...source, sequence: ++sequence, atMs: now() }, selected, signal)
             if (!result || !canRead()) return
-            if (!preview) active.receive(result)
-            else {
-              // Never replace a correction or an answer the player asked for
-              // while optional model details were still being read.
-              const view = active.view()
-              if (!view.panel && preview.snapshot?.revision === view.snapshot?.revision && preview.caption === view.caption)
-                active.receive({ ...result, sequence: ++sequence })
-            }
+            active.receive(result)
           } catch {
-            if (!board) lost('Picture unreadable. Choose a model with image support or try a replay.')
-            else if (canRead()) {
-              paused = true
-              message = 'Picture unreadable. Choose a clear screenshot or check the selected vision model.'
-              active.pause()
-            }
+            lost('Picture unreadable. Choose a model with image support or try a replay.')
           } finally {
             waiting = false
             if (!signal.aborted) changed()
           }
         }
-        if (board) nextPicture = () => show()
         void show(picture)
       }
     }

@@ -31,6 +31,8 @@ export interface StagedConnector {
   readonly sha256: string
   readonly source: string
   readonly devSourceDir?: string
+  readonly manifestDigest?: string
+  readonly originRepo?: string
 }
 
 export interface LocalFolderModule {
@@ -156,29 +158,167 @@ export function readLocalModuleFolder(folder: string): LocalFolderModule {
   return { heymodBytes, ...(connector ? { connector } : {}) }
 }
 
+type DirState =
+  | {
+      readonly status: 'ok'
+      readonly ext: '.cjs' | '.mjs'
+      readonly bytes: Buffer
+      readonly metaRaw: Buffer
+      readonly connector: InstalledConnector
+      readonly manifestDigest?: string
+      readonly originRepo?: string
+    }
+  | {
+      readonly status: 'none'
+      readonly raw: Buffer
+      readonly manifestDigest?: string
+      readonly originRepo?: string
+    }
+  | { readonly status: 'missing' }
+  | { readonly status: 'damaged'; readonly reason: string }
+
+interface DirSnapshot {
+  readonly existed: boolean
+  readonly meta?: Buffer
+  readonly cjs?: Buffer
+  readonly mjs?: Buffer
+  readonly none?: Buffer
+}
+
+function readDirState(dir: string): DirState {
+  if (!existsSync(dir)) return { status: 'missing' }
+  const nonePath = join(dir, 'none.json')
+  const metaPath = join(dir, 'meta.json')
+  const cjsPath = join(dir, 'connector.cjs')
+  const mjsPath = join(dir, 'connector.mjs')
+  const hasNone = existsSync(nonePath)
+  const hasMeta = existsSync(metaPath)
+  const hasScript = existsSync(cjsPath) || existsSync(mjsPath)
+
+  if (hasNone && hasMeta) {
+    return { status: 'damaged', reason: 'Connector metadata is ambiguous.' }
+  }
+  if (hasNone) {
+    try {
+      const raw = readFileSync(nonePath)
+      const parsed = JSON.parse(raw.toString('utf8')) as {
+        none?: unknown
+        manifestDigest?: unknown
+        originRepo?: unknown
+      }
+      if (!parsed || typeof parsed !== 'object' || parsed.none !== true) {
+        return { status: 'damaged', reason: 'Data-only marker is damaged.' }
+      }
+      return {
+        status: 'none',
+        raw,
+        ...(typeof parsed.manifestDigest === 'string' && parsed.manifestDigest ? { manifestDigest: parsed.manifestDigest } : {}),
+        ...(typeof parsed.originRepo === 'string' && parsed.originRepo ? { originRepo: parsed.originRepo } : {}),
+      }
+    } catch {
+      return { status: 'damaged', reason: 'Data-only marker is damaged.' }
+    }
+  }
+  if (hasMeta) {
+    let metaRaw: Buffer
+    let meta: {
+      name?: unknown
+      source?: unknown
+      sha256?: unknown
+      ext?: unknown
+      devSourceDir?: unknown
+      manifestDigest?: unknown
+      originRepo?: unknown
+    }
+    try {
+      metaRaw = readFileSync(metaPath)
+      meta = JSON.parse(metaRaw.toString('utf8')) as typeof meta
+    } catch {
+      return { status: 'damaged', reason: 'Connector metadata is damaged.' }
+    }
+    const ext = meta.ext === '.mjs' ? '.mjs' : '.cjs'
+    const scriptPath = join(dir, `connector${ext}`)
+    if (!existsSync(scriptPath) || !statSync(scriptPath).isFile()) {
+      return { status: 'damaged', reason: 'Connector script file is missing.' }
+    }
+    const bytes = readFileSync(scriptPath)
+    const actualSha = connectorSha256(bytes)
+    if (typeof meta.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(meta.sha256) || actualSha !== meta.sha256.toLowerCase()) {
+      return { status: 'damaged', reason: 'Connector script failed integrity check.' }
+    }
+    return {
+      status: 'ok',
+      ext,
+      bytes,
+      metaRaw,
+      connector: {
+        path: scriptPath,
+        label: typeof meta.name === 'string' && meta.name ? meta.name : `connector${ext}`,
+        size: bytes.byteLength,
+        sha256: actualSha,
+        ...(typeof meta.source === 'string' && meta.source ? { source: meta.source } : {}),
+        ...(typeof meta.devSourceDir === 'string' && meta.devSourceDir ? { devSourceDir: meta.devSourceDir } : {}),
+      },
+      ...(typeof meta.manifestDigest === 'string' && meta.manifestDigest ? { manifestDigest: meta.manifestDigest } : {}),
+      ...(typeof meta.originRepo === 'string' && meta.originRepo ? { originRepo: meta.originRepo } : {}),
+    }
+  }
+  if (hasScript) {
+    return { status: 'damaged', reason: 'Connector metadata is missing.' }
+  }
+  return { status: 'missing' }
+}
+
+function snapshotDir(dir: string): DirSnapshot {
+  if (!existsSync(dir)) return { existed: false }
+  return {
+    existed: true,
+    meta: existsSync(join(dir, 'meta.json')) ? readFileSync(join(dir, 'meta.json')) : undefined,
+    cjs: existsSync(join(dir, 'connector.cjs')) ? readFileSync(join(dir, 'connector.cjs')) : undefined,
+    mjs: existsSync(join(dir, 'connector.mjs')) ? readFileSync(join(dir, 'connector.mjs')) : undefined,
+    none: existsSync(join(dir, 'none.json')) ? readFileSync(join(dir, 'none.json')) : undefined,
+  }
+}
+
+function restoreDir(dir: string, snap: DirSnapshot): void {
+  if (!snap.existed) {
+    rmSync(dir, { recursive: true, force: true })
+    return
+  }
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (snap.meta) writeFileSync(join(dir, 'meta.json'), snap.meta, { mode: 0o600 })
+  else rmSync(join(dir, 'meta.json'), { force: true })
+  if (snap.cjs) writeFileSync(join(dir, 'connector.cjs'), snap.cjs, { mode: 0o600 })
+  else rmSync(join(dir, 'connector.cjs'), { force: true })
+  if (snap.mjs) writeFileSync(join(dir, 'connector.mjs'), snap.mjs, { mode: 0o600 })
+  else rmSync(join(dir, 'connector.mjs'), { force: true })
+  if (snap.none) writeFileSync(join(dir, 'none.json'), snap.none, { mode: 0o600 })
+  else rmSync(join(dir, 'none.json'), { force: true })
+}
+
 /** Persistent per-profile store for approved module connectors, with bundled starter fallback. */
 export function connectorStore(profileDir: string, distDir?: string) {
   const baseDir = join(profileDir, 'connectors')
 
   function backupCurrent(dir: string): void {
     const prevDir = join(dir, 'previous')
-    const metaPath = join(dir, 'meta.json')
-    if (!existsSync(metaPath)) {
-      // Mark that the previous edition had no installed connector so rollback removes the new one.
-      mkdirSync(prevDir, { recursive: true, mode: 0o700 })
-      writeFileSync(join(prevDir, 'none.json'), '{"none":true}\n', { mode: 0o600 })
+    const current = readDirState(dir)
+    if (current.status === 'damaged') {
+      // Current storage is incomplete or damaged: never keep an older backup posing as the current edition.
+      rmSync(prevDir, { recursive: true, force: true })
       return
     }
-    try {
-      const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as { ext?: string }
-      const ext = meta.ext === '.mjs' ? '.mjs' : '.cjs'
-      const scriptPath = join(dir, `connector${ext}`)
-      if (!existsSync(scriptPath)) return
-      rmSync(prevDir, { recursive: true, force: true })
-      mkdirSync(prevDir, { recursive: true, mode: 0o700 })
-      writeFileSync(join(prevDir, 'meta.json'), readFileSync(metaPath), { mode: 0o600 })
-      writeFileSync(join(prevDir, `connector${ext}`), readFileSync(scriptPath), { mode: 0o600 })
-    } catch { /* ignore */ }
+    rmSync(prevDir, { recursive: true, force: true })
+    mkdirSync(prevDir, { recursive: true, mode: 0o700 })
+    if (current.status === 'ok') {
+      writeFileSync(join(prevDir, `connector${current.ext}`), current.bytes, { mode: 0o600 })
+      writeFileSync(join(prevDir, 'meta.json'), current.metaRaw, { mode: 0o600 })
+    } else if (current.status === 'none') {
+      writeFileSync(join(prevDir, 'none.json'), current.raw, { mode: 0o600 })
+    } else {
+      // Mark that the previous edition had no installed connector so rollback removes the new one.
+      writeFileSync(join(prevDir, 'none.json'), '{"none":true}\n', { mode: 0o600 })
+    }
   }
 
   function stageSave(installationId: string, staged: StagedConnector): void {
@@ -207,8 +347,26 @@ export function connectorStore(profileDir: string, distDir?: string) {
         size: staged.bytes.byteLength,
         ext,
         ...(staged.devSourceDir ? { devSourceDir: staged.devSourceDir } : {}),
+        ...(staged.manifestDigest ? { manifestDigest: staged.manifestDigest } : {}),
+        ...(staged.originRepo ? { originRepo: staged.originRepo.toLowerCase() } : {}),
         installedAt: Date.now(),
       }, null, 2),
+      { mode: 0o600 },
+    )
+  }
+
+  function stageClear(installationId: string, opts?: { manifestDigest?: string; originRepo?: string }): void {
+    const dir = join(baseDir, safeId(installationId))
+    const stageDir = join(dir, 'staged')
+    rmSync(stageDir, { recursive: true, force: true })
+    mkdirSync(stageDir, { recursive: true, mode: 0o700 })
+    writeFileSync(
+      join(stageDir, 'none.json'),
+      JSON.stringify({
+        none: true,
+        ...(opts?.manifestDigest ? { manifestDigest: opts.manifestDigest } : {}),
+        ...(opts?.originRepo ? { originRepo: opts.originRepo.toLowerCase() } : {}),
+      }) + '\n',
       { mode: 0o600 },
     )
   }
@@ -218,63 +376,42 @@ export function connectorStore(profileDir: string, distDir?: string) {
     try { rmSync(stageDir, { recursive: true, force: true }) } catch { /* ignore */ }
   }
 
-  function commitStaged(installationId: string, preservePrevious = false): InstalledConnector {
+  function commitStaged(installationId: string, preservePrevious = false): InstalledConnector | undefined {
     const dir = join(baseDir, safeId(installationId))
     const stageDir = join(dir, 'staged')
-    const stagedMetaPath = join(stageDir, 'meta.json')
-    if (!existsSync(stagedMetaPath)) throw Error('Staged connector metadata is missing. Retry the update.')
-    const metaRaw = readFileSync(stagedMetaPath)
-    const meta = JSON.parse(metaRaw.toString('utf8')) as {
-      name: string
-      source?: string
-      sha256: string
-      size: number
-      ext: '.mjs' | '.cjs'
-      devSourceDir?: string
-    }
-    const ext = meta.ext === '.mjs' ? '.mjs' : '.cjs'
-    const stagedScript = join(stageDir, `connector${ext}`)
-    if (!existsSync(stagedScript) || !statSync(stagedScript).isFile()) {
-      throw Error('Staged connector file is missing. Retry the update.')
-    }
-    const bytes = readFileSync(stagedScript)
-    if (connectorSha256(bytes) !== meta.sha256) {
-      throw Error('Staged connector integrity check failed. Retry the update.')
+    const prevDir = join(dir, 'previous')
+    const staged = readDirState(stageDir)
+    if (staged.status !== 'ok' && staged.status !== 'none') {
+      throw Error('Staged connector is missing or damaged. Retry the update.')
     }
     mkdirSync(dir, { recursive: true, mode: 0o700 })
-    // Snapshot current state in memory before mutating disk so any unexpected write failure leaves current intact.
-    const priorMeta = existsSync(join(dir, 'meta.json')) ? readFileSync(join(dir, 'meta.json')) : undefined
-    const priorCjs = existsSync(join(dir, 'connector.cjs')) ? readFileSync(join(dir, 'connector.cjs')) : undefined
-    const priorMjs = existsSync(join(dir, 'connector.mjs')) ? readFileSync(join(dir, 'connector.mjs')) : undefined
-    const priorNone = existsSync(join(dir, 'none.json')) ? readFileSync(join(dir, 'none.json')) : undefined
+    // Snapshot both active and previous states in memory before mutating disk so any failure restores the exact prior pair.
+    const priorCurrent = snapshotDir(dir)
+    const priorPrev = snapshotDir(prevDir)
     try {
       if (preservePrevious) backupCurrent(dir)
-      const otherExt = ext === '.mjs' ? '.cjs' : '.mjs'
-      try { rmSync(join(dir, `connector${otherExt}`), { force: true }) } catch { /* ignore */ }
-      try { rmSync(join(dir, 'none.json'), { force: true }) } catch { /* ignore */ }
-      const scriptPath = join(dir, `connector${ext}`)
-      writeFileSync(scriptPath, bytes, { mode: 0o600 })
-      writeFileSync(join(dir, 'meta.json'), metaRaw, { mode: 0o600 })
-      try { rmSync(stageDir, { recursive: true, force: true }) } catch { /* ignore */ }
-      return {
-        path: scriptPath,
-        label: meta.name,
-        size: bytes.byteLength,
-        sha256: meta.sha256,
-        source: meta.source,
-        ...(meta.devSourceDir ? { devSourceDir: meta.devSourceDir } : {}),
+      if (staged.status === 'ok') {
+        const scriptPath = join(dir, `connector${staged.ext}`)
+        const otherExt = staged.ext === '.mjs' ? '.cjs' : '.mjs'
+        writeFileSync(scriptPath, staged.bytes, { mode: 0o600 })
+        writeFileSync(join(dir, 'meta.json'), staged.metaRaw, { mode: 0o600 })
+        try { rmSync(join(dir, `connector${otherExt}`), { force: true }) } catch { /* ignore */ }
+        try { rmSync(join(dir, 'none.json'), { force: true }) } catch { /* ignore */ }
+        if (staged.originRepo) setOriginRepo(installationId, staged.originRepo)
+        try { rmSync(stageDir, { recursive: true, force: true }) } catch { /* ignore */ }
+        return { ...staged.connector, path: scriptPath }
       }
+      writeFileSync(join(dir, 'none.json'), staged.raw, { mode: 0o600 })
+      for (const file of ['meta.json', 'connector.cjs', 'connector.mjs']) {
+        try { rmSync(join(dir, file), { force: true }) } catch { /* ignore */ }
+      }
+      if (staged.originRepo) setOriginRepo(installationId, staged.originRepo)
+      try { rmSync(stageDir, { recursive: true, force: true }) } catch { /* ignore */ }
+      return undefined
     } catch (err) {
-      // Restore prior active files if swapping failed mid-way.
       try {
-        if (priorMeta) writeFileSync(join(dir, 'meta.json'), priorMeta, { mode: 0o600 })
-        else rmSync(join(dir, 'meta.json'), { force: true })
-        if (priorCjs) writeFileSync(join(dir, 'connector.cjs'), priorCjs, { mode: 0o600 })
-        else rmSync(join(dir, 'connector.cjs'), { force: true })
-        if (priorMjs) writeFileSync(join(dir, 'connector.mjs'), priorMjs, { mode: 0o600 })
-        else rmSync(join(dir, 'connector.mjs'), { force: true })
-        if (priorNone) writeFileSync(join(dir, 'none.json'), priorNone, { mode: 0o600 })
-        else rmSync(join(dir, 'none.json'), { force: true })
+        restoreDir(dir, priorCurrent)
+        restoreDir(prevDir, priorPrev)
       } catch { /* best-effort restore */ }
       throw err
     }
@@ -283,90 +420,116 @@ export function connectorStore(profileDir: string, distDir?: string) {
   function save(installationId: string, staged: StagedConnector, preservePrevious = false): InstalledConnector {
     stageSave(installationId, staged)
     try {
-      return commitStaged(installationId, preservePrevious)
+      return commitStaged(installationId, preservePrevious)!
     } catch (err) {
       abortStaged(installationId)
       throw err
     }
   }
 
-  function clearCurrent(installationId: string, preservePrevious = false): void {
-    const dir = join(baseDir, safeId(installationId))
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    if (preservePrevious) backupCurrent(dir)
-    for (const file of ['meta.json', 'connector.cjs', 'connector.mjs']) {
-      try { rmSync(join(dir, file), { force: true }) } catch { /* ignore */ }
-    }
-    writeFileSync(join(dir, 'none.json'), '{"none":true}\n', { mode: 0o600 })
-  }
-
-  function peekPrevious(installationId: string): ConnectorInfo | undefined {
+  function clearCurrent(installationId: string, preservePrevious = false, manifestDigest?: string): void {
     const dir = join(baseDir, safeId(installationId))
     const prevDir = join(dir, 'previous')
-    if (existsSync(join(prevDir, 'none.json'))) return undefined
-    const prevMetaPath = join(prevDir, 'meta.json')
-    if (!existsSync(prevMetaPath)) {
-      // If current installation has a connector, a missing previous backup must refuse rollback instead of posing as data-only.
-      if (existsSync(join(dir, 'meta.json'))) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const priorCurrent = snapshotDir(dir)
+    const priorPrev = snapshotDir(prevDir)
+    try {
+      if (preservePrevious) backupCurrent(dir)
+      writeFileSync(
+        join(dir, 'none.json'),
+        JSON.stringify({
+          none: true,
+          ...(manifestDigest ? { manifestDigest } : {}),
+        }) + '\n',
+        { mode: 0o600 },
+      )
+      for (const file of ['meta.json', 'connector.cjs', 'connector.mjs']) {
+        try { rmSync(join(dir, file), { force: true }) } catch { /* ignore */ }
+      }
+      try { rmSync(join(dir, 'staged'), { recursive: true, force: true }) } catch { /* ignore */ }
+    } catch (err) {
+      try {
+        restoreDir(dir, priorCurrent)
+        restoreDir(prevDir, priorPrev)
+      } catch { /* best-effort restore */ }
+      throw err
+    }
+  }
+
+  function peekPrevious(
+    installationId: string,
+    expectedPreviousDigest?: string,
+    previousNeedsConnector?: boolean,
+  ): ConnectorInfo | undefined {
+    const dir = join(baseDir, safeId(installationId))
+    const prevDir = join(dir, 'previous')
+    const prev = readDirState(prevDir)
+    const current = readDirState(dir)
+    if (prev.status === 'damaged') {
+      throw Error('Previous connector backup is damaged. Cannot restore the earlier edition safely.')
+    }
+    if (prev.status === 'none') {
+      if (previousNeedsConnector) {
+        throw Error('Previous connector backup is missing. Cannot restore the earlier edition safely.')
+      }
+      if (expectedPreviousDigest && prev.manifestDigest && prev.manifestDigest !== expectedPreviousDigest) {
+        throw Error('Previous connector backup does not match the earlier edition. Cannot restore safely.')
+      }
+      return undefined
+    }
+    if (prev.status === 'missing') {
+      if (previousNeedsConnector || current.status !== 'missing' || existsSync(prevDir)) {
         throw Error('Previous connector backup is missing. Cannot restore the earlier edition safely.')
       }
       return undefined
     }
-    let meta: {
-      name?: string
-      source?: string
-      sha256?: string
-      ext?: string
-      devSourceDir?: string
-    }
-    try {
-      meta = JSON.parse(readFileSync(prevMetaPath, 'utf8')) as typeof meta
-    } catch {
-      throw Error('Previous connector metadata is damaged. Cannot restore the earlier edition safely.')
-    }
-    const ext = meta.ext === '.mjs' ? '.mjs' : '.cjs'
-    const prevScript = join(prevDir, `connector${ext}`)
-    if (!existsSync(prevScript) || !statSync(prevScript).isFile()) {
-      throw Error('Previous connector backup file is missing. Cannot restore the earlier edition safely.')
-    }
-    const bytes = readFileSync(prevScript)
-    const actualSha = connectorSha256(bytes)
-    if (typeof meta.sha256 === 'string' && meta.sha256.length === 64 && actualSha !== meta.sha256) {
-      throw Error('Previous connector backup failed integrity check. Cannot restore the earlier edition safely.')
+    if (expectedPreviousDigest && prev.manifestDigest && prev.manifestDigest !== expectedPreviousDigest) {
+      throw Error('Previous connector backup does not match the earlier edition. Cannot restore safely.')
     }
     return {
-      name: meta.name || `connector${ext}`,
-      size: bytes.byteLength,
-      sha256: actualSha,
-      ...(meta.source ? { source: meta.source } : {}),
-      ...(typeof meta.devSourceDir === 'string' && meta.devSourceDir ? { devFolder: true } : {}),
+      name: prev.connector.label,
+      size: prev.connector.size,
+      sha256: prev.connector.sha256,
+      ...(prev.connector.source ? { source: prev.connector.source } : {}),
+      ...(prev.connector.devSourceDir ? { devFolder: true } : {}),
     }
   }
 
-  function rollback(installationId: string): void {
+  function rollback(
+    installationId: string,
+    expectedPreviousDigest?: string,
+    previousNeedsConnector?: boolean,
+  ): void {
     const dir = join(baseDir, safeId(installationId))
     const prevDir = join(dir, 'previous')
-    // Validate backup completeness/integrity before mutating anything.
-    const verified = peekPrevious(installationId)
-    if (!verified) {
-      if (existsSync(join(prevDir, 'none.json'))) {
-        clearCurrent(installationId, false)
-        try { rmSync(prevDir, { recursive: true, force: true }) } catch { /* ignore */ }
-      }
-      return
+    // Validate backup completeness and manifest-digest binding before mutating anything.
+    peekPrevious(installationId, expectedPreviousDigest, previousNeedsConnector)
+    const prev = readDirState(prevDir)
+    if (prev.status === 'missing') return
+    if (prev.status === 'damaged') {
+      throw Error('Previous connector backup is damaged. Cannot restore the earlier edition safely.')
     }
-    const prevMetaPath = join(prevDir, 'meta.json')
-    const metaRaw = readFileSync(prevMetaPath)
-    const meta = JSON.parse(metaRaw.toString('utf8')) as { ext?: string }
-    const ext = meta.ext === '.mjs' ? '.mjs' : '.cjs'
-    const prevScript = join(prevDir, `connector${ext}`)
-    const bytes = readFileSync(prevScript)
-    const otherExt = ext === '.mjs' ? '.cjs' : '.mjs'
-    try { rmSync(join(dir, `connector${otherExt}`), { force: true }) } catch { /* ignore */ }
-    try { rmSync(join(dir, 'none.json'), { force: true }) } catch { /* ignore */ }
-    writeFileSync(join(dir, `connector${ext}`), bytes, { mode: 0o600 })
-    writeFileSync(join(dir, 'meta.json'), metaRaw, { mode: 0o600 })
-    try { rmSync(prevDir, { recursive: true, force: true }) } catch { /* ignore */ }
+    const priorCurrent = snapshotDir(dir)
+    try {
+      if (prev.status === 'none') {
+        writeFileSync(join(dir, 'none.json'), prev.raw, { mode: 0o600 })
+        for (const file of ['meta.json', 'connector.cjs', 'connector.mjs']) {
+          try { rmSync(join(dir, file), { force: true }) } catch { /* ignore */ }
+        }
+      } else {
+        const otherExt = prev.ext === '.mjs' ? '.cjs' : '.mjs'
+        writeFileSync(join(dir, `connector${prev.ext}`), prev.bytes, { mode: 0o600 })
+        writeFileSync(join(dir, 'meta.json'), prev.metaRaw, { mode: 0o600 })
+        try { rmSync(join(dir, `connector${otherExt}`), { force: true }) } catch { /* ignore */ }
+        try { rmSync(join(dir, 'none.json'), { force: true }) } catch { /* ignore */ }
+      }
+      try { rmSync(prevDir, { recursive: true, force: true }) } catch { /* ignore */ }
+    } catch (err) {
+      try {
+        restoreDir(dir, priorCurrent)
+      } catch { /* best-effort restore */ }
+      throw err
+    }
   }
 
   const originsPath = join(baseDir, 'origins.json')
@@ -407,46 +570,69 @@ export function connectorStore(profileDir: string, distDir?: string) {
     removeOriginRepo(installationId)
   }
 
-  function resolve(installationId: string, qualifiedId: string): InstalledConnector | undefined {
+  function resolve(
+    installationId: string,
+    qualifiedId: string,
+    expectedManifestDigest?: string,
+  ): InstalledConnector | undefined {
     const dir = join(baseDir, safeId(installationId))
-    if (existsSync(join(dir, 'none.json'))) return undefined
-    const metaPath = join(dir, 'meta.json')
-    if (existsSync(metaPath)) {
-      try {
-        const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as {
-          name?: string
-          source?: string
-          sha256?: string
-          size?: number
-          ext?: string
-          devSourceDir?: string
+    const stageDir = join(dir, 'staged')
+    const prevDir = join(dir, 'previous')
+
+    // Self-heal interrupted updates/rollbacks on reopen by reconciling against the committed SQLite manifest digest.
+    if (expectedManifestDigest && existsSync(dir)) {
+      if (existsSync(stageDir)) {
+        const staged = readDirState(stageDir)
+        if ((staged.status === 'ok' || staged.status === 'none') && staged.manifestDigest === expectedManifestDigest) {
+          const curBefore = readDirState(dir)
+          const preserve = (curBefore.status === 'ok' || curBefore.status === 'none')
+            && curBefore.manifestDigest !== expectedManifestDigest
+          try {
+            commitStaged(installationId, preserve)
+          } catch { /* fail closed below if recovery cannot write */ }
+        } else if (staged.status === 'damaged' || (staged.status !== 'missing' && staged.manifestDigest && staged.manifestDigest !== expectedManifestDigest)) {
+          abortStaged(installationId)
         }
-        const ext = meta.ext === '.mjs' ? '.mjs' : '.cjs'
-        const scriptPath = join(dir, `connector${ext}`)
-        if (existsSync(scriptPath) && statSync(scriptPath).isFile()) {
-          const bytes = readFileSync(scriptPath)
-          const actualSha = connectorSha256(bytes)
-          // Fail closed if the installed connector bytes were modified outside the review flow.
-          if (typeof meta.sha256 === 'string' && meta.sha256.length === 64 && actualSha !== meta.sha256) {
-            return undefined
-          }
-          return {
-            path: scriptPath,
-            label: meta.name || `connector${ext}`,
-            size: bytes.byteLength,
-            sha256: actualSha,
-            source: meta.source,
-            ...(typeof meta.devSourceDir === 'string' && meta.devSourceDir ? { devSourceDir: meta.devSourceDir } : {}),
+      }
+      if (existsSync(prevDir)) {
+        const curNow = readDirState(dir)
+        const curMatches = (curNow.status === 'ok' || curNow.status === 'none')
+          && curNow.manifestDigest === expectedManifestDigest
+        if (!curMatches) {
+          const prev = readDirState(prevDir)
+          if ((prev.status === 'ok' || prev.status === 'none') && prev.manifestDigest === expectedManifestDigest) {
+            try {
+              rollback(installationId, expectedManifestDigest)
+            } catch { /* fail closed below */ }
           }
         }
-      } catch { /* ignore corrupt meta */ }
+      }
+    }
+
+    const current = readDirState(dir)
+    if (current.status === 'ok') {
+      if (expectedManifestDigest && current.manifestDigest && current.manifestDigest !== expectedManifestDigest) {
+        return undefined
+      }
+      return current.connector
+    }
+    if (current.status === 'none' || current.status === 'damaged') {
+      // Explicit data-only edition or damaged per-profile storage must never silently fall back to distDir.
+      return undefined
     }
     if (distDir) {
       const startersPath = join(distDir, 'starters.json')
       if (existsSync(startersPath)) {
         try {
-          const starters = JSON.parse(readFileSync(startersPath, 'utf8')) as { id?: string; connector?: string; repo?: string }[]
-          const match = starters.find((s) => s.id === qualifiedId && typeof s.connector === 'string')
+          const starters = JSON.parse(readFileSync(startersPath, 'utf8')) as {
+            id?: string
+            replaces?: string[]
+            connector?: string
+            repo?: string
+          }[]
+          const match = starters.find(
+            (s) => (s.id === qualifiedId || s.replaces?.includes(qualifiedId)) && typeof s.connector === 'string',
+          )
           if (match?.connector) {
             const bundled = join(distDir, match.connector)
             if (existsSync(bundled) && statSync(bundled).isFile()) {
@@ -466,8 +652,43 @@ export function connectorStore(profileDir: string, distDir?: string) {
     return undefined
   }
 
+  /** Reconcile connector storage against committed SQLite installations on startup, cleaning orphan folders and origins. */
+  function reconcile(installed: readonly { installationId: string; qualifiedId: string; digest: string }[]): void {
+    const keepSafe = new Set<string>()
+    const keepIds = new Set<string>()
+    for (const item of installed) {
+      keepSafe.add(safeId(item.installationId))
+      keepIds.add(item.installationId)
+      resolve(item.installationId, item.qualifiedId, item.digest)
+    }
+    if (existsSync(baseDir)) {
+      try {
+        for (const entry of readdirSync(baseDir)) {
+          if (entry === 'origins.json') continue
+          if (!keepSafe.has(entry)) {
+            rmSync(join(baseDir, entry), { recursive: true, force: true })
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    if (existsSync(originsPath)) {
+      const origins = readOrigins()
+      let dirty = false
+      for (const id of Object.keys(origins)) {
+        if (!keepIds.has(id)) {
+          delete origins[id]
+          dirty = true
+        }
+      }
+      if (dirty) {
+        try { writeFileSync(originsPath, JSON.stringify(origins, null, 2), { mode: 0o600 }) } catch { /* ignore */ }
+      }
+    }
+  }
+
   return {
     stageSave,
+    stageClear,
     commitStaged,
     abortStaged,
     save,
@@ -476,6 +697,7 @@ export function connectorStore(profileDir: string, distDir?: string) {
     rollback,
     remove,
     resolve,
+    reconcile,
     setOriginRepo,
     getOriginRepo,
     removeOriginRepo,

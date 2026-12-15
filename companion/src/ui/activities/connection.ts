@@ -115,8 +115,8 @@ export function connectionStep(doc: Document) {
         local.append(action('Use this PC', () => ({ type: 'local' })))
         offline.append(
           el('h3', 'Stay offline'),
-          el('p', view.builtInReader
-            ? 'Use the built-in reader and offline guide—or a local Ollama model. No AI account needed.'
+          el('p', view.connector?.available
+            ? 'Run the local connector with scripted rule lines—or a local Ollama model. No AI account needed.'
             : 'Use a local Ollama model on this PC. For a model-free demo, go back and choose Try a replay.'),
           local,
         )

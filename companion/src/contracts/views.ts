@@ -59,7 +59,7 @@ export interface HostView {
   readonly catalog?: CatalogView
   readonly live?: LiveView
   readonly studio?: StudioView
-  readonly starters?: readonly { id: string; title: string; update?: boolean }[]
+  readonly starters?: readonly { id: string; title: string; update?: boolean; replaces?: readonly string[] }[]
   readonly modules?: ModulesView
   readonly characters?: readonly Character[]
   readonly savedCharacterId?: string

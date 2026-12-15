@@ -11,6 +11,14 @@ const desktop = existsSync(host) || existsSync('checks/text')
 await mkdir('dist', { recursive: true })
 await copyFile(base + '/base.css', 'dist/base.css')
 if (desktop) {
+  const desktopPkgPath = resolve('../desktop/package.json')
+  if (existsSync(desktopPkgPath) && existsSync('src/packs/schema.ts')) {
+    const desktopVersion = JSON.parse(readFileSync(desktopPkgPath, 'utf8')).version
+    const schemaMatch = /HOST_APP_VERSION\s*=\s*'([^']+)'/.exec(readFileSync('src/packs/schema.ts', 'utf8'))
+    if (schemaMatch && desktopVersion && schemaMatch[1] !== desktopVersion) {
+      throw Error(`HOST_APP_VERSION (${schemaMatch[1]}) in companion/src/packs/schema.ts does not match desktop/package.json (${desktopVersion}).`)
+    }
+  }
   await build({
     entryPoints: [host + '/main.ts', host + '/embedded.ts', host + '/preload.ts'],
     outdir: 'dist', outExtension: { '.js': '.cjs' },
@@ -21,7 +29,6 @@ if (desktop) {
     entryPoints: {
       'capture-preload': 'src/capture/capture-preload.ts',
       'agent-helper': 'agent-helper/main.ts',
-      'board-worker': 'src/battlegrounds/boardWorker.ts',
     },
     outdir: 'dist', outExtension: { '.js': '.cjs' },
     platform: 'node', target: 'node24', format: 'cjs', external: ['electron'], ...bundleOptions
@@ -41,7 +48,18 @@ if (desktop) {
       const sourceHeymod = usingExternal
         ? externalHeymod
         : (starter.fallbackHeymod && existsSync(starter.fallbackHeymod) ? resolve(starter.fallbackHeymod) : '')
-      if (!sourceHeymod) continue
+      if (!sourceHeymod) {
+        if (starter.repo) {
+          bundledStarters.push({
+            id: starter.id,
+            ...(Array.isArray(starter.replaces) && starter.replaces.length ? { replaces: starter.replaces } : {}),
+            title: starter.title,
+            repo: starter.repo,
+            ...(starter.edition ? { edition: starter.edition } : {}),
+          })
+        }
+        continue
+      }
       const parsedStarter = JSON.parse(readFileSync(sourceHeymod, 'utf8'))
       const actualId = parsedStarter.publisherId && parsedStarter.moduleId
         ? `${parsedStarter.publisherId}.${parsedStarter.moduleId}`
@@ -68,6 +86,7 @@ if (desktop) {
       }
       bundledStarters.push({
         id: actualId,
+        ...(Array.isArray(starter.replaces) && starter.replaces.length ? { replaces: starter.replaces } : {}),
         title: typeof parsedStarter.title === 'string' && parsedStarter.title ? parsedStarter.title : starter.title,
         repo: starter.repo,
         edition: actualEdition,
@@ -76,12 +95,16 @@ if (desktop) {
       })
     }
   } else {
-    await copyFile('examples/cooking/cooking.heymod', 'dist/cooking.heymod')
-    await copyFile('examples/match/battlegrounds.heymod', 'dist/battlegrounds.heymod')
-    bundledStarters.push(
-      { id: 'example.studio.battlegrounds', title: 'Battlegrounds', edition: '1.3.0', file: 'battlegrounds.heymod' },
-      { id: 'example.kitchen.cooking', title: 'Cooking together', edition: '1.0.0', file: 'cooking.heymod' },
-    )
+    if (existsSync('examples/cooking/cooking.heymod')) {
+      const parsed = JSON.parse(readFileSync('examples/cooking/cooking.heymod', 'utf8'))
+      await copyFile('examples/cooking/cooking.heymod', 'dist/cooking.heymod')
+      bundledStarters.push({
+        id: `${parsed.publisherId}.${parsed.moduleId}`,
+        title: parsed.title,
+        edition: parsed.edition,
+        file: 'cooking.heymod',
+      })
+    }
   }
   writeFileSync('dist/starters.json', JSON.stringify(bundledStarters, null, 2) + '\n', 'utf8')
   await build({

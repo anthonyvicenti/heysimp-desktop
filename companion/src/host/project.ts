@@ -106,7 +106,9 @@ function compare(before: ModulePlan, after: ModulePlan, trace: ReplayStep[]) {
   const describe = (doc: ModuleV2, id: string) => {
     const rule = doc.recipe.rules.find(rule => rule.id === id)
     if (!rule) return 'absent'
-    const conditions = rule.all.map(c => [c.field, c.op, 'value' in c ? c.value : ''].join(' ').trim()).join(' and ')
+    const allText = (rule.all ?? []).map(c => [c.field, c.op, 'value' in c ? c.value : ''].join(' ').trim()).join(' and ')
+    const anyText = (rule.any ?? []).map(c => [c.field, c.op, 'value' in c ? c.value : ''].join(' ').trim()).join(' or ')
+    const conditions = [allText, anyText ? `(${anyText})` : ''].filter(Boolean).join(' and ')
     return `${conditions} · ${rule.frequency} · ${rule.ttlMs} ms · cooldown ${rule.cooldownMs ?? 0} ms · ${rule.sampleLine}`
   }
   for (const id of ids) {

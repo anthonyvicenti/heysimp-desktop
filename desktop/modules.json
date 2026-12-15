@@ -1,21 +1,22 @@
 {
   "starters": [
     {
-      "id": "example.studio.battlegrounds",
+      "id": "heysimp.official.battlegrounds",
+      "replaces": ["example.studio.battlegrounds"],
       "title": "Battlegrounds",
       "repo": "anthonyvicenti/heysimp-battlegrounds",
       "localPath": "../heysimp-battlegrounds",
-      "edition": "1.5.1",
+      "edition": "2.0.0",
       "heymod": "dist/battlegrounds.heymod",
-      "fallbackHeymod": "examples/match/battlegrounds.heymod",
       "connector": "dist/battlegrounds-connector.cjs"
     },
     {
-      "id": "example.kitchen.cooking",
+      "id": "heysimp.official.cooking",
+      "replaces": ["example.kitchen.cooking"],
       "title": "Cooking together",
       "repo": "anthonyvicenti/heysimp-cooking",
       "localPath": "../heysimp-cooking",
-      "edition": "1.0.1",
+      "edition": "2.0.0",
       "heymod": "dist/cooking.heymod",
       "fallbackHeymod": "examples/cooking/cooking.heymod"
     }

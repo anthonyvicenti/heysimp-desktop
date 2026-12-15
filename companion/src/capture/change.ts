@@ -1,11 +1,9 @@
-import { countersDiffer, sampleCounters } from './tavern.ts'
-
 // Work on a tiny local sample. Never send the raw video or a stream of identical screenshots to a reader.
 export const sampleWidth = 96
 export const sampleHeight = 54
-type Sample = { colors: Uint8ClampedArray; width: number; height: number; counters?: ReturnType<typeof sampleCounters> }
+type Sample = { colors: Uint8ClampedArray; width: number; height: number }
 
-export function sampleVideo(rgba: Uint8ClampedArray, width: number, height: number, board: boolean): Sample {
+export function sampleVideo(rgba: Uint8ClampedArray, width: number, height: number, _animated = false): Sample {
   const colors = new Uint8ClampedArray(sampleWidth * sampleHeight * 4)
   for (let y = 0; y < sampleHeight; y++) {
     const row = Math.floor((y + .5) * height / sampleHeight) * width
@@ -17,7 +15,7 @@ export function sampleVideo(rgba: Uint8ClampedArray, width: number, height: numb
       colors[dst + 2] = rgba[src + 2]
     }
   }
-  return { colors, width, height, counters: board ? sampleCounters(rgba, width, height) : undefined }
+  return { colors, width, height }
 }
 
 function different(a: Sample, b: Sample, threshold = 18) {
@@ -57,33 +55,28 @@ export function stableChange() {
     lastMs = -Infinity
     since = 0
   }
-  function compare(frame: Sample, boardMs?: number) {
+  function compare(frame: Sample, animatedMs?: number) {
     if (blank(frame.colors)) {
       reset()
       return 'blank'
     }
-    // Let a large popup through immediately. Give small counter changes
-    // their own shorter interval, even when the general grid missed them.
-    const elapsed = boardMs == null ? Infinity : boardMs - lastMs
+    const elapsed = animatedMs == null ? Infinity : animatedMs - lastMs
     const small = last !== undefined && !different(last, frame, elapsed < 6000 ? 480 : 18)
-    // Short-lived upgrade bubbles can arrive before the counter cooldown
-    // ends. They still need two matching samples, like other small changes.
-    if (small && (boardMs == null || !countersDiffer(last?.counters, frame.counters, elapsed < 750))) {
+    if (small) {
       pending = undefined
       return 'unchanged'
     }
-    if (!pending || different(pending, frame, boardMs == null ? 18 : 360)
-      || (small && countersDiffer(pending.counters, frame.counters))) {
+    if (!pending || different(pending, frame, animatedMs == null ? 18 : 360)) {
       pending = frame
-      since = boardMs ?? 0
+      since = animatedMs ?? 0
       return 'settling'
     }
-    if (boardMs != null && different(pending, frame, 110) && boardMs - since < 1000) {
+    if (animatedMs != null && different(pending, frame, 110) && animatedMs - since < 1000) {
       pending = frame
       return 'settling'
     }
     last = frame
-    lastMs = boardMs ?? -Infinity
+    lastMs = animatedMs ?? -Infinity
     pending = undefined
     return 'changed'
   }

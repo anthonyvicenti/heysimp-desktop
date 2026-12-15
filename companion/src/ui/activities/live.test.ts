@@ -8,10 +8,10 @@ import { ModuleShelf } from '../library/modules.ts'
 const peer = 'aabbee14'
 const client = 'Codex'
 const pending = { client, status: 'pending', label: '', peer, request: { installationId: 'installed', mode: 'company' } } as const
-const hearthstone = {
-  name: 'Hearthstone',
-  windows: ['hearthstone'],
-  hint: 'Open Hearthstone in windowed or borderless mode so HeySimp can see the board.',
+const arenaTarget = {
+  name: 'Arena Match',
+  windows: ['arena'],
+  hint: 'Open Arena Match in windowed or borderless mode so HeySimp can see the board.',
 } as const
 
 function mount(t: TestContext, localOnly = true) {
@@ -27,8 +27,8 @@ function mount(t: TestContext, localOnly = true) {
       character: { id: 'iris', name: 'Iris', role: '', opening: '' }, writers: [], voices: [],
       localOnly, voice: { mode: 'off' }, modules: { installed: [] },
       live: {
-        title: 'Battlegrounds', inputs: ['image', 'window', 'sample'], waiting: false, builtInReader: true,
-        target: hearthstone, detectedWindows: [],
+        title: 'Arena Match', inputs: ['image', 'window', 'sample'], waiting: false,
+        target: arenaTarget, detectedWindows: [],
         window: { available: true, reason: '' }, voice: 'Test voice', hasReferences: true, models: ['local-vision'],
         ...view,
       },
@@ -41,7 +41,7 @@ function mount(t: TestContext, localOnly = true) {
     button.click()
   }
   function locked() {
-    assert.doesNotMatch(root.textContent!, /Connect to Hearthstone|Watch Hearthstone|Analyze a screenshot|Advanced options|Check local models|Connected to/)
+    assert.doesNotMatch(root.textContent!, /Connect to Arena Match|Watch Arena Match|Analyze a screenshot|Advanced options|Check local models|Connected to/)
   }
   return { draw, root, sent, click, find, locked }
 }
@@ -87,30 +87,19 @@ test('BYOK form lets users bring their own API key and transitions to target win
   draw({
     mode: 'byok',
     byok: { url: 'https://api.openai.com/v1', host: 'api.openai.com', model: 'gpt-4.1-mini', hasKey: true, local: false },
-    detectedWindows: ['Hearthstone'],
-    powerLog: { logsFound: true },
+    detectedWindows: ['Arena Match'],
   })
   assert.match(root.textContent!, /API · gpt-4\.1-mini \(api\.openai\.com\)/)
-  assert.match(root.textContent!, /Hearthstone Logs folder found on this PC/)
-  const logBtn = find('Connect to Hearthstone (Game Log)')
-  assert.ok(logBtn)
-  assert.ok(logBtn.classList.contains('primary'))
-  const watch = find('Watch Hearthstone')
-  assert.ok(watch && !watch.classList.contains('primary'))
+  const watch = find('Watch Arena Match')
+  assert.ok(watch && watch.classList.contains('primary'))
   assert.equal(find('Use sample observations'), undefined)
   const shot = find('Analyze a screenshot')
   assert.ok(shot && !shot.classList.contains('primary'))
 
-  logBtn.click()
-  assert.deepEqual(sent.pop(), {
-    type: 'live',
-    action: { type: 'choose', input: 'window', model: '', speech: false, persona: false, source: 'powerlog' },
-  })
-
   watch.click()
   assert.deepEqual(sent.pop(), {
     type: 'live',
-    action: { type: 'choose', input: 'window', model: '', speech: false, persona: false, preferredWindow: 'Hearthstone', source: 'window' },
+    action: { type: 'choose', input: 'window', model: 'local-vision', speech: false, persona: false, preferredWindow: 'Arena Match' },
   })
 })
 
@@ -118,7 +107,6 @@ test('source screen adapts to any game target (e.g. League of Legends) and hides
   const { draw, root, sent, click, find } = mount(t)
   draw({
     title: 'League Coach',
-    builtInReader: false,
     mode: 'agent',
     agent: pending,
     target: { name: 'League of Legends', windows: ['league of legends'], hint: 'Run League in borderless mode.' },
@@ -180,28 +168,27 @@ test('confirmed chat unlocks game window selection and disconnect invalidates st
   assert.ok(find('Codex'))
 })
 
-test('the built-in reader needs no discovery and changing AI clears optional selections', t => {
+test('changing AI clears optional selections before starting a new source', t => {
   const { draw, root, sent, click } = mount(t)
   draw()
   click('Use this PC')
   assert.deepEqual(sent.pop(), { type: 'live', action: { type: 'local' } })
-  draw({ mode: 'local' })
+  draw({ mode: 'local', models: ['local-vision', 'second-vision'] })
   const model = root.querySelector('select')!
-  model.value = 'local-vision'
+  model.value = 'second-vision'
   model.dispatchEvent(new root.ownerDocument.defaultView!.Event('change'))
   root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click()
   click('Change AI')
   draw()
-  draw({ mode: 'local' })
+  draw({ mode: 'local', models: ['local-vision', 'second-vision'] })
   click('Analyze a screenshot')
-  assert.deepEqual(sent.pop(), { type: 'live', action: { type: 'choose', input: 'image', model: '', speech: false, persona: false } })
+  assert.deepEqual(sent.pop(), { type: 'live', action: { type: 'choose', input: 'image', model: 'local-vision', speech: false, persona: false } })
 })
 
 test('pure connector modules hide Ollama vision nags and show accurate SHA-256 connector copy', t => {
   const { draw, root, sent, click, find } = mount(t)
   draw({
     title: 'League Coach',
-    builtInReader: false,
     inputs: ['sample', 'connector'],
     mode: 'account',
     account: { available: true, label: 'HeySimp · Alya' },
@@ -252,29 +239,53 @@ test('1-click HeySimp account and saved OS keychain BYOK options appear when ava
   })
 })
 
-test('Hearthstone log config offers explicit opt-in Enable game logs button when not configured', t => {
-  const { draw, sent, click, find, root } = mount(t)
+test('generic connector settings render opt-in toggles, choices, and text fields and pass them on choose', t => {
+  const { draw, sent, click, root } = mount(t)
   draw({
+    title: 'Telemetry Coach',
+    moduleId: 'acme.sim.telemetry',
     mode: 'local',
-    powerLog: { logsFound: true, configured: false, needsConfig: true },
+    inputs: ['sample', 'connector'],
+    connector: { available: true, label: 'telemetry-connector.cjs', sha256: 'a'.repeat(64) },
+    connectorSettings: [
+      { id: 'autoConfigure', type: 'boolean', label: 'Enable game log automatically', description: 'Opt-in only.', default: false },
+      { id: 'units', type: 'choice', label: 'Units', values: ['metric', 'imperial'], default: 'metric' },
+      { id: 'port', type: 'text', label: 'Local port', default: '20777' },
+    ],
+    target: { name: 'Sim Racer' },
+    models: [],
   })
-  assert.ok(find('Enable game logs'))
-  assert.match(root.textContent!, /Discovery never edits game files/)
-  click('Enable game logs')
-  assert.deepEqual(sent.pop(), { type: 'live', action: { type: 'enablePowerLog' } })
+  assert.match(root.textContent!, /Enable game log automatically/)
+  assert.match(root.textContent!, /Opt-in only/)
+  const box = root.querySelector<HTMLInputElement>('.module-settings input[type="checkbox"]')!
+  assert.equal(box.checked, false)
+  box.checked = true
+  box.dispatchEvent(new root.ownerDocument.defaultView!.Event('change'))
+  const sel = root.querySelector<HTMLSelectElement>('.module-settings select')!
+  sel.value = 'imperial'
+  sel.dispatchEvent(new root.ownerDocument.defaultView!.Event('change'))
+  const txt = root.querySelector<HTMLInputElement>('.module-settings input[type="text"]')!
+  txt.value = '20999'
+  txt.dispatchEvent(new root.ownerDocument.defaultView!.Event('input'))
 
-  draw({
-    mode: 'local',
-    powerLog: { logsFound: true, configured: true, needsConfig: false },
+  click('Connect to Sim Racer')
+  assert.deepEqual(sent.pop(), {
+    type: 'live',
+    action: {
+      type: 'choose',
+      input: 'connector',
+      model: '',
+      speech: false,
+      persona: false,
+      settings: { autoConfigure: true, units: 'imperial', port: '20999' },
+    },
   })
-  assert.equal(find('Enable game logs'), undefined)
 })
 
 test('connector-only offline setup exposes local Ollama chat model picker inside Advanced options', t => {
   const { draw, root, find } = mount(t)
   draw({
     title: 'Green Again',
-    builtInReader: false,
     mode: 'local',
     inputs: ['sample', 'connector'],
     connector: { available: true, label: 'green-connector.cjs', sha256: 'c'.repeat(64) },

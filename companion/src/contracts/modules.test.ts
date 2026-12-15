@@ -7,7 +7,7 @@ test('the design fixture uses v2 fields, ordered slots and stable rule identifie
   const doc: ModuleV2 = JSON.parse(readFileSync(new URL('../../fixtures/modules/example.json', import.meta.url), 'utf8'))
   assert.equal(doc.version, 2)
   assert.equal(doc.recipe.reader.kind, 'visual')
-  assert.deepEqual(doc.recipe.rules[0].all[0], { field: 'players', op: 'crossDownTo', value: 2 })
+  assert.deepEqual(doc.recipe.rules[0].all?.[0], { field: 'players', op: 'crossDownTo', value: 2 })
   assert.deepEqual(doc.examples[0].steps[2].expect, [doc.recipe.rules[0].id])
   assert.deepEqual(doc.examples[0].steps[2].rows?.warband, ['Elm', null, 'Oak'])
 })

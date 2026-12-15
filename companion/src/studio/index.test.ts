@@ -6,7 +6,7 @@ import {
   addDropExample, checkDraft, editCopy, exportDraft, newDraft, remixDraft, renameField, saveCandidate,
 } from './index.ts'
 
-const parent = compileModule(readFileSync('examples/match/battlegrounds.heymod')).document
+const parent = compileModule(readFileSync('examples/match/match.heymod')).document
 test('both starting points and credited remixes have independent identities and no private state', () => {
   for (const kind of ['window', 'blank'] as const) {
     const draft = newDraft(kind, kind)
@@ -46,7 +46,7 @@ test('renaming a field migrates conditions and examples and invalid values point
   const work = editCopy(newDraft('window', 'new').document)
   renameField(work, 'step', 'stage')
   assert.equal(checkDraft(work).ready, true)
-  assert.equal(work.recipe.rules[0].all[0].field, 'stage')
+  assert.equal(work.recipe.rules[0].all?.[0].field, 'stage')
   assert.equal(work.examples[0].steps[1].facts.stage, 2)
   assert.throws(() => renameField(work, 'stage', 'constructor'))
   work.examples[0].steps[1].facts.stage = 101

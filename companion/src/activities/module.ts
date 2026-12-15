@@ -76,16 +76,13 @@ const isLiveMode = (mode: ActivityMode) => mode === 'active' || mode === 'compan
 
 function boardFingerprint(snapshot: ActivitySnapshot | undefined) {
   if (!snapshot) return ''
-  const { secondsLeft: _clock, clock: _c, timeLeft: _t, elapsedSec: _e, players, ...restFacts } = snapshot.facts
-  const stableFacts = snapshot.facts.phase === 'choice' ? restFacts : { ...restFacts, players }
-  const { lobby: _lobby, ...stableRows } = snapshot.rows
-  return JSON.stringify({ facts: stableFacts, rows: stableRows })
+  const { secondsLeft: _clock, clock: _c, timeLeft: _t, elapsedSec: _e, ...stableFacts } = snapshot.facts
+  return JSON.stringify({ facts: stableFacts, rows: snapshot.rows })
 }
 
-// Say the verdict first. The full explanation and individual card effects
-// remain on screen even when the next animation arrives during playback.
+// Say the headline sentence first so spoken output stays concise.
 function spokenVerdict(caption: string) {
-  const text = caption.replace(/^(Your side|Their side|Choices|Shop|Hand) (\d+)\. /, '$1 slot $2, ')
+  const text = caption.trim()
   const sentence = /^.{1,105}?[.!?](?=\s|$)/u.exec(text)?.[0]
   if (sentence) return sentence
   const action = text.split(' — ')[0]
@@ -374,7 +371,7 @@ export function createModuleRun(options: ModuleRunOptions) {
     } catch { expired() }
   }
 
-  function updateInsight(frame?: Candidate, previous?: ActivitySnapshot) {
+  function updateInsight(frame?: Candidate) {
     const snapshot = current()
     // Review can only reconsider previously approved local observations.
     if (!options.insight || !snapshot || (status === 'review' ? !insight
@@ -384,14 +381,11 @@ export function createModuleRun(options: ModuleRunOptions) {
       return
     }
     if (frame) {
-      // One opening formation per combat, one last visible warband per
-      // Recruit. A run of animated hits must not turn survivors into an opener.
       const phase = snapshot.facts.phase
       const last = boards.at(-1)?.snapshot
       if (phase === 'end') boards.length = 0
-      else if (!(phase === 'combat' && previous?.facts.phase === phase)
-        && !(phase === 'recruit' && !snapshot.rows.warband && last?.facts.phase === phase && last.rows.warband)) {
-        if (last && last.facts.phase === phase) boards.pop()
+      else {
+        if (last && phase !== undefined && last.facts.phase === phase) boards.pop()
         boards.push({ snapshot, atMs: frame.atMs })
         if (boards.length > 16) boards.shift()
       }
@@ -426,7 +420,7 @@ export function createModuleRun(options: ModuleRunOptions) {
     if (revised) {
       if (!backgroundOnly) caption = undefined
       if (options.insight) {
-        updateInsight(frame, previous)
+        updateInsight(frame)
         sameVerdict = !!lastLine && !!insight?.headline && previous?.facts.phase === current()?.facts.phase
           && time < frame.atMs + 9500 && spokenVerdict(lastLine) === spokenVerdict(insight.headline)
       }
@@ -464,16 +458,13 @@ export function createModuleRun(options: ModuleRunOptions) {
       else if (!panel && !question && audio.kind !== 'question') {
         const cooldown = mode === 'active' ? 2500 : 6000
         const suppressSame = !options.externalAdviser && mode !== 'active' && sameVerdict
-        const shouldReact = changedPhase ||
-          (mode === 'active'
-            ? (phase === 'choice' || time - lastSpoken >= cooldown)
-            : (phase !== 'combat' && !suppressSame && (phase === 'choice' || time - lastSpoken >= cooldown)))
+        const shouldReact = changedPhase || (!suppressSame && time - lastSpoken >= cooldown)
         if (shouldReact) {
           clearDeferred()
           lastSpoken = time
           void respond(snapshot, frame.atMs + reactionTtl, event)
-        } else if (options.externalAdviser && (mode === 'active' || phase !== 'combat')) {
-          // Board changed during cooldown: queue one trailing reaction for the latest board
+        } else if (options.externalAdviser) {
+          // State changed during cooldown: queue one trailing reaction for the latest snapshot
           // instead of silently dropping it or overwriting the external adviser with offline text.
           clearDeferred()
           const waitMs = Math.max(50, cooldown - (time - lastSpoken))
@@ -481,7 +472,6 @@ export function createModuleRun(options: ModuleRunOptions) {
             cancelDeferred = undefined
             const latest = current()
             if (status !== 'running' || !latest || !isLiveMode(mode) || panel || question || audio.kind === 'question' || pending) return
-            if (mode !== 'active' && latest.facts.phase === 'combat') return
             const firedAt = now()
             lastSpoken = firedAt
             const deferredEvent: Moment = {
@@ -495,7 +485,7 @@ export function createModuleRun(options: ModuleRunOptions) {
           }, waitMs)
         } else if (line) {
           caption = line
-          reason = 'Based on the visible board.'
+          reason = 'Based on the current observation.'
         }
       }
     } else if (decision.occurrenceId && decision.caption && decision.expiresAt) {

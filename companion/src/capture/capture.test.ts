@@ -172,89 +172,9 @@ test('animated boards settle through highlights, throttle minor changes and prio
   assert.equal(filter.compare(frame(30, true), 8500), 'changed')
 })
 
-// All three counters are much smaller than the general motion threshold.
-// Model the ink and the badge backing without including any game artwork.
-function counters(width: number, height: number, change = '', board = true) {
-  const rgba = new Uint8ClampedArray(width * height * 4)
-  const scale = height / 823
-  function rect(x: number, y: number, w: number, h: number, rgb: number[]) {
-    for (let row = Math.floor(y * scale); row < (y + h) * scale; row++) {
-      for (let col = Math.floor(width / 2 + x * scale); col < width / 2 + (x + w) * scale; col++) {
-        rgba.set(rgb, 4 * (row * width + col))
-      }
-    }
-  }
-  rect(-300, 300, 600, 200, [88, 66, 45])
-  const white = [236, 242, 237]
-  rect(214, 756, 5, 12, white)
-  rect(235, 756, 6, 12, white)
-  if (change === 'gold') rect(219, 756, 6, 4, white)
-  if (change === 'other gold') rect(219, 764, 6, 4, white)
-  if (change === 'glint') rect(219, 756, 5, 1, white)
-  rect(-135, 104, 5, 19, [30, 210, 15])
-  if (change === 'price') rect(-130, 104, 10, 6, [30, 210, 15])
-  if (change !== 'unbacked') rect(-78, 147, 38, 28, [144, 53, 165])
-  const yellow = [225, 190, 20]
-  rect(-73, 156, 10, 10, yellow)
-  if (change === 'tier' || change === 'unbacked') rect(-55, 156, 10, 10, yellow)
-  const sample = sampleVideo(rgba, width, height, board)
-  rgba.fill(0)
-  return sample
-}
-
-test('a settled gold, upgrade or tier change can refresh the coach without waiting six seconds', () => {
-  for (const [width, height] of [[1192, 671], [1920, 1080], [1804, 990]]) {
-    const base = counters(width, height)
-    for (const kind of ['gold', 'price', 'tier']) {
-      const filter = stableChange()
-      const next = counters(width, height, kind)
-      assert.equal(filter.compare(base, 0), 'settling')
-      assert.equal(filter.compare(base, 250), 'changed')
-      assert.equal(filter.compare(next, 500), 'unchanged')
-      assert.equal(filter.compare(next, 1000), 'settling')
-      assert.equal(filter.compare(next, 1250), 'changed')
-      assert.equal(filter.compare(next, 7500), 'unchanged')
-      assert.equal(filter.compare(base, 7750), 'settling')
-      assert.equal(filter.compare(base, 8000), 'changed')
-    }
-  }
-})
-
-test('brief flashes, rolling counters and stars without a badge do not spend a frame', () => {
-  const filter = stableChange()
-  const frame = (kind = '') => counters(1460, 823, kind)
-  const base = frame(), gold = frame('gold'), next = frame('other gold')
-  assert.equal(filter.compare(base, 0), 'settling')
-  assert.equal(filter.compare(base, 250), 'changed')
-  assert.equal(filter.compare(frame('glint'), 1000), 'unchanged')
-  assert.equal(filter.compare(frame('unbacked'), 1250), 'unchanged')
-  assert.equal(filter.compare(gold, 1500), 'settling')
-  assert.equal(filter.compare(base, 1750), 'unchanged')
-  assert.equal(filter.compare(gold, 2000), 'settling')
-  assert.equal(filter.compare(next, 2250), 'settling')
-  assert.equal(filter.compare(next, 2500), 'changed')
-  assert.equal(filter.compare(gold, 3500), 'settling')
-  assert.equal(filter.compare({ ...base, colors: new Uint8ClampedArray(base.colors.length) }, 3750), 'blank')
-  assert.equal(filter.compare(gold, 4000), 'settling')
-  assert.equal(filter.compare(gold, 4250), 'changed')
-})
-
-test('other window readers stay on the general grid, even at the same resolution', () => {
-  const filter = stableChange()
-  const base = counters(1460, 823, '', false)
-  assert.equal(base.counters, undefined)
-  assert.equal(filter.compare(base), 'settling')
-  assert.equal(filter.compare(base), 'changed')
-  for (const kind of ['gold', 'price', 'tier']) {
-    const next = counters(1460, 823, kind, false)
-    assert.equal(next.counters, undefined)
-    assert.equal(filter.compare(next), 'unchanged')
-  }
-})
-
-test('matchTargetWindows finds matching game windows case-insensitively without duplicates', () => {
-  const open = ['Discord', 'Hearthstone', 'Chrome - Hearthstone Wiki', 'League of Legends (TM) Client', 'Hearthstone']
-  assert.deepEqual(matchTargetWindows(open, ['hearthstone']), ['Hearthstone', 'Chrome - Hearthstone Wiki'])
+test('matchTargetWindows finds matching app windows case-insensitively without duplicates', () => {
+  const open = ['Discord', 'Blender 4.2', 'Chrome - Blender Docs', 'League of Legends (TM) Client', 'Blender 4.2']
+  assert.deepEqual(matchTargetWindows(open, ['blender']), ['Blender 4.2', 'Chrome - Blender Docs'])
   assert.deepEqual(matchTargetWindows(open, ['league of legends', 'league client']), ['League of Legends (TM) Client'])
   assert.deepEqual(matchTargetWindows(open, ['valorant']), [])
   assert.deepEqual(matchTargetWindows(open, undefined), [])

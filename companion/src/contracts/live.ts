@@ -1,5 +1,5 @@
 import type { AdviserState, Client } from '../advisers/index.ts'
-import type { ReaderInput, ReaderTarget } from './modules.ts'
+import type { ReaderInput, ReaderSetting, ReaderTarget } from './modules.ts'
 
 export interface ByokView {
   readonly url: string
@@ -10,19 +10,26 @@ export interface ByokView {
 }
 
 export type LiveAction =
-  | { type: 'dismiss' | 'local' | 'account' | 'byokSaved' | 'forgetByok' | 'check' | 'copyPrompt' | 'disconnect' | 'refreshWindows' | 'enablePowerLog' }
+  | { type: 'dismiss' | 'local' | 'account' | 'byokSaved' | 'forgetByok' | 'check' | 'copyPrompt' | 'disconnect' | 'refreshWindows' }
   | { type: 'connect'; client: Client; scope: 'activity' }
   | { type: 'byok'; url: string; model: string; apiKey: string; remember?: boolean }
   | { type: 'confirm'; peer: string }
-  | { type: 'choose'; input: 'image' | 'window' | 'sample' | 'connector'; model: string; speech: boolean; persona: boolean; preferredWindow?: string; source?: 'powerlog' | 'window' }
+  | {
+      type: 'choose'
+      input: 'image' | 'window' | 'sample' | 'connector'
+      model: string
+      speech: boolean
+      persona: boolean
+      preferredWindow?: string
+      settings?: Readonly<Record<string, boolean | string>>
+    }
 export interface LiveView {
   title: string
   /** Choosing this PC, HeySimp account, BYOK, or confirming the current agent unlocks setup, never capture. */
   mode?: 'local' | 'agent' | 'byok' | 'account'
   moduleId?: string
-  builtInReader?: boolean
-  powerLog?: { logsFound: boolean; configured?: boolean; needsConfig?: boolean }
   connector?: { available: boolean; label: string; source?: string; sha256?: string }
+  connectorSettings?: readonly ReaderSetting[]
   account?: { available: boolean; label: string }
   savedByok?: ByokView
   canSaveByok?: boolean
@@ -41,6 +48,20 @@ export interface LiveView {
   waiting: boolean
 }
 const CLIENTS: readonly unknown[] = ['Codex', 'Claude Code', 'Antigravity']
+function isSettingsMap(value: unknown): boolean {
+  if (value === undefined) return true
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const keys = Reflect.ownKeys(value)
+  if (keys.length > 12) return false
+  const record = value as Record<string, unknown>
+  return keys.every((key) => {
+    if (typeof key !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(key) || Object.hasOwn(Object.prototype, key)) {
+      return false
+    }
+    const item = record[key]
+    return typeof item === 'boolean' || (typeof item === 'string' && item.length <= 240 && !item.includes('\0'))
+  })
+}
 export function isLiveAction(input: unknown): input is LiveAction {
   if (!input || typeof input !== 'object') return false
   const v = input as Record<string, unknown>
@@ -56,7 +77,6 @@ export function isLiveAction(input: unknown): input is LiveAction {
     case 'disconnect':
     case 'check':
     case 'refreshWindows':
-    case 'enablePowerLog':
       return exact()
     case 'connect':
       return exact('client', 'scope') && v.scope === 'activity' && CLIENTS.includes(v.client)
@@ -75,7 +95,7 @@ export function isLiveAction(input: unknown): input is LiveAction {
     case 'choose': {
       const optionalFields = [
         ...(Object.hasOwn(v, 'preferredWindow') ? ['preferredWindow'] : []),
-        ...(Object.hasOwn(v, 'source') ? ['source'] : []),
+        ...(Object.hasOwn(v, 'settings') ? ['settings'] : []),
       ]
       const validKeys = exact('input', 'model', 'speech', 'persona', ...optionalFields)
       return (
@@ -86,7 +106,7 @@ export function isLiveAction(input: unknown): input is LiveAction {
         typeof v.model === 'string' &&
         v.model.length <= 512 &&
         (!Object.hasOwn(v, 'preferredWindow') || v.preferredWindow === undefined || (typeof v.preferredWindow === 'string' && v.preferredWindow.length <= 160)) &&
-        (!Object.hasOwn(v, 'source') || v.source === undefined || v.source === 'powerlog' || v.source === 'window')
+        (!Object.hasOwn(v, 'settings') || isSettingsMap(v.settings))
       )
     }
     default:

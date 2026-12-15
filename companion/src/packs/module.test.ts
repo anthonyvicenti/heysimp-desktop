@@ -96,3 +96,77 @@ test('check every sample against available fields, phase, slots, rule identities
   assert.ok(compileModule(many))
   fails({ ...many, examples: [...many.examples, ...doc.examples] }, 'examples[1].steps')
 })
+
+test('plain-text allows normal prose colons while blocking URI schemes with offending token details', () => {
+  const ok = compileModule({
+    ...doc,
+    title: 'Coach for your profile: tips',
+    summary: 'Reads live game data: health, mana, gold and objectives cleanly.',
+  })
+  assert.equal(ok.document.title, 'Coach for your profile: tips')
+  for (const bad of ['data:text/html,hi', 'javascript:alert(1)', 'file:setup', 'file:///etc/passwd']) {
+    assert.throws(() => compileModule({ ...doc, summary: bad }), (error: unknown) => {
+      assert.ok(error instanceof PackError)
+      assert.match(error.message, /disallowed token/i)
+      return true
+    })
+  }
+})
+
+test('generic namespaced references, connector settings, sessionMinutes, minAppVersion, and extended rule operators validate cleanly', () => {
+  const extended = compileModule({
+    ...doc,
+    minAppVersion: '0.5.25',
+    recipe: {
+      ...recipe,
+      references: ['league.items', 'studio.guide'],
+      sessionMinutes: 120,
+      reader: {
+        ...reader,
+        inputs: ['sample', 'image', 'window', 'connector'],
+        settings: [
+          { id: 'autoConfigure', type: 'boolean', label: 'Enable game logs', default: false },
+          { id: 'region', type: 'choice', label: 'Region', values: ['na', 'eu'], default: 'na' },
+        ],
+      },
+      rules: [
+        {
+          id: 'low-hp',
+          all: [{ field: 'hp', op: 'crossBelow', value: 30 }],
+          any: [
+            { field: 'armor', op: 'lte', value: 5 },
+            { field: 'players', op: 'neq', value: 8 },
+          ],
+          frequency: 'perOccurrence',
+          cooldownMs: 5000,
+          ttlMs: 4000,
+          sampleLine: 'Watch your health!',
+        },
+      ],
+    },
+    examples: [{
+      name: 'Drop below threshold',
+      steps: [
+        { atMs: 0, facts: { phase: 'recruit', players: 6, hp: 45, armor: 0 }, expect: [] },
+        { atMs: 1000, facts: { phase: 'recruit', players: 6, hp: 22, armor: 0 }, expect: ['low-hp'] },
+      ],
+    }],
+  })
+  assert.equal(extended.document.recipe.sessionMinutes, 120)
+  assert.deepEqual(extended.access.references, ['league.items', 'studio.guide'])
+  assert.equal(extended.document.recipe.reader.settings?.length, 2)
+
+  // Unsupported future minAppVersion fails cleanly with 'unsupported' diagnostic code.
+  assert.throws(() => compileModule({ ...doc, minAppVersion: '99.0.0' }), (error: unknown) => {
+    assert.ok(error instanceof PackError)
+    assert.equal(moduleDiagnostic(error).code, 'unsupported')
+    return true
+  })
+
+  // Rule with neither all nor any fails; settings without connector input fails.
+  fails({ ...doc, recipe: { ...recipe, rules: [{ id: 'empty', frequency: 'oncePerRun', ttlMs: 3000, sampleLine: 'Hi' }] } }, 'recipe.rules[0]')
+  fails({
+    ...doc,
+    recipe: { ...recipe, reader: { ...reader, settings: [{ id: 'flag', type: 'boolean', label: 'Flag' }] } },
+  }, 'recipe.reader.settings')
+})

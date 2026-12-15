@@ -50,7 +50,7 @@ test('one returned candidate explains changed access, rule, and step, and cannot
   const review = reviewAgentEdit(draft, current, returned)
   assert.equal(review.stale, true)
   assert.equal(review.canApply, false)
-  assert.equal(review.candidate.title, 'Battlegrounds · Top four')
+  assert.equal(review.candidate.title, 'Arena Match · Top four')
   assert.throws(() => applyAgentEdit(draft, current, result.candidate), /changed/)
   assert.equal(current.document.title, 'New work')
   const reassigned = encodeModule({ ...source, publisherId: 'someone' })
@@ -69,7 +69,7 @@ test('CLI init, check, replay and pack use only module.json and reproduce Studio
   run('init', 1)
   const file = join(dir, 'module.json')
   const document = compileModule(readFileSync(file)).document
-  assert.equal(document.derivedFrom?.qualifiedId, 'example.studio.battlegrounds')
+  assert.equal(document.derivedFrom?.qualifiedId, 'example.arena.match')
   writeFileSync(join(dir, 'calibration.png'), 'PRIVATE')
   writeFileSync(join(dir, 'SKILL.md'), 'PRIVATE')
   writeFileSync(join(dir, 'examples.json'), 'PRIVATE')

@@ -1,8 +1,8 @@
 /**
  * Embedded single-process module host for the unified HeySimp desktop app.
  *
- * Runs the modular activity system (Battlegrounds, Cooking, imported .heymod
- * packages) inside HeySimp's single Electron process instead of spawning a
+ * Runs the modular activity system (installed .heymod packages and standalone
+ * connectors) inside HeySimp's single Electron process instead of spawning a
  * detached second Electron process (--heysimp-modules). Active module state is
  * pushed directly to the unified desktop overlay HUD.
  */
@@ -251,12 +251,10 @@ export function startEmbeddedModules(
 
     if (!shell) {
       const startersManifest = join(options.distDir, 'starters.json')
-      const starterList: { id: string; title: string; edition?: string; repo?: string; file: string; connector?: string }[] = existsSync(startersManifest)
-        ? (JSON.parse(readFileSync(startersManifest, 'utf8')) as { id: string; title: string; edition?: string; repo?: string; file: string; connector?: string }[])
-        : [
-            { id: 'example.studio.battlegrounds', title: 'Battlegrounds', edition: '1.4.0', file: 'battlegrounds.heymod' },
-            { id: 'example.kitchen.cooking', title: 'Cooking together', edition: '1.0.0', file: 'cooking.heymod' },
-          ]
+      type StarterManifestEntry = { id: string; replaces?: string[]; title: string; edition?: string; repo?: string; file?: string; connector?: string }
+      const starterList: StarterManifestEntry[] = existsSync(startersManifest)
+        ? (JSON.parse(readFileSync(startersManifest, 'utf8')) as StarterManifestEntry[])
+        : []
       const open = createHost({
         equipment: { electron, distDir: options.distDir },
         hasDesktopVoice: options.hasDesktopVoice,
@@ -273,28 +271,32 @@ export function startEmbeddedModules(
         },
         onActivity: (ctrl) => { activityCtrl = ctrl },
         starters: starterList
-          .filter((item) => existsSync(join(options.distDir, item.file)))
-          .map((item) => ({
-            id: item.id,
-            title: item.title,
-            ...(item.edition ? { edition: item.edition } : {}),
-            ...(item.repo ? { repo: item.repo } : {}),
-            read: () => readModuleFile(join(options.distDir, item.file)),
-            ...(item.connector && existsSync(join(options.distDir, item.connector))
-              ? {
-                  readConnector: () => {
-                    const full = join(options.distDir, item.connector!)
-                    const bytes = readFileSync(full)
-                    return {
-                      bytes,
-                      name: item.connector!,
-                      sha256: connectorSha256(bytes),
-                      source: item.repo || item.connector!,
-                    }
-                  },
-                }
-              : {}),
-          })),
+          .filter((item) => Boolean((item.file && existsSync(join(options.distDir, item.file))) || item.repo))
+          .map((item) => {
+            const localFile = item.file && existsSync(join(options.distDir, item.file)) ? join(options.distDir, item.file) : undefined
+            return {
+              id: item.id,
+              ...(item.replaces?.length ? { replaces: item.replaces } : {}),
+              title: item.title,
+              ...(item.edition ? { edition: item.edition } : {}),
+              ...(item.repo ? { repo: item.repo } : {}),
+              ...(localFile ? { read: () => readModuleFile(localFile) } : {}),
+              ...(localFile && item.connector && existsSync(join(options.distDir, item.connector))
+                ? {
+                    readConnector: () => {
+                      const full = join(options.distDir, item.connector!)
+                      const bytes = readFileSync(full)
+                      return {
+                        bytes,
+                        name: item.connector!,
+                        sha256: connectorSha256(bytes),
+                        source: item.repo || item.connector!,
+                      }
+                    },
+                  }
+                : {}),
+            }
+          }),
         files,
       })
       shell = createLifecycle({

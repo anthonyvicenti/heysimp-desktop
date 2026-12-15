@@ -118,9 +118,6 @@ export function playerPanel(doc: Document) {
       send.disabled = !!run.busy || !question.trim()
       input.oninput = () => { question = input.value; send.disabled = !question.trim() }
       panel.append(field('Ask about this', input))
-      if (run.canChoosePicture && snap.facts.phase === 'recruit') {
-        panel.append(el('small', 'If you know the other Tavern tiers, include them in your question. Try “Level? Rival tiers 4,4,4,4,4,3,?”'))
-      }
       submit(send)
     } else {
       const targets = correctionFields(snap)

@@ -14,6 +14,7 @@ interface Options {
 interface Pending {
   review: ModuleReview
   expected?: string
+  expectedQualifiedId?: string
   next: StoredEdition
   bytes?: Uint8Array
   recheck?(): boolean
@@ -44,6 +45,9 @@ function describe(plan: ModulePlan, bytes: Uint8Array, proof?: SignedRecord): St
 
 function changes(before: ModuleSummary, after: ModuleSummary) {
   const lines = [`Edition ${before.edition} → ${after.edition}. Review the new behavior before starting.`]
+  if (before.qualifiedId !== after.qualifiedId) {
+    lines.push(`Publisher ID ${before.qualifiedId} → ${after.qualifiedId}.`)
+  }
   for (const key of ['inputs', 'fields', 'rows', 'references'] as const) {
     const old = new Set<string>(before.access[key])
     const next = new Set<string>(after.access[key])
@@ -85,11 +89,15 @@ function create(journal: Journal, options: Options) {
       changes: operation === 'remove' ? ['Removes both editions. Characters, drafts and conversations stay here.']
         : current ? changes(current.current.summary, next.summary) : [],
     }
-    pending = { review, next, expected: current?.current.summary.digest, bytes, recheck }
+    pending = {
+      review, next, expected: current?.current.summary.digest,
+      expectedQualifiedId: current?.current.summary.qualifiedId, bytes, recheck,
+    }
     return structuredClone(review)
   }
 
-  function preview(input: Uint8Array, target?: string, proof?: SignedRecord, recheck?: () => boolean) {
+  function preview(input: Uint8Array, target?: string, proof?: SignedRecord, recheck?: () => boolean,
+    opts?: { allowIdentityMigration?: boolean }) {
     if (!(input instanceof Uint8Array) || input.length > packByteLimit) throw Error('Choose a file up to 256 KiB.')
     const bytes = new Uint8Array(input)
     const next = describe(compileModule(bytes), bytes, proof)
@@ -99,7 +107,9 @@ function create(journal: Journal, options: Options) {
     const previous = target !== undefined ? get(target) : undefined
     if (previous) {
       const old = previous.current.summary
-      if (old.origin !== origin || old.qualifiedId !== qualifiedId || compareEditions(edition, old.edition) <= 0) {
+      const sameIdentity = old.qualifiedId === qualifiedId
+      const allowedMigration = opts?.allowIdentityMigration === true && old.origin === 'local' && origin === 'local'
+      if (old.origin !== origin || (!sameIdentity && !allowedMigration) || compareEditions(edition, old.edition) <= 0) {
         throw Error('Choose a newer edition of this module from the same source.')
       }
     }
@@ -131,7 +141,7 @@ function create(journal: Journal, options: Options) {
 
   function confirm(reviewId: string): string {
     if (confirmed?.reviewId === reviewId) return confirmed.installationId
-    const { review, expected, next, bytes, recheck } = requireReview(reviewId)
+    const { review, expected, expectedQualifiedId, next, bytes, recheck } = requireReview(reviewId)
     const id = review.installationId!
     if (expected !== undefined && get(id).current.summary.digest !== expected) throw Error('Review the latest edition.')
     if (review.operation !== 'update' && pins.has(id)) throw Error('Stop this activity before changing it.')
@@ -145,7 +155,7 @@ function create(journal: Journal, options: Options) {
       options.afterStage?.()
       requireReview(reviewId)
       if (recheck && !recheck()) throw Error('This release is no longer available.')
-      journal.commit(id, reviewId, expected, next, review.operation === 'rollback', saved => check(next, saved))
+      journal.commit(id, reviewId, expected, next, review.operation === 'rollback', saved => check(next, saved), expectedQualifiedId)
     }
     pending = undefined
     confirmed = { reviewId, installationId: id }
@@ -169,16 +179,26 @@ function create(journal: Journal, options: Options) {
     }
   }
 
+  function readBytes(installationId: string): Uint8Array {
+    return new Uint8Array(journal.read(get(installationId).current.summary.digest))
+  }
+
+  function previousSummary(installationId: string): ModuleSummary | undefined {
+    const prev = get(installationId).previous
+    return prev ? structuredClone(prev.summary) : undefined
+  }
+
   return {
     recovered: journal.recovered,
     registry: journal.registry, drafts: journal.drafts,
-    preview: (bytes: Uint8Array, target?: string) => preview(bytes, target),
+    preview: (bytes: Uint8Array, target?: string, opts?: { allowIdentityMigration?: boolean }) =>
+      preview(bytes, target, undefined, undefined, opts),
     // Only the trusted main-process distribution adapter can supply a verified proof and fresh availability.
     previewVerified(bytes: Uint8Array, proof: SignedRecord, recheck: () => boolean, target?: string) {
       if (!proof || !recheck) throw Error('A verified release is required.')
       return preview(bytes, target, proof, recheck)
     },
-    review: manage, inspect, confirm, pin,
+    review: manage, inspect, confirm, pin, readBytes, previousSummary,
     cancel(reviewId: string) {
       requireReview(reviewId)
       pending = undefined

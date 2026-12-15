@@ -171,7 +171,7 @@ export function isModuleAction(v: unknown): v is ModuleAction {
     case 'import': case 'importFolder': return fields()
     case 'installGithub': return fields('repo') && plainText(v.repo, 240) && !!String(v.repo).trim()
     case 'preview': case 'install': case 'cancel': return fields('reviewId') && handle(v.reviewId)
-    case 'replay': case 'start': case 'update': case 'rollback': case 'remove': case 'reloadDev':
+    case 'replay': case 'start': case 'update': case 'checkUpdate': case 'rollback': case 'remove': case 'reloadDev':
       return fields('installationId') && handle(v.installationId)
     case 'allow': return run('goal', 'mode') && mode && plainText(v.goal, 300)
     case 'decline': case 'askOpen': case 'correctOpen': case 'closePanel':

@@ -9,6 +9,8 @@ export function liveControls(doc: Document) {
   let model = ''
   let speech = false
   let persona = false
+  let settingsKey = ''
+  let settingsValues: Record<string, boolean | string> = {}
 
   function clear() {
     connection.clear()
@@ -18,6 +20,8 @@ export function liveControls(doc: Document) {
     expanded = false
     model = ''
     speech = persona = false
+    settingsKey = ''
+    settingsValues = {}
   }
 
   function draw(root: HTMLElement, view: LiveView, send: (action: Intent) => void) {
@@ -72,6 +76,18 @@ export function liveControls(doc: Document) {
     }
     connection.clear()
 
+    const declaredSettings = view.connectorSettings ?? []
+    const nextSettingsKey = (view.moduleId ?? '') + ':' + declaredSettings.map((s) => s.id).join(',')
+    if (nextSettingsKey !== settingsKey) {
+      settingsKey = nextSettingsKey
+      settingsValues = {}
+      for (const spec of declaredSettings) {
+        if (spec.type === 'boolean') settingsValues[spec.id] = spec.default ?? false
+        else if (spec.type === 'choice') settingsValues[spec.id] = spec.default ?? spec.values[0] ?? ''
+        else settingsValues[spec.id] = spec.default ?? ''
+      }
+    }
+
     // Active AI connection banner
     const summary = el('div', '', 'module-head module-connection-info')
     const badgeLabel = agent
@@ -105,13 +121,9 @@ export function liveControls(doc: Document) {
     const updates: (() => void)[] = []
 
     const modelPicker = el('div', '', 'module-actions')
-    if (!view.models.includes(model) && !((view.builtInReader || hasConnector) && model === '')) model = view.models[0] ?? ''
+    if (!view.models.includes(model) && !(hasConnector && model === '')) model = view.models[0] ?? ''
     const models = el('select')
-    if (view.builtInReader) {
-      const offline = el('option', 'Built-in reader only')
-      offline.value = ''
-      models.append(offline)
-    } else if (hasConnector) {
+    if (hasConnector) {
       const scripted = el('option', 'Scripted rule lines only')
       scripted.value = ''
       models.append(scripted)
@@ -123,16 +135,10 @@ export function liveControls(doc: Document) {
       model = models.value
       refresh()
     }
-    if (model || ((view.builtInReader || hasConnector) && view.models.length)) modelPicker.append(field('Local Ollama model', models))
+    if (model || (hasConnector && view.models.length)) modelPicker.append(field('Local Ollama model', models))
     modelPicker.append(action('Check local models', () => ({ type: 'check' })))
 
-    if (view.builtInReader) {
-      advanced.append(
-        el('h3', 'Optional local vision model'),
-        el('small', 'The built-in reader works automatically. Add an Ollama vision model only if you want fallback reading for unusual layouts.'),
-        modelPicker,
-      )
-    } else if (hasConnector) {
+    if (hasConnector) {
       if (hasWindow || hasImage) {
         advanced.append(
           el('h3', 'Optional local vision model'),
@@ -164,7 +170,6 @@ export function liveControls(doc: Document) {
     const chooseCommand = (
       input: 'image' | 'window' | 'sample' | 'connector',
       preferredWindow?: string,
-      source?: 'powerlog' | 'window',
     ): LiveAction => ({
       type: 'choose',
       input,
@@ -172,16 +177,39 @@ export function liveControls(doc: Document) {
       speech,
       persona: (!!model || !!byok || view.mode === 'account') && persona,
       ...(preferredWindow ? { preferredWindow } : {}),
-      ...(source ? { source } : {}),
+      ...(input === 'connector' && declaredSettings.length ? { settings: { ...settingsValues } } : {}),
     })
 
-    if (hasConnector && !view.builtInReader) {
+    if (hasConnector) {
       const hero = el('section', '', 'module-run module-target')
       hero.append(el('h3', targetName ? `Connect to ${targetName} (Live Connector)` : 'Use Live Connector'))
       hero.append(el(
         'p',
         `Streams live structured state directly from ${view.connector!.label} — works in fullscreen or windowed with zero screen capture.`,
       ))
+      if (declaredSettings.length) {
+        const settingsGroup = el('div', '', 'module-settings')
+        for (const spec of declaredSettings) {
+          if (spec.type === 'boolean') {
+            settingsGroup.append(toggle(spec.label, Boolean(settingsValues[spec.id]), (v) => { settingsValues[spec.id] = v }))
+          } else if (spec.type === 'choice') {
+            const select = el('select')
+            for (const opt of spec.values) select.append(el('option', opt))
+            select.value = String(settingsValues[spec.id] ?? spec.default ?? spec.values[0] ?? '')
+            select.onchange = () => { settingsValues[spec.id] = select.value }
+            settingsGroup.append(field(spec.label, select))
+          } else {
+            const input = el('input')
+            input.type = 'text'
+            input.maxLength = 240
+            input.value = String(settingsValues[spec.id] ?? spec.default ?? '')
+            input.oninput = () => { settingsValues[spec.id] = input.value }
+            settingsGroup.append(field(spec.label, input))
+          }
+          if (spec.description) settingsGroup.append(el('small', spec.description))
+        }
+        hero.append(settingsGroup)
+      }
       const heroActions = el('div', '', 'module-actions')
       const connBtn = action(targetName ? `Connect to ${targetName}` : 'Start with Connector', () => chooseCommand('connector'))
       updates.push(() => {
@@ -195,58 +223,7 @@ export function liveControls(doc: Document) {
       root.append(hero)
     }
 
-    // Primary hero: Hearthstone Battlegrounds uses official Power.log (exact, zero screen capture);
-    // generic visual modules watch the running game/app window directly.
-    if (hasWindow && view.builtInReader) {
-      const hero = el('section', '', 'module-run module-target')
-      hero.append(el('h3', 'Read Hearthstone live (Game Log)'))
-      hero.append(el(
-        'p',
-        'Reads Hearthstone\'s official Power.log directly (same method as Hearthstone Deck Tracker) — exact board, Hero, Hero Power, Trinkets, and Spells. Works in fullscreen or windowed with zero screen capture.',
-      ))
-      if (view.powerLog?.logsFound) {
-        const found = el('p', 'Hearthstone Logs folder found on this PC.', 'module-found')
-        found.setAttribute('role', 'status')
-        hero.append(found)
-      }
-      const heroActions = el('div', '', 'module-actions')
-      const logBtn = action('Connect to Hearthstone (Game Log)', () => chooseCommand('window', undefined, 'powerlog'))
-      updates.push(() => {
-        logBtn.disabled = view.waiting
-        logBtn.classList.toggle('primary', !logBtn.disabled)
-      })
-      heroActions.append(logBtn)
-      if (view.powerLog?.needsConfig) {
-        heroActions.append(action('Enable game logs', () => ({ type: 'enablePowerLog' })))
-      }
-      hero.append(heroActions)
-      hero.append(el(
-        'small',
-        view.powerLog?.needsConfig
-          ? 'Opt-in: "Enable game logs" adds [Power] logging to log.config and sets FileSizeLimit.Int=-1 in client.config (restart Hearthstone once). Discovery never edits game files.'
-          : 'Reads Hearthstone Power.log read-only and never controls the game.',
-      ))
-      root.append(hero)
-
-      // Secondary fallback: Window screen reader
-      const winAlt = el('div', '', 'module-alt')
-      const watchLabel = detected
-        ? (targetName ? 'Watch ' + targetName : 'Watch ' + detected)
-        : 'Watch window (screen reader)'
-      const watchBtn = action(watchLabel, () => chooseCommand('window', detected, 'window'))
-      updates.push(() => {
-        const reader = !!model || view.builtInReader
-        watchBtn.disabled = view.waiting || !view.window.available || !reader
-      })
-      winAlt.append(
-        el('span', detected ? 'Found open window: ' + detected : 'Prefer screen reading instead?'),
-        watchBtn,
-      )
-      if (view.window.available && view.target?.windows?.length) {
-        winAlt.append(action('Refresh windows', () => ({ type: 'refreshWindows' })))
-      }
-      root.append(winAlt)
-    } else if (hasWindow) {
+    if (hasWindow) {
       const hero = el('section', '', 'module-run module-target')
       hero.append(el('h3', targetName ? 'Watch ' + targetName : 'Watch an open window'))
 
@@ -267,8 +244,7 @@ export function liveControls(doc: Document) {
         : (targetName ? 'Select ' + targetName + ' window' : 'Select app window')
       const watchBtn = action(watchLabel, () => chooseCommand('window', detected))
       updates.push(() => {
-        const reader = !!model || view.builtInReader
-        watchBtn.disabled = view.waiting || !view.window.available || !reader
+        watchBtn.disabled = view.waiting || !view.window.available || !model
         watchBtn.classList.toggle('primary', !watchBtn.disabled && !hasConnector)
       })
       heroActions.append(watchBtn)
@@ -292,10 +268,8 @@ export function liveControls(doc: Document) {
       const alt = el('div', '', 'module-alt')
       const photoBtn = action('Analyze a screenshot', () => chooseCommand('image'))
       updates.push(() => {
-        const reader = !!model || view.builtInReader
-        photoBtn.disabled = view.waiting || !reader
-        // Only make screenshot primary when neither Power.log nor live window watching is available.
-        photoBtn.classList.toggle('primary', !photoBtn.disabled && !view.builtInReader && (!hasWindow || !view.window.available))
+        photoBtn.disabled = view.waiting || !model
+        photoBtn.classList.toggle('primary', !photoBtn.disabled && !hasConnector && (!hasWindow || !view.window.available))
       })
       alt.append(
         el('span', hasWindow ? 'Just want advice on a single screenshot?' : 'Choose a screenshot to analyze.'),
@@ -304,8 +278,7 @@ export function liveControls(doc: Document) {
       root.append(alt)
     }
 
-    // Only show sample observations here for modules that have no window or image inputs at all.
-    // (Visual modules expose demos cleanly via "Try a replay" on the module card.)
+    // Only show sample observations here for modules that have no window, image, or connector inputs.
     if (sampleOnly) {
       const sampleRow = el('div', '', 'module-actions')
       const sampleBtn = action('Start sample session', () => chooseCommand('sample'))
@@ -326,7 +299,7 @@ export function liveControls(doc: Document) {
     }
     refresh()
 
-    if (!model && !agent && !byok && view.mode !== 'account' && !view.builtInReader && !hasConnector) {
+    if (!model && !agent && !byok && view.mode !== 'account' && !hasConnector) {
       root.append(el('p', 'No local vision model found yet. Start Ollama with a vision model, or go back and choose Try a replay.'))
     }
   }

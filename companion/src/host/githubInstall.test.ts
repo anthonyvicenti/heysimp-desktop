@@ -350,4 +350,206 @@ test('interrupted staging, missing staged commit, missing rollback backup, and c
   assert.match(mgr.view().notice ?? '', /Already installed from owner-a\/cooking/)
   assert.match(mgr.view().notice ?? '', /owner-b\/cooking/)
   assert.equal(mgr.view().review, undefined)
+
+  // 5. checkUpdate checks the recorded originRepo: reports up-to-date on same edition and stages review on newer edition.
+  assert.equal(mgr.view().installed[0].originRepo, 'owner-a/cooking')
+  let remoteEdition = '1.1.0'
+  globalThis.fetch = (async (url: string | URL) => {
+    const href = String(url)
+    const body = remoteEdition === '1.2.0' ? v3 : v2
+    if (href === 'https://api.github.com/repos/owner-a/cooking/releases/latest') {
+      return new Response(JSON.stringify({
+        tag_name: 'v' + remoteEdition,
+        assets: [
+          {
+            name: 'cooking.heymod',
+            browser_download_url: `https://github.com/owner-a/cooking/releases/download/v${remoteEdition}/cooking.heymod`,
+            size: body.length,
+          },
+        ],
+      }), { status: 200 })
+    }
+    if (href.endsWith('/cooking.heymod')) return new Response(body, { status: 200 })
+    return new Response('not found', { status: 404 })
+  }) as typeof fetch
+
+  await mgr.act({ type: 'checkUpdate', installationId: instId })
+  assert.match(mgr.view().notice ?? '', /Already up to date/)
+  assert.equal(mgr.view().review, undefined)
+
+  remoteEdition = '1.2.0'
+  await mgr.act({ type: 'checkUpdate', installationId: instId })
+  assert.equal(mgr.view().review?.operation, 'update')
+  assert.equal(mgr.view().review?.edition, '1.2.0')
+  assert.equal(mgr.view().review?.installationId, instId)
+})
+
+test('GitHub rate limit (403/429) never falls back to raw main or strips an installed connector', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-ratelimit-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const base = JSON.parse(readFileSync('examples/cooking/cooking.heymod', 'utf8')) as Record<string, unknown>
+  const makeConnectorDoc = (edition: string) => Buffer.from(JSON.stringify({
+    ...base,
+    publisherId: 'demo',
+    moduleId: 'timer',
+    edition,
+    recipe: {
+      ...(base.recipe as Record<string, unknown>),
+      reader: {
+        kind: 'facts',
+        version: 1,
+        inputs: ['sample', 'connector'],
+        fields: { phase: { type: 'choice', values: ['prep', 'done'] } },
+      },
+      rules: [{
+        id: 'done',
+        all: [{ field: 'phase', op: 'eq', value: 'done' }],
+        frequency: 'oncePerRun',
+        ttlMs: 5000,
+        sampleLine: 'Done!',
+      }],
+    },
+    examples: [{ name: 'Done', steps: [{ atMs: 0, facts: { phase: 'done' }, expect: ['done'] }] }],
+  }), 'utf8')
+  const v1 = makeConnectorDoc('1.0.0')
+  const v2Draft = makeConnectorDoc('1.2.0')
+  const connV1Bytes = Buffer.from('// timer v1\n')
+
+  const store = openSceneStore(':memory:')
+  t.after(() => store.close())
+  const library = openModuleLibrary(store)
+  const { connectorStore, connectorSha256 } = await import('../connectors/store.ts')
+  const cStore = connectorStore(join(dir, 'profile'))
+  const mgr = activityManager(library, () => {}, undefined, {
+    local: {} as never,
+    localOnly: () => true,
+    voice: () => undefined,
+    character: () => ({ id: 'c', name: 'Nova', role: 'Friend', opening: '', personality: '' }),
+    playback: () => {},
+    connectorFor: (id, qid, digest) => cStore.resolve(id, qid, digest),
+    stageConnector: (id, staged) => cStore.stageSave(id, staged),
+    stageClearConnector: (id, opts) => cStore.stageClear(id, opts),
+    commitConnector: (id, preserve) => { cStore.commitStaged(id, preserve) },
+    abortConnector: (id) => cStore.abortStaged(id),
+    saveConnector: (id, staged, preserve) => cStore.save(id, staged, preserve),
+    clearConnector: (id, preserve, digest) => cStore.clearCurrent(id, preserve, digest),
+    peekPreviousConnector: (id, prevDigest, needs) => cStore.peekPrevious(id, prevDigest, needs),
+    rollbackConnector: (id, prevDigest, needs) => cStore.rollback(id, prevDigest, needs),
+    removeConnector: (id) => cStore.remove(id),
+    setOriginRepo: (id, slug) => cStore.setOriginRepo(id, slug),
+    getOriginRepo: (id) => cStore.getOriginRepo(id),
+    removeOriginRepo: (id) => cStore.removeOriginRepo(id),
+  })
+
+  const origFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = origFetch })
+  let rateLimited = false
+  let touchedRawMain = false
+  globalThis.fetch = (async (url: string | URL) => {
+    const href = String(url)
+    if (href.startsWith('https://raw.githubusercontent.com/')) {
+      touchedRawMain = true
+      return new Response(v2Draft, { status: 200 })
+    }
+    if (href === 'https://api.github.com/repos/demo/heysimp-timer/releases/latest') {
+      if (rateLimited) return new Response(JSON.stringify({ message: 'API rate limit exceeded' }), { status: 403 })
+      return new Response(JSON.stringify({
+        tag_name: 'v1.0.0',
+        assets: [
+          { name: 'timer.heymod', browser_download_url: 'https://github.com/demo/heysimp-timer/releases/download/v1.0.0/timer.heymod', size: v1.length },
+          { name: 'timer-connector.cjs', browser_download_url: 'https://github.com/demo/heysimp-timer/releases/download/v1.0.0/timer-connector.cjs', size: connV1Bytes.length },
+        ],
+      }), { status: 200 })
+    }
+    if (href.endsWith('/timer.heymod')) return new Response(v1, { status: 200 })
+    if (href.endsWith('/timer-connector.cjs')) return new Response(connV1Bytes, { status: 200 })
+    return new Response('not found', { status: 404 })
+  }) as typeof fetch
+
+  await mgr.act({ type: 'installGithub', repo: 'demo/heysimp-timer' })
+  await mgr.act({ type: 'install', reviewId: mgr.view().review!.reviewId })
+  const instId = mgr.view().installed[0].installationId
+  assert.equal(mgr.view().installed[0].connector?.sha256, connectorSha256(connV1Bytes))
+
+  rateLimited = true
+  await mgr.act({ type: 'checkUpdate', installationId: instId })
+  assert.equal(touchedRawMain, false)
+  assert.equal(mgr.view().review, undefined)
+  assert.match(mgr.view().notice ?? '', /rate limit/i)
+  assert.equal(mgr.view().installed[0].edition, '1.0.0')
+  assert.equal(mgr.view().installed[0].connector?.sha256, connectorSha256(connV1Bytes))
+})
+
+test('publisher ID migration updates in place across restarts and rolls back cleanly without duplicates', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-pub-migrate-'))
+  let s: { mgr: ReturnType<typeof activityManager>; close(): void } | undefined
+  t.after(() => {
+    s?.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const dbPath = join(dir, 'profile.sqlite')
+  const profileDir = join(dir, 'profile')
+  const base = JSON.parse(readFileSync('examples/cooking/cooking.heymod', 'utf8')) as Record<string, unknown>
+  const v1 = Buffer.from(JSON.stringify({ ...base, publisherId: 'example.kitchen', moduleId: 'cooking', edition: '1.0.1' }), 'utf8')
+  const v2 = Buffer.from(JSON.stringify({ ...base, publisherId: 'heysimp.official', moduleId: 'cooking', edition: '2.0.0' }), 'utf8')
+  const { connectorStore } = await import('../connectors/store.ts')
+
+  const openMgr = () => {
+    const store = openSceneStore(dbPath)
+    const library = openModuleLibrary(store)
+    const cStore = connectorStore(profileDir)
+    cStore.reconcile(library.state().installed)
+    const mgr = activityManager(library, () => {}, undefined, {
+      local: {} as never,
+      localOnly: () => true,
+      voice: () => undefined,
+      character: () => ({ id: 'c', name: 'Nova', role: 'Friend', opening: '', personality: '' }),
+      playback: () => {},
+      connectorFor: (id, qid, digest) => cStore.resolve(id, qid, digest),
+      stageConnector: (id, staged) => cStore.stageSave(id, staged),
+      stageClearConnector: (id, opts) => cStore.stageClear(id, opts),
+      commitConnector: (id, preserve) => { cStore.commitStaged(id, preserve) },
+      abortConnector: (id) => cStore.abortStaged(id),
+      saveConnector: (id, staged, preserve) => cStore.save(id, staged, preserve),
+      clearConnector: (id, preserve, digest) => cStore.clearCurrent(id, preserve, digest),
+      peekPreviousConnector: (id, prevDigest, needs) => cStore.peekPrevious(id, prevDigest, needs),
+      rollbackConnector: (id, prevDigest, needs) => cStore.rollback(id, prevDigest, needs),
+      removeConnector: (id) => cStore.remove(id),
+      setOriginRepo: (id, slug) => cStore.setOriginRepo(id, slug),
+      getOriginRepo: (id) => cStore.getOriginRepo(id),
+      removeOriginRepo: (id) => cStore.removeOriginRepo(id),
+      replacesFor: (qid) => qid === 'heysimp.official.cooking' ? ['example.kitchen.cooking'] : undefined,
+    })
+    return { mgr, close: () => { mgr.close(); store.close() } }
+  }
+
+  s = openMgr()
+  s.mgr.preview(v1, undefined, undefined, 'anthonyvicenti/heysimp-cooking')
+  await s.mgr.act({ type: 'install', reviewId: s.mgr.view().review!.reviewId })
+  const instId = s.mgr.view().installed[0].installationId
+  assert.equal(s.mgr.view().installed[0].qualifiedId, 'example.kitchen.cooking')
+
+  // Simulate restart and update via reviewFile (or starter/GitHub migration).
+  s.close()
+  s = openMgr()
+  assert.equal(s.mgr.reviewFile(v2), true)
+  assert.equal(s.mgr.view().review?.operation, 'update')
+  assert.equal(s.mgr.view().review?.installationId, instId)
+  await s.mgr.act({ type: 'install', reviewId: s.mgr.view().review!.reviewId })
+  assert.equal(s.mgr.view().installed.length, 1)
+  assert.equal(s.mgr.view().installed[0].qualifiedId, 'heysimp.official.cooking')
+  assert.equal(s.mgr.view().installed[0].edition, '2.0.0')
+
+  // Restart again: still exactly one copy, and rollback cleanly restores legacy qualifiedId across restart.
+  s.close()
+  s = openMgr()
+  assert.equal(s.mgr.view().installed.length, 1)
+  assert.equal(s.mgr.view().installed[0].qualifiedId, 'heysimp.official.cooking')
+  await s.mgr.act({ type: 'rollback', installationId: instId })
+  await s.mgr.act({ type: 'install', reviewId: s.mgr.view().review!.reviewId })
+  s.close()
+  s = openMgr()
+  assert.equal(s.mgr.view().installed.length, 1)
+  assert.equal(s.mgr.view().installed[0].qualifiedId, 'example.kitchen.cooking')
+  assert.equal(s.mgr.view().installed[0].edition, '1.0.1')
 })

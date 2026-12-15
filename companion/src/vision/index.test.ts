@@ -9,8 +9,8 @@ const plan=compileModule(readFileSync('fixtures/modules/example.json'))
 const reader=plan.document.recipe.reader
 const frame={runId:'a',sourceId:'s',generation:1,atMs:1,sequence:1}
 const cards=[
-  {name:'Oak',center:0.85,confidence:1,attack:4,health:5},
-  {name:'Oak',center:0.05,confidence:0.99,golden:true},
+  {name:'Oak',center:0.85,confidence:1},
+  {name:'Oak',center:0.05,confidence:0.99},
   {name:'Elm',center:0.33,confidence:0.47},
 ]
 const recruit={facts:plan.document.examples[0].steps[0].facts,confidence:{phase:1,hp:1,armor:1,players:1},
@@ -19,11 +19,12 @@ function reply() {
   return {status:200,bytes:new TextEncoder().encode(JSON.stringify({done:true,
     message:{role:'assistant',content:JSON.stringify(recruit)}}))}
 }
-test('phase precedes position. An empty hand, unseen shop, golden copy, uncertain center and duplicate stay distinct',()=>{
+test('phase precedes position. An empty hand, unseen shop, uncertain center and duplicate stay distinct',()=>{
   const data=parseReading(frame,reader,JSON.stringify(recruit))
   assert.deepEqual(data.rows,{warband:['Oak',null,'Oak'],hand:[]})
-  assert.equal(data.positions.warband[0].golden,true)
-  assert.equal(data.positions.warband[2].health,5)
+  assert.equal(data.positions.warband[0].center,0.05)
+  assert.equal(data.positions.warband[2].center,0.85)
+  assert.throws(()=>parseReading(frame,reader,JSON.stringify({...recruit,rows:{warband:[{name:'Oak',center:0.5,confidence:1,golden:true}]}})))
   const last=observe(plan,initialEvidence(frame),data,1)
   const combat={...recruit,facts:{...recruit.facts,phase:'combat'},rows:{opponent:cards}}
   const next=parseReading({...frame,sequence:2},reader,JSON.stringify(combat),new Set(['Elm']))

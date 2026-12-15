@@ -10,13 +10,17 @@ export type FieldSpec =
   | { readonly type: 'boolean' | 'text' }
   | { readonly type: 'choice'; readonly values: readonly string[] }
 export interface ReaderTarget {
-  /** Human-friendly name of the game or app this module watches, e.g. "Hearthstone" or "League of Legends". */
+  /** Human-friendly name of the game or app this module watches, e.g. "League of Legends" or "Blender". */
   readonly name: string
   /** Case-insensitive window title substrings used to auto-detect the open game or app. */
   readonly windows?: readonly string[]
   /** Short setup hint shown before picking a window. */
   readonly hint?: string
 }
+export type ReaderSetting =
+  | { readonly id: string; readonly type: 'boolean'; readonly label: string; readonly description?: string; readonly default?: boolean }
+  | { readonly id: string; readonly type: 'text'; readonly label: string; readonly description?: string; readonly default?: string }
+  | { readonly id: string; readonly type: 'choice'; readonly label: string; readonly description?: string; readonly values: readonly string[]; readonly default?: string }
 export interface ReaderSpec {
   readonly kind: 'visual' | 'facts'
   readonly version: 1
@@ -24,14 +28,17 @@ export interface ReaderSpec {
   readonly fields: Readonly<Record<string, FieldSpec>>
   readonly rows?: readonly { readonly id: string; readonly when?: string; readonly hint: string }[]
   readonly target?: ReaderTarget
+  /** Optional user-configurable settings passed to a standalone connector via start.config. */
+  readonly settings?: readonly ReaderSetting[]
 }
 export type Predicate =
   | { readonly field: string; readonly op: 'changed' }
-  | { readonly field: string; readonly op: 'eq'; readonly value: Fact }
-  | { readonly field: string; readonly op: 'gt' | 'crossDownTo'; readonly value: number }
+  | { readonly field: string; readonly op: 'eq' | 'neq'; readonly value: Fact }
+  | { readonly field: string; readonly op: 'gt' | 'gte' | 'lt' | 'lte' | 'crossDownTo' | 'crossBelow' | 'crossAbove'; readonly value: number }
 export interface RecipeRule {
   readonly id: string
-  readonly all: readonly Predicate[]
+  readonly all?: readonly Predicate[]
+  readonly any?: readonly Predicate[]
   readonly frequency: 'oncePerRun' | 'perOccurrence'
   readonly cooldownMs?: number
   readonly ttlMs: number
@@ -42,8 +49,10 @@ export interface Recipe {
   readonly context: string
   readonly feedback: string
   readonly references?: readonly string[]
-  /** Controls when an external adviser speaks unasked: 'rules' (default for generic modules) or 'changes' (ongoing commentary). */
+  /** Controls when an external adviser speaks unasked: 'rules' (default) or 'changes' (ongoing commentary). */
   readonly proactive?: 'rules' | 'changes'
+  /** Optional desired session length in minutes (5..480) for timed runs. */
+  readonly sessionMinutes?: number
   readonly rules: readonly RecipeRule[]
 }
 export interface SampleStep {
@@ -59,6 +68,8 @@ export interface ModuleV2 {
   readonly moduleId: string
   readonly edition: string
   readonly hostVersions: readonly [2]
+  /** Optional minimum HeySimp Desktop semver required by newer schema features in this module. */
+  readonly minAppVersion?: string
   readonly capabilities: readonly ['activity']
   readonly remix?: 'closed' | 'with-credit'
   readonly derivedFrom?: { readonly qualifiedId: string; readonly edition: string; readonly credit: string }
@@ -222,6 +233,7 @@ export interface InstalledModule extends ModuleSummary {
   readonly previousEdition?: string
   readonly revoked?: string
   readonly connector?: ConnectorInfo
+  readonly originRepo?: string
 }
 export interface ModuleReview extends ModuleSummary {
   readonly reviewId: string
@@ -291,7 +303,7 @@ export type ModuleAction =
   | { type: 'importFolder' }
   | { type: 'installGithub'; repo: string }
   | { type: 'install' | 'cancel' | 'preview'; reviewId: string }
-  | { type: 'replay' | 'start' | 'update' | 'rollback' | 'remove' | 'reloadDev'; installationId: string }
+  | { type: 'replay' | 'start' | 'update' | 'checkUpdate' | 'rollback' | 'remove' | 'reloadDev'; installationId: string }
   | { type: 'allow'; runId: string; goal: string; mode: ActivityMode }
   | { type: 'decline' | 'askOpen' | 'correctOpen' | 'closePanel' | 'stop' | 'revoke' | 'next' | 'retry' | 'dismissStop' | 'finish'; runId: string }
   | { type: 'mode'; runId: string; mode: ActivityMode }

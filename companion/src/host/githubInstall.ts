@@ -103,15 +103,34 @@ interface ReleaseAsset {
   size?: unknown
 }
 
+export interface FetchGithubOptions {
+  /** Require a published GitHub Release (never fall back to unreleased files on `main`). */
+  readonly releaseOnly?: boolean
+}
+
+function manifestRequiresConnector(bytes: Uint8Array): boolean {
+  try {
+    const parsed = JSON.parse(Buffer.from(bytes).toString('utf8')) as {
+      recipe?: { reader?: { inputs?: unknown } }
+    }
+    const inputs = parsed?.recipe?.reader?.inputs
+    return Array.isArray(inputs) && inputs.includes('connector')
+  } catch {
+    return false
+  }
+}
+
 /**
  * Fetch the `.heymod` module file from a GitHub repository's latest release,
- * falling back to `dist/<short>.heymod` or `module.json` on `main` when no
- * release has been tagged yet.
+ * falling back to `dist/<short>.heymod` or `module.json` on `main` only when
+ * GitHub explicitly returns 404 (no release has been tagged yet) and the caller
+ * did not request `releaseOnly`.
  */
 export async function fetchGithubModule(
   input: string,
   fetcher: typeof fetch = fetch,
   signal?: AbortSignal,
+  options?: FetchGithubOptions,
 ): Promise<GithubModuleFetchResult> {
   const repo = parseGithubRepo(input)
   if (!repo) {
@@ -138,39 +157,54 @@ export async function fetchGithubModule(
       throw Error(`Release contains multiple .heymod files (${heymods.map((a) => a.name).join(', ')}). Publish one module per release.`)
     }
     const heymod = heymods[0]
-    if (heymod) {
-      const fileRes = await fetcher(heymod.browser_download_url, { headers: { 'user-agent': 'HeySimp-Desktop' }, signal })
-      if (!fileRes.ok) throw Error(`Could not download ${heymod.name} from ${repo.slug}.`)
-      const bytes = await readBoundedBytes(fileRes, packByteLimit)
-      let moduleId: string | undefined
-      try {
-        const parsed = JSON.parse(Buffer.from(bytes).toString('utf8')) as { moduleId?: unknown }
-        if (typeof parsed.moduleId === 'string' && parsed.moduleId.trim()) moduleId = parsed.moduleId.trim()
-      } catch { /* fall back to filename stem */ }
-      if (!moduleId && heymod.name.toLowerCase().endsWith('.heymod')) {
-        moduleId = heymod.name.slice(0, -'.heymod'.length) || undefined
-      }
-      const validConnectors = assets.filter(
-        (a): a is ReleaseAsset & { name: string; browser_download_url: string } =>
-          typeof a.name === 'string' && /connector\.(cjs|mjs)$/i.test(a.name)
-          && typeof a.browser_download_url === 'string' && isAllowedGithubUrl(a.browser_download_url)
-          && (typeof a.size !== 'number' || a.size <= 4 * 1024 * 1024),
-      )
-      const chosenConnectorName = selectConnectorName(validConnectors.map((a) => a.name), moduleId)
-      const conn = chosenConnectorName ? validConnectors.find((a) => a.name === chosenConnectorName) : undefined
-      return {
-        repo,
-        bytes,
-        filename: heymod.name,
-        ...(typeof data.tag_name === 'string' ? { releaseTag: data.tag_name } : {}),
-        ...(conn
-          ? { connectorAsset: { name: conn.name, url: conn.browser_download_url, size: Number(conn.size) || 0 } }
-          : {}),
-      }
+    if (!heymod) {
+      throw Error(`Latest GitHub release in ${repo.slug} does not include a .heymod asset.`)
+    }
+    const fileRes = await fetcher(heymod.browser_download_url, { headers: { 'user-agent': 'HeySimp-Desktop' }, signal })
+    if (!fileRes.ok) throw Error(`Could not download ${heymod.name} from ${repo.slug}.`)
+    const bytes = await readBoundedBytes(fileRes, packByteLimit)
+    let moduleId: string | undefined
+    try {
+      const parsed = JSON.parse(Buffer.from(bytes).toString('utf8')) as { moduleId?: unknown }
+      if (typeof parsed.moduleId === 'string' && parsed.moduleId.trim()) moduleId = parsed.moduleId.trim()
+    } catch { /* fall back to filename stem */ }
+    if (!moduleId && heymod.name.toLowerCase().endsWith('.heymod')) {
+      moduleId = heymod.name.slice(0, -'.heymod'.length) || undefined
+    }
+    const validConnectors = assets.filter(
+      (a): a is ReleaseAsset & { name: string; browser_download_url: string } =>
+        typeof a.name === 'string' && /connector\.(cjs|mjs)$/i.test(a.name)
+        && typeof a.browser_download_url === 'string' && isAllowedGithubUrl(a.browser_download_url)
+        && (typeof a.size !== 'number' || a.size <= 4 * 1024 * 1024),
+    )
+    const chosenConnectorName = selectConnectorName(validConnectors.map((a) => a.name), moduleId)
+    const conn = chosenConnectorName ? validConnectors.find((a) => a.name === chosenConnectorName) : undefined
+    if (manifestRequiresConnector(bytes) && !conn) {
+      throw Error(`Release ${typeof data.tag_name === 'string' ? data.tag_name : 'latest'} in ${repo.slug} requires a connector, but no matching connector asset was found.`)
+    }
+    return {
+      repo,
+      bytes,
+      filename: heymod.name,
+      ...(typeof data.tag_name === 'string' ? { releaseTag: data.tag_name } : {}),
+      ...(conn
+        ? { connectorAsset: { name: conn.name, url: conn.browser_download_url, size: Number(conn.size) || 0 } }
+        : {}),
     }
   }
 
-  // 2. Fallback: raw dist/<short>.heymod or root module.json on `main`.
+  // Never fall back to unreleased `main` on API rate limits or server errors.
+  if (releaseRes.status === 403 || releaseRes.status === 429) {
+    throw Error(`GitHub API rate limit reached while checking ${repo.slug}. Wait a moment and try again.`)
+  }
+  if (releaseRes.status !== 404) {
+    throw Error(`Could not check GitHub releases for ${repo.slug} (HTTP ${releaseRes.status}). Try again later.`)
+  }
+  if (options?.releaseOnly) {
+    throw Error(`No published GitHub release found in ${repo.slug}.`)
+  }
+
+  // 2. Explicit draft fallback: raw dist/<short>.heymod or root module.json on `main` (data-only modules without a release yet).
   const short = repo.repo.replace(/^heysimp-/i, '')
   const candidates = [
     `dist/${short}.heymod`,
@@ -182,6 +216,9 @@ export async function fetchGithubModule(
     const res = await fetcher(rawUrl, { headers: { 'user-agent': 'HeySimp-Desktop' }, signal })
     if (res.ok) {
       const bytes = await readBoundedBytes(res, packByteLimit)
+      if (manifestRequiresConnector(bytes)) {
+        throw Error(`${repo.slug} requires a connector, which can only be installed from a published GitHub Release.`)
+      }
       return { repo, bytes, filename: rel.split('/').pop() ?? rel }
     }
   }

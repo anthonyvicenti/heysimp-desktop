@@ -72,8 +72,8 @@ test('installation focuses Start, which opens the connection choice, and replays
   button('Start').click()
   assert.deepEqual(sent.pop(), { type: 'module', action: { type: 'start', installationId: installed.installationId } })
   const setup: NonNullable<HostView['live']> = {
-    title: installed.title, inputs: installed.access.inputs, builtInReader: true, waiting: false,
-    window: { available: true, reason: '' }, models: [], hasReferences: false,
+    title: installed.title, inputs: installed.access.inputs, waiting: false,
+    window: { available: true, reason: '' }, models: ['local-vision'], hasReferences: false,
   }
   draw({}, 'library', setup)
   assert.equal(doc.activeElement, root.querySelector('[data-focus=module-connection]'))

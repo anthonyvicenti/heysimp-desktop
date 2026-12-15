@@ -1,14 +1,15 @@
 {
   "format": "heysimp.module",
   "version": 2,
-  "publisherId": "example.kitchen",
+  "publisherId": "heysimp.official",
   "moduleId": "cooking",
-  "edition": "1.0.1",
+  "edition": "2.0.0",
   "hostVersions": [2],
+  "minAppVersion": "0.5.26",
   "capabilities": ["activity"],
   "remix": "with-credit",
   "title": "Cooking together · Whisk and fold",
-  "summary": "Watch a short baking tutorial together. Notice the first switch to folding, then leave the cook room to practice.",
+  "summary": "Watch a short baking tutorial together. Notice the first switch to folding and the final pour, then leave the cook room to practice.",
   "recipe": {
     "reader": {
       "kind": "visual",
@@ -20,7 +21,7 @@
       }
     },
     "context": "Use only the chosen tutorial. Read the visible step number and the movement of the utensil in the bowl. Distinguish rapid whisking from lifting the mixture over itself with a spatula. If the hands or step label are obscured, mark the corresponding field unknown. Do not infer ingredients or actions outside the frame.",
-    "feedback": "Give one friendly nudge when the cook switches to folding. Stay quiet during repeated shots and when the movement is unclear. On request, discuss only what was visible in the selected step.",
+    "feedback": "Give one friendly nudge when the cook switches to folding and another when pouring begins. Stay quiet during repeated shots and when the movement is unclear. On request, discuss only what was visible in the selected step.",
     "rules": [
       {
         "id": "start-folding",
@@ -32,6 +33,17 @@
         "frequency": "oncePerRun",
         "ttlMs": 5000,
         "sampleLine": "They’ve switched to folding — watch that gentle lift!"
+      },
+      {
+        "id": "ready-to-pour",
+        "all": [
+          { "field": "technique", "op": "changed" },
+          { "field": "technique", "op": "eq", "value": "pouring" },
+          { "field": "step", "op": "gte", "value": 3 }
+        ],
+        "frequency": "oncePerRun",
+        "ttlMs": 5000,
+        "sampleLine": "Batter looks smooth — time to pour it into the pan!"
       }
     ]
   },
@@ -44,6 +56,14 @@
         { "atMs": 2000, "facts": { "step": 2, "technique": null }, "expect": [] },
         { "atMs": 3000, "facts": { "step": 2, "technique": "folding" }, "expect": ["start-folding"] },
         { "atMs": 4000, "facts": { "step": 2, "technique": "folding" }, "expect": [] }
+      ]
+    },
+    {
+      "name": "Ready to pour into the pan",
+      "steps": [
+        { "atMs": 0, "facts": { "step": 2, "technique": "folding" }, "expect": [] },
+        { "atMs": 1200, "facts": { "step": 3, "technique": "pouring" }, "expect": ["ready-to-pour"] },
+        { "atMs": 2400, "facts": { "step": 3, "technique": "pouring" }, "expect": [] }
       ]
     }
   ]

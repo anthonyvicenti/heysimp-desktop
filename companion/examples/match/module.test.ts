@@ -6,7 +6,7 @@ import { createModuleRun, replayModule } from '../../src/activities/module.ts'
 import { deferred } from '../../fixtures/index.ts'
 import { matchAdviser, playerGoal, sampleReader, silentVoice } from './scripted.ts'
 
-const bytes = readFileSync(new URL('./battlegrounds.heymod', import.meta.url))
+const bytes = readFileSync(new URL('./match.heymod', import.meta.url))
 const plan = compileModule(bytes)
 const binding = { sourceId: 'one', generation: 1, runId: 'rehearsal' }
 const { runId } = binding
@@ -20,8 +20,9 @@ test('the exact public file matches the draft. All 12 steps replay, changing one
   assert.ok(trace.every(entry => entry.ok))
   assert.deepEqual(trace.filter(entry => entry.caption).map(entry => [entry.example, entry.step]), [[0, 2], [1, 2]])
   const rule = plan.document.recipe.rules[0]
+  const all = rule.all!
   const recipe = { ...plan.document.recipe, rules: [{ ...rule, all: [
-    { ...rule.all[0], value: 3 }, rule.all[1],
+    { ...all[0], value: 3 }, all[1],
   ] }] }
   const changed = replayModule(compileModule({ ...plan.document, recipe }))
   assert.ok(changed.every(entry => !entry.caption))
@@ -70,7 +71,7 @@ test('Ask about the highlight, acknowledge a missing slot, correct it and ask ag
   assert.match(await ask('Why did you think we were done?'), /one health and no armor.*top four/)
   assert.match(await ask('What was in slot 2?'), /unreadable/)
   const before = pin('correctOpen')
-  assert.ok(run.act({ ...before, type: 'correct', row: 'warband', slot: 2, value: 'Golden Elm' }))
+  assert.ok(run.act({ ...before, type: 'correct', row: 'squad', slot: 2, value: 'Golden Elm' }))
   assert.ok(run.view().snapshot!.revision > before.revision)
   assert.match(await ask('What was in slot two?'), /Golden Elm/)
   assert.match(await ask('What was in slot 3?'), /Oak/)

@@ -23,10 +23,14 @@ export function ModuleShelf(root: HTMLElement, act: (intent: Intent) => void) {
     node.className = className
     return node
   }
-  function source(item: ModuleSummary & { connector?: unknown }) {
+  function source(item: ModuleSummary & { connector?: unknown; originRepo?: string }) {
     const execution = item.connector ? 'Runs local code' : 'Data only'
-    return (item.origin === 'local' ? 'Unverified local copy' : 'Verified catalog release') +
-      ' · ' + execution + ' · ' + item.qualifiedId + ' · Edition ' + item.edition
+    const origin = item.origin === 'catalog'
+      ? 'Verified catalog release'
+      : item.originRepo
+        ? `GitHub · ${item.originRepo}`
+        : 'Unverified local copy'
+    return origin + ' · ' + execution + ' · ' + item.qualifiedId + ' · Edition ' + item.edition
   }
   function facts(item: ModuleSummary) {
     const details = el('div', '', 'library-details')
@@ -61,7 +65,7 @@ export function ModuleShelf(root: HTMLElement, act: (intent: Intent) => void) {
       try { act(intent) } catch { feedback.textContent = 'The app did not respond. Try again.' }
     }
     if (view.live && library) {
-      const update = view.starters?.find(s => s.update && s.id === view.live?.moduleId)
+      const update = view.starters?.find(s => s.update && (s.id === view.live?.moduleId || s.replaces?.includes(view.live?.moduleId ?? '')))
       if (update) wrapper.append(el('p', 'An updated reader is available. Choose Back to modules, then Review ' +
         update.title + ' update to see the new options.', 'module-notice'))
       setup.draw(wrapper, view.live, send)
@@ -91,7 +95,7 @@ export function ModuleShelf(root: HTMLElement, act: (intent: Intent) => void) {
         load.disabled = true
         send({ type: 'library', action: { type: 'import' } })
       })
-      const starters = view.starters?.filter(s => s.update || !installed.some(i => i.qualifiedId === s.id))
+      const starters = view.starters?.filter(s => s.update || !installed.some(i => i.qualifiedId === s.id || s.replaces?.includes(i.qualifiedId)))
       load.className = installed.length || starters?.length ? '' : 'primary'
       load.dataset.focus = 'module-import'
       top.append(heading)
@@ -166,7 +170,7 @@ export function ModuleShelf(root: HTMLElement, act: (intent: Intent) => void) {
         if (item.needs?.length) card.append(el('p', 'Needs setup · ' + item.needs.join(' · ')))
         if (item.revoked) card.append(el('p', item.revoked))
         const actions = el('div', '', 'module-actions')
-        const make = (text: string, type: 'start' | 'replay' | 'update' | 'rollback' | 'remove' | 'reloadDev') =>
+        const make = (text: string, type: 'start' | 'replay' | 'update' | 'checkUpdate' | 'rollback' | 'remove' | 'reloadDev') =>
           control(text, type + '-' + installationId, () => ({ type, installationId }))
         if (!item.revoked && (!run || run.status === 'stopped')) {
           const live = item.access.inputs.some(input => input !== 'sample')
@@ -179,6 +183,7 @@ export function ModuleShelf(root: HTMLElement, act: (intent: Intent) => void) {
           actions.append(replay)
         }
         if (item.connector?.devFolder && !currentRun) actions.append(make('Reload connector', 'reloadDev'))
+        if (item.originRepo && !currentRun) actions.append(make('Check for updates', 'checkUpdate'))
         if (item.origin === 'local') actions.append(make('Update', 'update'))
         if (item.previousEdition && !currentRun) actions.append(make('Roll back', 'rollback'))
         if (!currentRun) actions.append(make('Remove', 'remove'))

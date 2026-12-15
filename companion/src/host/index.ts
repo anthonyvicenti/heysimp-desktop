@@ -145,7 +145,13 @@ function conversation(context: DesktopContext, profile: SceneStore, options: Hos
   let activityPlayback: PlaybackEvent | undefined
   const connectors = connectorStore(context.profileDir, options.equipment?.distDir)
   const savedByok = byokStore(context.profileDir, options.sealer)
-  const activity = hasModuleStorage(profile) ? activityManager(openModuleLibrary(profile), render, options.files, {
+  const moduleLibrary = hasModuleStorage(profile) ? openModuleLibrary(profile) : undefined
+  if (moduleLibrary) {
+    try {
+      connectors.reconcile(moduleLibrary.state().installed)
+    } catch { /* damaged library surfaces via normal view error boundary */ }
+  }
+  const activity = moduleLibrary ? activityManager(moduleLibrary, render, options.files, {
     equipment: options.equipment, window: context.window, files: options.files, local,
     localOnly: () => profile.readPreferences().localOnly,
     hasDesktopVoice: options.hasDesktopVoice,
@@ -153,18 +159,22 @@ function conversation(context: DesktopContext, profile: SceneStore, options: Hos
     lastMatchSummary: options.lastMatchSummary,
     accountChat: options.accountChat,
     byokStore: savedByok,
-    connectorFor: (installationId, qualifiedId) => connectors.resolve(installationId, qualifiedId),
+    connectorFor: (installationId, qualifiedId, expectedDigest) => connectors.resolve(installationId, qualifiedId, expectedDigest),
     stageConnector: (installationId, staged) => connectors.stageSave(installationId, staged),
+    stageClearConnector: (installationId, opts) => connectors.stageClear(installationId, opts),
     commitConnector: (installationId, preservePrevious) => { connectors.commitStaged(installationId, preservePrevious) },
     abortConnector: (installationId) => connectors.abortStaged(installationId),
     saveConnector: (installationId, staged, preservePrevious) => { connectors.save(installationId, staged, preservePrevious) },
-    clearConnector: (installationId, preservePrevious) => connectors.clearCurrent(installationId, preservePrevious),
-    peekPreviousConnector: (installationId) => connectors.peekPrevious(installationId),
-    rollbackConnector: (installationId) => connectors.rollback(installationId),
+    clearConnector: (installationId, preservePrevious, manifestDigest) => connectors.clearCurrent(installationId, preservePrevious, manifestDigest),
+    peekPreviousConnector: (installationId, expectedPreviousDigest, previousNeedsConnector) =>
+      connectors.peekPrevious(installationId, expectedPreviousDigest, previousNeedsConnector),
+    rollbackConnector: (installationId, expectedPreviousDigest, previousNeedsConnector) =>
+      connectors.rollback(installationId, expectedPreviousDigest, previousNeedsConnector),
     removeConnector: (installationId) => connectors.remove(installationId),
     setOriginRepo: (installationId, repoSlug) => connectors.setOriginRepo(installationId, repoSlug),
     getOriginRepo: (installationId) => connectors.getOriginRepo(installationId),
     removeOriginRepo: (installationId) => connectors.removeOriginRepo(installationId),
+    replacesFor: (qualifiedId) => options.starters?.find(s => s.id === qualifiedId)?.replaces,
     character: () => profile.readScene(sceneId).character,
     voice() {
       const pref = profile.readPreferences().voice
@@ -256,6 +266,7 @@ function conversation(context: DesktopContext, profile: SceneStore, options: Hos
             starters: options.starters?.map(starter => ({
               id: starter.id, title: starter.title,
               update: !!starterUpdate(starter, modules.installed),
+              ...(starter.replaces?.length ? { replaces: starter.replaces } : {}),
             })) })
         } catch { base.notice = 'Cannot read installed modules. Your conversations are still available.' }
       }
@@ -576,12 +587,18 @@ function conversation(context: DesktopContext, profile: SceneStore, options: Hos
       if (action.type === 'starter' && screen === 'library') {
         const starter = options.starters?.find(item => item.id === action.starterId)
         if (starter) {
-          activity.preview(
-            starter.read(),
-            starterUpdate(starter, activity.library.state().installed),
-            starter.readConnector?.(),
-            starter.repo,
-          )
+          if (starter.read) {
+            const target = starterUpdate(starter, activity.library.state().installed)
+            activity.preview(
+              starter.read(),
+              target,
+              starter.readConnector?.(),
+              starter.repo,
+              { allowIdentityMigration: Boolean(target && starter.replaces?.length) },
+            )
+          } else if (starter.repo) {
+            return activity.act({ type: 'installGithub', repo: starter.repo })
+          }
         }
         return render()
       }

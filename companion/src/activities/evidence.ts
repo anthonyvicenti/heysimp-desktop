@@ -75,10 +75,19 @@ function test(predicate: Predicate, before: Facts, current: Facts) {
   switch (predicate.op) {
     case 'changed': return past != null && past !== value
     case 'crossDownTo': return typeof past === 'number' && past > predicate.value && value === predicate.value
+    case 'crossBelow': return typeof past === 'number' && typeof value === 'number' && past >= predicate.value && value < predicate.value
+    case 'crossAbove': return typeof past === 'number' && typeof value === 'number' && past <= predicate.value && value > predicate.value
     case 'eq': return value === predicate.value
+    case 'neq': return value !== predicate.value
     case 'gt': return typeof value === 'number' && value > predicate.value
+    case 'gte': return typeof value === 'number' && value >= predicate.value
+    case 'lt': return typeof value === 'number' && value < predicate.value
+    case 'lte': return typeof value === 'number' && value <= predicate.value
   }
 }
+
+const isEdgeOp = (op: Predicate['op']) =>
+  op === 'changed' || op === 'crossDownTo' || op === 'crossBelow' || op === 'crossAbove'
 
 function retain(state: Evidence, snapshot: ActivitySnapshot) {
   const lastRows = { ...state.lastRows }
@@ -122,18 +131,22 @@ export function observe(plan: ModulePlan, state: Evidence, frame: Candidate, now
     const held = memory?.pending && memory.pending.until > atMs ? memory.pending : undefined
     const before = held?.before ?? previous?.facts ?? {}
     const until = held?.until ?? atMs + rule.ttlMs
-    const partial = rule.all.some(p => values.facts[p.field] == null)
-    if (partial) {
+    const allList = rule.all ?? []
+    const anyList = rule.any ?? []
+    const allFalsified = allList.some(p => values.facts[p.field] != null && !test(p, before, values.facts))
+    const allHasNull = allList.some(p => values.facts[p.field] == null)
+    const anyPassed = anyList.length === 0 || anyList.some(p => values.facts[p.field] != null && test(p, before, values.facts))
+    const anyUncertain = anyList.length > 0 && !anyPassed && anyList.some(p => values.facts[p.field] == null)
+    if (!allFalsified && (allHasNull || anyUncertain)) {
       // Keep the pre-transition evidence only as long as this occurrence can matter.
-      if (previous && rule.all.every(p => values.facts[p.field] == null || test(p, before, values.facts))) {
-        result.pending = { before, until }
-      }
+      if (previous) result.pending = { before, until }
       result.active = !!memory?.active
       reason = 'Uncertain reading. Waiting for confirmation.'
       continue
     }
-    result.active = rule.all.every(p => test(p, before, values.facts))
-    const edge = rule.all.some(p => p.op === 'changed' || p.op === 'crossDownTo')
+    result.active = !allFalsified && !allHasNull && anyPassed
+    const edge = allList.some(p => isEdgeOp(p.op))
+      || anyList.some(p => values.facts[p.field] != null && isEdgeOp(p.op) && test(p, before, values.facts))
     if (!previous || !result.active || (!edge && memory?.active)) continue
     if (now >= until) { reason = 'Moment expired.'; continue }
     if (result.fired !== undefined && atMs - result.fired < (rule.cooldownMs ?? 0)) {

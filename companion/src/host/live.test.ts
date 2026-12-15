@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -12,11 +12,11 @@ import { compileModule } from '../packs/module.ts'
 import { createHost } from './index.ts'
 import { prepareActivity, type ActivityTools } from './live.ts'
 
-const file = 'examples/match/battlegrounds.heymod'
+const file = 'examples/match/match.heymod'
 const plan = compileModule(readFileSync(file))
 const settings = { runId: 'review', generation: 1, installationId: 'game', plan }
 const connect = { type: 'connect', client: 'Codex', scope: 'activity' } as const
-const picture = { type: 'choose', model: '', input: 'image', speech: false, persona: false } as const
+const picture = { type: 'choose', model: 'example', input: 'image', speech: false, persona: false } as const
 const denied = (): never => { throw Error('Unexpected service call.') }
 
 // Keep the real pairing state machine. No clipboard, sockets, models or account.
@@ -74,23 +74,24 @@ test('IPC accepts user-initiated agents (Codex, Claude Code, Antigravity), BYOK,
   assert.ok(!isLiveAction({ ...connect, localOnly: false }))
   assert.ok(isLiveAction({ type: 'local' }))
   assert.ok(isLiveAction({ type: 'refreshWindows' }))
-  assert.ok(isLiveAction({ type: 'enablePowerLog' }))
+  assert.ok(!isLiveAction({ type: 'enablePowerLog' }))
   assert.ok(isLiveAction({ type: 'byok', url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini', apiKey: 'sk-1' }))
   assert.ok(!isLiveAction({ type: 'byok', url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' }))
   assert.ok(isLiveAction({ type: 'confirm', peer: '0123abcd' }))
-  assert.ok(isLiveAction({ type: 'choose', input: 'window', model: '', speech: false, persona: false, source: 'powerlog' }))
-  assert.ok(!isLiveAction({ type: 'choose', input: 'window', model: '', speech: false, persona: false, source: 'evil' }))
+  assert.ok(isLiveAction({ type: 'choose', input: 'connector', model: '', speech: false, persona: false, settings: { autoConfigure: true, mode: 'fast' } }))
+  assert.ok(!isLiveAction({ type: 'choose', input: 'connector', model: '', speech: false, persona: false, settings: { bad: 123 } }))
+  assert.ok(!isLiveAction({ type: 'choose', input: 'window', model: '', speech: false, persona: false, source: 'powerlog' }))
   assert.ok(!isLiveAction({ type: 'local', client: 'Codex' }))
   assert.ok(!isLiveAction({ type: 'confirm', peer: '0123abcd', mode: 'agent' }))
   for (const peer of [12345678, undefined, '', 'ABCdef09', '123456789', '1234567z'])
     assert.ok(!isLiveAction({ type: 'confirm', peer }))
 })
 
-test('Battlegrounds exposes Hearthstone target metadata and BYOK works end-to-end without exposing the API key', async t => {
+test('module exposes target metadata and BYOK works end-to-end without exposing the API key', async t => {
   const f = fixture(t, undefined, async () =>
-    Response.json({ choices: [{ message: { role: 'assistant', content: 'Buy the triple and freeze.' } }] }))
-  assert.equal(f.view().target?.name, 'Hearthstone')
-  assert.deepEqual(f.view().target?.windows, ['hearthstone'])
+    Response.json({ choices: [{ message: { role: 'assistant', content: 'Play the strong line and hold.' } }] }))
+  assert.equal(f.view().target?.name, 'Arena Match')
+  assert.deepEqual(f.view().target?.windows, ['arena'])
 
   await f.act({ type: 'byok', url: 'http://api.openai.com/v1', model: 'gpt-4.1-mini', apiKey: 'sk-bad' })
   assert.equal(f.view().mode, undefined)
@@ -103,7 +104,7 @@ test('Battlegrounds exposes Hearthstone target metadata and BYOK works end-to-en
   assert.equal(f.view().byok?.hasKey, true)
   assert.doesNotMatch(JSON.stringify(f.view()), /sk-live-secret/)
 
-  const offer = await f.act({ ...picture, input: 'sample' })
+  const offer = await f.act({ ...picture, model: '', input: 'sample' })
   assert.equal(offer?.status, 'pending')
   assert.deepEqual(offer?.routes.map(r => [r.operation, r.destination.id]), [
     ['facts', 'api:api.openai.com'], ['questions', 'api:api.openai.com'],
@@ -115,7 +116,7 @@ test('Battlegrounds exposes Hearthstone target metadata and BYOK works end-to-en
     assert.ok(active.act({ type: 'askOpen', runId: settings.runId }))
     assert.ok(active.act({ type: 'ask', runId: settings.runId, snapshotId, revision, question: 'What next?' }))
     await new Promise(resolve => setTimeout(resolve, 20))
-    assert.equal(active.view().caption, 'Buy the triple and freeze.')
+    assert.equal(active.view().caption, 'Play the strong line and hold.')
   } finally {
     active.stop()
   }
@@ -131,29 +132,89 @@ test('Antigravity pairing copies a prompt and routes approved observations to an
   await f.request(peer)
   await f.act({ type: 'confirm', peer })
   assert.equal(f.view().mode, 'agent')
-  const offer = await f.act({ ...picture, input: 'sample' })
+  const offer = await f.act({ ...picture, model: '', input: 'sample' })
   assert.equal(offer?.routes.find(r => r.operation === 'facts')?.destination.id, 'antigravity')
 })
 
-test('Battlegrounds Power.log source skips window picker, omits pixel capture routes, and starts cleanly', async t => {
-  const f = fixture(t)
-  await f.act({ type: 'local' })
-  const offer = await f.act({ type: 'choose', input: 'window', model: '', speech: false, persona: false, source: 'powerlog' })
-  assert.equal(offer?.status, 'pending')
-  assert.equal(offer?.source, 'Hearthstone · Game Log (Power.log)')
-  assert.match(offer!.limits, /Power\.log/)
-  assert.match(offer!.limits, /Zero screen capture/)
-  assert.equal(offer?.routes.some(r => r.operation === 'images'), false)
-  assert.equal(offer?.routes.some(r => r.operation === 'capture'), true)
-  const { active, start } = f.begin('active', 'Play for first', () => {})
+test('generic connector settings flow sanitized to start.config and sessionMinutes scales timed limits', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-conn-settings-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const configFile = join(dir, 'received.json')
+  const scriptPath = join(dir, 'sim-connector.cjs')
+  writeFileSync(scriptPath, [
+    'const fs = require("node:fs");',
+    'const readline = require("node:readline");',
+    'process.stdout.write(JSON.stringify({ protocol: 1, type: "ready", name: "Sim", version: "1.0.0" }) + "\\n");',
+    'const rl = readline.createInterface({ input: process.stdin });',
+    'rl.on("line", (line) => {',
+    '  const msg = JSON.parse(line);',
+    '  if (msg.type === "start") {',
+    `    fs.writeFileSync(${JSON.stringify(configFile)}, JSON.stringify(msg.config));`,
+    '    process.stdout.write(JSON.stringify({ protocol: 1, type: "frame", sequence: 1, atMs: Date.now(), facts: { hp: 50 } }) + "\\n");',
+    '  } else if (msg.type === "stop") process.exit(0);',
+    '});',
+  ].join('\n'), 'utf8')
+
+  const connPlan = compileModule({
+    format: 'heysimp.module',
+    version: 2,
+    publisherId: 'acme.sim',
+    moduleId: 'racer',
+    edition: '1.0.0',
+    hostVersions: [2],
+    capabilities: ['activity'],
+    title: 'Sim Racer',
+    summary: 'Reads live race telemetry: lap times and fuel.',
+    recipe: {
+      sessionMinutes: 120,
+      reader: {
+        kind: 'facts',
+        version: 1,
+        inputs: ['sample', 'connector'],
+        fields: { hp: { type: 'integer', min: 0, max: 100 } },
+        settings: [
+          { id: 'autoConfigure', type: 'boolean', label: 'Configure telemetry file', default: false },
+          { id: 'units', type: 'choice', label: 'Units', values: ['metric', 'imperial'], default: 'metric' },
+        ],
+      },
+      context: 'Watch telemetry.',
+      feedback: 'Keep it brief.',
+      rules: [{ id: 'low', all: [{ field: 'hp', op: 'crossBelow', value: 30 }], frequency: 'oncePerRun', ttlMs: 5000, sampleLine: 'Low!' }],
+    },
+    examples: [{ name: 'Drop', steps: [{ atMs: 0, facts: { hp: 50 }, expect: [] }, { atMs: 1000, facts: { hp: 20 }, expect: ['low'] }] }],
+  })
+
+  // First check timed BYOK run respects declared sessionMinutes (120 min, 240 replies).
+  const timed = prepareActivity({
+    localOnly: () => false, changed() {}, lost: denied, playback: denied, character: denied, voice: () => undefined,
+    local: { async checkText() { return { writers: [] } } } as unknown as ActivityTools['local'],
+    connectorFor: () => ({ path: scriptPath, label: 'sim-connector.cjs', size: 100, sha256: 'a'.repeat(64) }),
+  }, { runId: 'r-timed', generation: 1, installationId: 'i1', plan: connPlan })
+  t.after(() => timed.release())
+  assert.equal(timed.view().connectorSettings?.length, 2)
+  await timed.act({ type: 'byok', url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini', apiKey: 'sk-1' })
+  const timedOffer = await timed.act({
+    type: 'choose', input: 'connector', model: '', speech: false, persona: false,
+    settings: { autoConfigure: true, units: 'invalid-choice', extraInjected: 'nope' },
+  })
+  assert.match(timedOffer!.limits, /Up to 120 minutes and 240 replies/)
+  assert.equal(timedOffer!.routes.some(r => r.operation === 'images'), false)
+  const { active, start } = timed.begin('company', '', () => {})
   try {
     start()
-    assert.equal(active.view().status, 'running')
-    assert.equal(active.view().source, 'Hearthstone · Game Log (Power.log)')
+    const deadline = Date.now() + 2500
+    while (Date.now() < deadline && !readFileSyncSafe(configFile)) {
+      await new Promise(r => setTimeout(r, 25))
+    }
+    assert.deepEqual(JSON.parse(readFileSync(configFile, 'utf8')), { autoConfigure: true, units: 'metric' })
   } finally {
     active.stop()
   }
 })
+
+function readFileSyncSafe(path: string): string | undefined {
+  try { return readFileSync(path, 'utf8') } catch { return undefined }
+}
 
 test('setup is locked until a choice and using this PC excludes remote voices even with Local only off', async t => {
   const f = fixture(t)
@@ -164,12 +225,12 @@ test('setup is locked until a choice and using this PC excludes remote voices ev
   await f.act({ type: 'local' })
   assert.equal(f.view().mode, 'local')
   assert.equal(f.view().voice, undefined)
+  await f.act({ type: 'check' })
   await f.act({ ...picture, speech: true })
   assert.equal(f.calls.picks, 0)
   assert.match(f.view().message!, /voice is unavailable/)
   await f.act(connect)
   assert.equal(f.calls.copies, 0)
-  await f.act({ type: 'check' })
   assert.deepEqual(f.view().models, ['example'])
   await f.act({ type: 'disconnect' })
   assert.equal(f.view().mode, undefined)
@@ -371,6 +432,7 @@ test('losing the agent during picture selection discards the result and requires
   await f.act({ type: 'confirm', peer })
   await f.act({ type: 'check' })
   const waiting = f.act(picture)
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(f.calls.picks, 1)
   f.drop()
   f.picker.resolve(file)
