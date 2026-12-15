@@ -3,7 +3,7 @@
   "version": 2,
   "publisherId": "example.kitchen",
   "moduleId": "cooking",
-  "edition": "1.0.0",
+  "edition": "1.0.1",
   "hostVersions": [2],
   "capabilities": ["activity"],
   "remix": "with-credit",
