@@ -15,6 +15,7 @@ interface Pending {
   review: ModuleReview
   expected?: string
   expectedQualifiedId?: string
+  connectorSha256?: string | null
   next: StoredEdition
   bytes?: Uint8Array
   recheck?(): boolean
@@ -82,7 +83,7 @@ function create(journal: Journal, options: Options) {
   }
 
   function begin(next: StoredEdition, operation: ModuleReview['operation'], current?: StoredInstallation,
-    bytes?: Uint8Array, recheck?: () => boolean) {
+    bytes?: Uint8Array, recheck?: () => boolean, connectorSha256?: string | null) {
     if (pending) throw Error('Finish the current module review first.')
     const review: ModuleReview = {
       ...next.summary, operation, reviewId: randomUUID(), installationId: current?.installationId ?? randomUUID(),
@@ -91,13 +92,14 @@ function create(journal: Journal, options: Options) {
     }
     pending = {
       review, next, expected: current?.current.summary.digest,
-      expectedQualifiedId: current?.current.summary.qualifiedId, bytes, recheck,
+      expectedQualifiedId: current?.current.summary.qualifiedId,
+      connectorSha256, bytes, recheck,
     }
     return structuredClone(review)
   }
 
   function preview(input: Uint8Array, target?: string, proof?: SignedRecord, recheck?: () => boolean,
-    opts?: { allowIdentityMigration?: boolean }) {
+    opts?: { allowIdentityMigration?: boolean; connectorSha256?: string | null }) {
     if (!(input instanceof Uint8Array) || input.length > packByteLimit) throw Error('Choose a file up to 256 KiB.')
     const bytes = new Uint8Array(input)
     const next = describe(compileModule(bytes), bytes, proof)
@@ -113,11 +115,12 @@ function create(journal: Journal, options: Options) {
         throw Error('Choose a newer edition of this module from the same source.')
       }
     }
-    const exists = journal.list().some(({ installationId, current }) => installationId !== target
+    const exists = journal.list().some(({ installationId, current, previous: prior }) => installationId !== target
       && current.summary.origin === origin && (origin === 'catalog'
-        ? current.summary.qualifiedId === qualifiedId : current.summary.digest === digest))
-    if (exists) throw Error('Already installed. Choose the installed copy to update.')
-    return begin(next, previous ? 'update' : 'install', previous, bytes, recheck)
+        ? current.summary.qualifiedId === qualifiedId
+        : current.summary.digest === digest || prior?.summary.digest === digest))
+    if (exists) throw Error('Already installed. Choose the installed copy to update or roll back.')
+    return begin(next, previous ? 'update' : 'install', previous, bytes, recheck, opts?.connectorSha256)
   }
 
   function manage(id: string, operation: 'rollback' | 'remove') {
@@ -141,7 +144,7 @@ function create(journal: Journal, options: Options) {
 
   function confirm(reviewId: string): string {
     if (confirmed?.reviewId === reviewId) return confirmed.installationId
-    const { review, expected, expectedQualifiedId, next, bytes, recheck } = requireReview(reviewId)
+    const { review, expected, expectedQualifiedId, connectorSha256, next, bytes, recheck } = requireReview(reviewId)
     const id = review.installationId!
     if (expected !== undefined && get(id).current.summary.digest !== expected) throw Error('Review the latest edition.')
     if (review.operation !== 'update' && pins.has(id)) throw Error('Stop this activity before changing it.')
@@ -155,7 +158,10 @@ function create(journal: Journal, options: Options) {
       options.afterStage?.()
       requireReview(reviewId)
       if (recheck && !recheck()) throw Error('This release is no longer available.')
-      journal.commit(id, reviewId, expected, next, review.operation === 'rollback', saved => check(next, saved), expectedQualifiedId)
+      journal.commit(
+        id, reviewId, expected, next, review.operation === 'rollback',
+        saved => check(next, saved), expectedQualifiedId, connectorSha256,
+      )
     }
     pending = undefined
     confirmed = { reviewId, installationId: id }
@@ -183,29 +189,43 @@ function create(journal: Journal, options: Options) {
     return new Uint8Array(journal.read(get(installationId).current.summary.digest))
   }
 
-  function previousSummary(installationId: string): ModuleSummary | undefined {
-    const prev = get(installationId).previous
-    return prev ? structuredClone(prev.summary) : undefined
+  function previousSummary(installationId: string): (ModuleSummary & { connectorSha256?: string | null }) | undefined {
+    const row = get(installationId)
+    if (!row.previous) return undefined
+    return {
+      ...structuredClone(row.previous.summary),
+      ...(row.previousConnectorSha256 !== undefined ? { connectorSha256: row.previousConnectorSha256 } : {}),
+    }
+  }
+
+  function setConnectorSha(
+    installationId: string,
+    digest: string,
+    connectorSha256: string | null,
+    previous?: { digest: string; connectorSha256: string | null },
+  ) {
+    journal.setConnectorSha(installationId, digest, connectorSha256, previous)
   }
 
   return {
     recovered: journal.recovered,
     registry: journal.registry, drafts: journal.drafts,
-    preview: (bytes: Uint8Array, target?: string, opts?: { allowIdentityMigration?: boolean }) =>
+    preview: (bytes: Uint8Array, target?: string, opts?: { allowIdentityMigration?: boolean; connectorSha256?: string | null }) =>
       preview(bytes, target, undefined, undefined, opts),
     // Only the trusted main-process distribution adapter can supply a verified proof and fresh availability.
     previewVerified(bytes: Uint8Array, proof: SignedRecord, recheck: () => boolean, target?: string) {
       if (!proof || !recheck) throw Error('A verified release is required.')
       return preview(bytes, target, proof, recheck)
     },
-    review: manage, inspect, confirm, pin, readBytes, previousSummary,
+    review: manage, inspect, confirm, pin, readBytes, previousSummary, setConnectorSha,
     cancel(reviewId: string) {
       requireReview(reviewId)
       pending = undefined
     },
     state(): ModulesView {
-      const installed: InstalledModule[] = journal.list().map(({ installationId, current, previous }) => ({
+      const installed: InstalledModule[] = journal.list().map(({ installationId, current, previous, connectorSha256 }) => ({
         ...current.summary, installationId,
+        ...(connectorSha256 !== undefined ? { connectorSha256 } : {}),
         previousEdition: previous && !journal.registry.revoked(previous.summary.digest) ? previous.summary.edition : undefined,
         revoked: journal.registry.revoked(current.summary.digest),
       }))

@@ -312,22 +312,12 @@ test('phase changes keep the prior row separate and a paused source cancels a pe
   run.stop()
 })
 
-const boardPlan = compileModule(readFileSync(new URL('../../examples/match/match.heymod', import.meta.url)))
-const genericInsight: NonNullable<ModuleRunOptions['insight']> = (snapshot) => {
-  const ours = snapshot.rows.squad?.[0] ?? ''
-  const theirs = snapshot.rows.opponent?.[0] ?? ''
-  const shop = snapshot.rows.shop?.[0] ?? ''
-  const headline = snapshot.facts.phase === 'round'
-    ? (ours.includes(' 1/1') ? `They look ahead. ${ours} vs ${theirs}` : `You look ahead. ${ours} vs ${theirs}`)
-    : shop ? `Consider ${shop}` : `Turn ${String(snapshot.facts.turn ?? 1)}`
-  return {
-    headline,
-    notes: [ours, shop].filter(Boolean),
-    answer: (q) => q ? `Based on current state: ${headline}` : undefined,
-  }
-}
+const baseBoardDoc = JSON.parse(readFileSync(new URL('../../examples/match/match.heymod', import.meta.url), 'utf8'))
+baseBoardDoc.recipe.proactive = 'changes'
+baseBoardDoc.recipe.reader.fields.secondsLeft = { type: 'integer', min: 0, max: 999, volatile: true }
+const boardPlan = compileModule(baseBoardDoc)
 function boardRun(options: Partial<ModuleRunOptions> = {}) {
-  const f = fixture({ plan: boardPlan, insight: genericInsight, ...options })
+  const f = fixture({ plan: boardPlan, ...options })
   const show = (sequence: number, facts: Candidate['facts'], rows: Candidate['rows'], atMs = sequence * 100) =>
     f.push(0, { sequence, atMs, facts, rows })
   const round = (sequence: number, ours = 12, theirs = 2, atMs?: number) =>
@@ -340,11 +330,11 @@ function boardRun(options: Partial<ModuleRunOptions> = {}) {
   return { ...f, show, round, prep }
 }
 
-test('an unreadable interval hides the board, rejects old frames and restores an identical reading once', () => {
+test('an unreadable interval hides the reading, rejects old frames and restores an identical reading once', async () => {
   const { run, round, prep, ask, jobs } = boardRun()
   round(1)
   const initial = run.view()
-  assert.match(initial.caption!, /You look ahead/)
+  assert.ok(initial.snapshot)
   run.pause()
   assert.equal(run.view().snapshot, undefined)
   assert.equal(run.view().notes, undefined)
@@ -353,17 +343,16 @@ test('an unreadable interval hides the board, rejects old frames and restores an
   assert.equal(run.view().snapshot, undefined)
   round(2)
   const restored = run.view()
-  assert.equal(restored.caption, initial.caption)
-  assert.deepEqual(restored.notes, initial.notes)
   assert.ok(restored.snapshot!.revision > initial.snapshot!.revision)
   round(3)
   assert.deepEqual(run.view().snapshot, restored.snapshot)
   ask()
-  assert.match(run.view().caption!, /You look ahead/)
-  assert.equal(jobs.length, 0)
+  assert.equal(jobs.length, 1)
+  jobs[0].finish({ text: 'Unit 12/12 leads.' })
+  await flush()
+  assert.equal(run.view().caption, 'Unit 12/12 leads.')
   run.pause()
   prep(4)
-  assert.match(run.view().caption!, /Consider Anchor/)
   assert.deepEqual(run.view().lastSeen, {})
   run.stop()
 })
@@ -383,31 +372,7 @@ test('a correction, interrupted capture and Stop each discard short-lived visual
   assert.equal(resets, 3)
 })
 
-test('repeated round updates keep a matching spoken verdict playing and interrupt when the verdict changes', () => {
-  const gate = deferred<void>()
-  const spoken: { text: string; valid(): boolean; signal: AbortSignal }[] = []
-  const { run, round, timers } = boardRun({ muted: false, async deliver(line, signal) {
-    spoken.push({ text: line.caption, valid: line.valid, signal })
-    await gate.promise
-  } })
-  round(1)
-  assert.equal(spoken[0].text, 'You look ahead.')
-  assert.match(run.view().caption!, /12\/12/)
-  round(2, 11)
-  assert.match(run.view().caption!, /11\/11/)
-  assert.equal(spoken.length, 1)
-  assert.equal(spoken[0].signal.aborted, false)
-  assert.equal(spoken[0].valid(), true)
-  round(3, 1, 10)
-  assert.equal(spoken[0].signal.aborted, true)
-  assert.equal(spoken[0].valid(), false)
-  assert.match(run.view().caption!, /They look ahead/)
-  run.stop()
-  gate.resolve()
-  assert.equal(timers.size, 0)
-})
-
-test('review keeps the verdict and reconsiders corrections locally after the source is released', () => {
+test('review remains silent and answers corrections locally after the source is released', async () => {
   let released = false
   const { run, round, jobs, ask } = boardRun({
     mode: 'review', muted: false, allowed: () => !released, release() { released = true },
@@ -416,31 +381,31 @@ test('review keeps the verdict and reconsiders corrections locally after the sou
   round(1)
   run.finish()
   assert.equal(released, true)
-  assert.match(run.view().highlights![0], /You look ahead.*12\/12/)
   assert.ok(run.act({ type: 'correctOpen', runId }))
   const { revision, snapshotId } = run.view().pinned!
   assert.ok(run.act({ type: 'correct', runId, revision, snapshotId, row: 'squad', slot: 1, value: 'Unit 1/1' }))
-  assert.match(run.view().highlights![0], /They look ahead.*1\/1/)
-  assert.ok(run.view().notes?.some(line => line.includes('Unit 1/1')))
+  assert.equal(run.view().snapshot?.rows.squad?.[0], 'Unit 1/1')
   ask()
-  assert.match(run.view().caption!, /They look ahead/)
+  await flush()
+  assert.ok(run.view().caption)
   assert.equal(jobs.length, 0)
   run.stop()
 })
 
-test('pause, correction and repeated updates never reopen a spent reply allowance', () => {
-  const { run, round, timers } = boardRun({ replyLimit: 1 })
-  round(1)
-  round(2, 11)
+test('replyLimit stops the run after the allowed number of reactions', async () => {
+  const { run, show, jobs, timers } = boardRun({ externalAdviser: true, mode: 'active', replyLimit: 1 })
+  show(1, { phase: 'prep', gold: 6, hp: 30 }, { squad: ['Elm'] }, 1000)
+  assert.equal(jobs.length, 1)
+  jobs[0].finish({ text: 'First callout.' })
+  await flush()
   assert.equal(run.view().status, 'running')
-  run.pause()
-  round(3)
+  show(2, { phase: 'prep', gold: 2, hp: 30 }, { squad: ['Elm', 'Oak'] }, 5000)
   assert.equal(run.view().status, 'stopped')
   assert.match(run.view().reason!, /Reply limit/)
   assert.equal(timers.size, 0)
 })
 
-test('external adviser receives live reactions and survives clock-only ticks', async () => {
+test('external adviser receives live reactions and survives volatile clock-only ticks', async () => {
   const { run, show, jobs } = boardRun({ externalAdviser: true, mode: 'active' })
   show(1, { phase: 'prep', gold: 6, hp: 30, secondsLeft: 45 }, {
     squad: ['Elm'],
@@ -449,7 +414,7 @@ test('external adviser receives live reactions and survives clock-only ticks', a
   assert.equal(jobs.length, 1)
   assert.equal(jobs[0].job.kind, 'reaction')
   assert.equal(jobs[0].signal.aborted, false)
-  // A secondsLeft-only countdown tick while the adviser is thinking must NOT abort the reaction.
+  // A secondsLeft-only countdown tick (marked volatile: true in manifest) must NOT abort the reaction.
   show(2, { phase: 'prep', gold: 6, hp: 30, secondsLeft: 42 }, {
     squad: ['Elm'],
     shop: ['Oak'],
@@ -755,7 +720,7 @@ test('offlineRuleLines speaks the matched rule sampleLine directly when running 
   run.stop()
 })
 
-test('proactive: rules suppresses board headline calls even with an insight analyzer and respects short rule ttlMs', async () => {
+test('proactive: rules suppresses non-rule calls and respects short rule ttlMs', async (t) => {
   const doc = JSON.parse(readFileSync('examples/match/match.heymod', 'utf8'))
   doc.recipe.proactive = 'rules'
   doc.recipe.rules = [{
@@ -780,7 +745,6 @@ test('proactive: rules suppresses board headline calls even with an insight anal
     plan, installationId: 'm1', runId: 'm-rules', source: 'Connector', sourceId: 's', generation: 1,
     input: 'window', mode: 'company', goal: '', now: () => clock, changed() {}, allowed: () => true,
     externalAdviser: true,
-    insight: () => ({ headline: 'Always has a board headline', notes: [], answer: () => undefined }),
     schedule: (fn, ms) => {
       const entry: { at: number; run: () => void; cancelled?: boolean } = { at: clock + ms, run: fn }
       timers.push(entry)
@@ -794,14 +758,16 @@ test('proactive: rules suppresses board headline calls even with an insight anal
             finish: (text) => resolve({
               protocol: 1, kind: 'answer', runId: job.runId, jobId: job.jobId,
               snapshotId: job.snapshotId, revision: job.revision, text,
+              ...(job.kind === 'question' ? { questionId: job.questionId } : {}),
             }),
           })
         })
       },
     },
   })
+  t.after(() => run.stop())
 
-  // Prep frame has a board headline but matches no rule -> MUST NOT call external adviser.
+  // Prep frame matches no rule -> MUST NOT call external adviser.
   clock = 1000
   run.receive({ runId: 'm-rules', sourceId: 's', generation: 1, sequence: 1, atMs: 1000, facts: { phase: 'prep', hp: 30, turn: 1 } })
   await flush()
@@ -820,5 +786,300 @@ test('proactive: rules suppresses board headline calls even with an insight anal
   jobs[0].finish('Way too late!')
   await flush()
   assert.equal(run.view().caption, undefined)
+  run.stop()
+})
+
+test('a rule callout never cancels a pending askDirect Focus Mode question', async (t) => {
+  const doc = JSON.parse(readFileSync('examples/match/match.heymod', 'utf8'))
+  doc.recipe.proactive = 'rules'
+  doc.recipe.replyTimeoutMs = 25000
+  doc.recipe.rules = [{
+    id: 'round-start',
+    all: [{ field: 'phase', op: 'changed' }, { field: 'phase', op: 'eq', value: 'round' }],
+    frequency: 'perOccurrence',
+    cooldownMs: 0,
+    ttlMs: 5000,
+    sampleLine: 'Round starting!',
+  }]
+  doc.examples = [{
+    name: 'Start',
+    steps: [
+      { atMs: 0, facts: { phase: 'prep', hp: 30, turn: 1 }, expect: [] },
+      { atMs: 1000, facts: { phase: 'round', hp: 30, turn: 1 }, expect: ['round-start'] },
+    ],
+  }]
+  const plan = compileModule(doc)
+  let clock = 0
+  const pendingJobs: { job: AdviserJob; signal: AbortSignal; finish: (text: string) => void }[] = []
+  const run = createModuleRun({
+    plan, installationId: 'q1', runId: 'run-q', source: 'Connector', sourceId: 's', generation: 1,
+    input: 'connector', mode: 'active', goal: '', now: () => clock, changed() {}, allowed: () => true,
+    externalAdviser: true,
+    adviser: {
+      answer(job, signal) {
+        return new Promise((resolve) => {
+          pendingJobs.push({
+            job, signal,
+            finish: (text) => resolve({
+              protocol: 1, kind: 'answer', runId: job.runId, jobId: job.jobId,
+              snapshotId: job.snapshotId, revision: job.revision, text,
+              ...(job.kind === 'question' ? { questionId: job.questionId } : {}),
+            }),
+          })
+        })
+      },
+    },
+  })
+  t.after(() => run.stop())
+
+  clock = 1000
+  run.receive({ runId: 'run-q', sourceId: 's', generation: 1, sequence: 1, atMs: 1000, facts: { phase: 'prep', hp: 30, turn: 1 } })
+  const askPromise = run.askDirect('What should I buy here?', { timeoutMs: 20000 })
+  await flush()
+  assert.equal(pendingJobs.length, 1)
+  assert.equal(pendingJobs[0].job.kind, 'question')
+
+  // While user's question is in flight, a rule-matching frame arrives!
+  clock = 2000
+  run.receive({ runId: 'run-q', sourceId: 's', generation: 1, sequence: 2, atMs: 2000, facts: { phase: 'round', hp: 30, turn: 1 } })
+  await flush()
+  // The pending user question MUST NOT be aborted, and no reaction job replaces it.
+  assert.equal(pendingJobs[0].signal.aborted, false)
+  assert.equal(pendingJobs.length, 1)
+
+  pendingJobs[0].finish('Save your gold and upgrade next turn.')
+  const result = await askPromise
+  assert.equal(result.status, 'answered')
+  assert.equal(result.answer, 'Save your gold and upgrade next turn.')
+  run.stop()
+})
+
+test('multi-rule frames carry all rule IDs and sample lines, separate replyTimeoutMs from ttlMs, re-arm oncePerMatch on roundEnd, and keep extraContext separate', async (t) => {
+  const multiPlan = compileModule({
+    format: 'heysimp.module',
+    version: 2,
+    publisherId: 'acme.test',
+    moduleId: 'multi-rule',
+    edition: '1.0.0',
+    hostVersions: [2],
+    capabilities: ['activity'],
+    title: 'Multi-Rule Test',
+    summary: 'Exercises multi-rule frames, roundEnd, replyTimeoutMs, volatile timers, and extraContext.',
+    recipe: {
+      proactive: 'rules',
+      replyTimeoutMs: 25000,
+      roundEnd: { field: 'phase', value: 'end' },
+      reader: {
+        kind: 'facts',
+        version: 1,
+        inputs: ['sample', 'connector'],
+        fields: {
+          phase: { type: 'choice', values: ['play', 'end'], label: 'Phase', hudPriority: 1 },
+          turn: { type: 'integer', min: 1, max: 50, label: 'Turn', hudPriority: 2 },
+          gameTime: { type: 'integer', min: 0, max: 999, volatile: true },
+        },
+        rows: [{ id: 'items', hint: 'Active items' }],
+      },
+      context: 'Core context sentence.',
+      feedback: 'Keep callouts brief.',
+      rules: [
+        {
+          id: 'turn-changed',
+          all: [{ field: 'phase', op: 'eq', value: 'play' }, { field: 'turn', op: 'changed' }],
+          frequency: 'perOccurrence',
+          cooldownMs: 0,
+          ttlMs: 3000,
+          sampleLine: 'New turn started.',
+        },
+        {
+          id: 'turn-two',
+          all: [{ field: 'phase', op: 'eq', value: 'play' }, { field: 'turn', op: 'eq', value: 2 }],
+          frequency: 'oncePerMatch',
+          ttlMs: 3000,
+          sampleLine: 'Turn two milestone!',
+        },
+      ],
+    },
+    examples: [{
+      name: 'Two matches',
+      steps: [
+        { atMs: 0, facts: { phase: 'play', turn: 1, gameTime: 60 }, expect: [] },
+        { atMs: 1000, facts: { phase: 'play', turn: 2, gameTime: 55 }, expect: ['turn-changed', 'turn-two'] },
+        { atMs: 2000, facts: { phase: 'end', turn: 3, gameTime: 0 }, expect: [] },
+        { atMs: 3000, facts: { phase: 'play', turn: 1, gameTime: 60 }, expect: [] },
+        { atMs: 4000, facts: { phase: 'play', turn: 2, gameTime: 55 }, expect: ['turn-changed', 'turn-two'] },
+      ],
+    }],
+  })
+  let clock = 0
+  const jobs: { job: AdviserJob; signal: AbortSignal; finish: (text: string) => void }[] = []
+  const run = createModuleRun({
+    plan: multiPlan, installationId: 'm-multi', runId: 'r-multi', source: 'Connector', sourceId: 's', generation: 1,
+    input: 'connector', mode: 'active', goal: '', now: () => clock, changed() {}, allowed: () => true,
+    externalAdviser: true,
+    adviser: {
+      answer(job, signal) {
+        return new Promise((resolve) => {
+          jobs.push({
+            job, signal,
+            finish: (text) => resolve({
+              protocol: 1, kind: 'answer', runId: job.runId, jobId: job.jobId,
+              snapshotId: job.snapshotId, revision: job.revision, text,
+              ...(job.kind === 'question' ? { questionId: job.questionId } : {}),
+            }),
+          })
+        })
+      },
+    },
+  })
+  t.after(() => run.stop())
+
+  clock = 1000
+  run.receive(
+    { runId: 'r-multi', sourceId: 's', generation: 1, sequence: 1, atMs: 1000, facts: { phase: 'play', turn: 1, gameTime: 60 }, rows: { items: ['Sword'] } },
+    { extraContext: 'Hero: Nova', notes: ['Valid note'] },
+  )
+  // Invalid frame (undeclared fact) MUST NOT overwrite extraContext or notes!
+  clock = 1500
+  run.receive(
+    { runId: 'r-multi', sourceId: 's', generation: 1, sequence: 2, atMs: 1500, facts: { phase: 'play', turn: 1, bogus: 99 } as Candidate['facts'] },
+    { extraContext: 'POISONED', notes: ['POISONED NOTE'] },
+  )
+  assert.deepEqual(run.view().notes, ['Valid note'])
+
+  // Turn 2 matches BOTH rules; replyTimeoutMs=25000 overrides short 3000ms ttlMs for adviser deadline.
+  clock = 2000
+  run.receive(
+    { runId: 'r-multi', sourceId: 's', generation: 1, sequence: 3, atMs: 2000, facts: { phase: 'play', turn: 2, gameTime: 55 }, rows: { items: ['Sword'] } },
+    { extraContext: 'Hero: Nova', notes: ['Turn 2 note'] },
+  )
+  await flush()
+  assert.equal(jobs.length, 1)
+  assert.equal(jobs[0].job.kind, 'reaction')
+  assert.deepEqual(jobs[0].job.ruleIds, ['turn-changed', 'turn-two'])
+  assert.match(jobs[0].job.sampleLine ?? '', /New turn started.*Turn two milestone/)
+  assert.equal(jobs[0].job.extraContext, 'Hero: Nova')
+  assert.equal(jobs[0].job.remainingMs, 25000)
+
+  // Volatile timer tick (gameTime 55 -> 50) while adviser is thinking must NOT abort reaction.
+  clock = 3000
+  run.receive({ runId: 'r-multi', sourceId: 's', generation: 1, sequence: 4, atMs: 3000, facts: { phase: 'play', turn: 2, gameTime: 50 }, rows: { items: ['Sword'] } })
+  assert.equal(jobs[0].signal.aborted, false)
+  jobs[0].finish('Play turn 2 cleanly!')
+  await flush()
+  assert.equal(run.view().caption, 'Play turn 2 cleanly!')
+
+  // Match 1 ends (roundEnded === true), unreadable null frame arrives, then Match 2 starts -> oncePerMatch STILL re-arms!
+  clock = 4000
+  run.receive({ runId: 'r-multi', sourceId: 's', generation: 1, sequence: 5, atMs: 4000, facts: { phase: 'end', turn: 3, gameTime: 0 } })
+  assert.equal(run.view().roundEnded, true)
+  clock = 4500
+  run.receive({ runId: 'r-multi', sourceId: 's', generation: 1, sequence: 6, atMs: 4500, facts: { phase: null, turn: null, gameTime: null } })
+  assert.equal(run.view().roundEnded, true)
+  clock = 5000
+  run.receive({ runId: 'r-multi', sourceId: 's', generation: 1, sequence: 7, atMs: 5000, facts: { phase: 'play', turn: 1, gameTime: 60 } })
+  assert.equal(run.view().roundEnded, false)
+  assert.deepEqual(run.view().lastSeen, {})
+  clock = 6000
+  run.receive({ runId: 'r-multi', sourceId: 's', generation: 1, sequence: 8, atMs: 6000, facts: { phase: 'play', turn: 2, gameTime: 55 } })
+  await flush()
+  assert.equal(jobs.length, 2)
+  assert.equal(jobs[1].job.kind, 'reaction')
+  assert.deepEqual(jobs[1].job.ruleIds, ['turn-changed', 'turn-two'])
+  run.stop()
+})
+
+test('offline multi-rule callout over 300 chars truncates cleanly and minAppVersion fails before unknown-key errors', async (t) => {
+  // 1. Future minAppVersion with an unknown future field reports the friendly upgrade message.
+  assert.throws(
+    () => compileModule({
+      format: 'heysimp.module',
+      version: 2,
+      minAppVersion: '9.9.9',
+      futureField: true,
+    }),
+    /requires HeySimp Desktop 9\.9\.9 or newer/i,
+  )
+
+  // 2. Combined offline multi-rule sampleLines > 300 chars are truncated to <= 300 chars instead of silently dropped.
+  const longA = 'A'.repeat(200)
+  const longB = 'B'.repeat(200)
+  const plan = compileModule({
+    format: 'heysimp.module',
+    version: 2,
+    publisherId: 'acme.test',
+    moduleId: 'long-offline',
+    edition: '1.0.0',
+    hostVersions: [2],
+    capabilities: ['activity'],
+    title: 'Long Offline',
+    summary: 'Verifies offline multi-rule caption truncation.',
+    recipe: {
+      proactive: 'rules',
+      reader: { kind: 'facts', version: 1, inputs: ['sample', 'connector'], fields: { step: { type: 'integer', min: 0, max: 10 } } },
+      context: 'Track steps.',
+      feedback: 'Brief.',
+      rules: [
+        { id: 'r1', all: [{ field: 'step', op: 'eq', value: 2 }], frequency: 'oncePerRun', ttlMs: 5000, sampleLine: longA },
+        { id: 'r2', all: [{ field: 'step', op: 'gt', value: 1 }], frequency: 'oncePerRun', ttlMs: 5000, sampleLine: longB },
+      ],
+    },
+    examples: [{ name: 'Both', steps: [{ atMs: 0, facts: { step: 1 }, expect: [] }, { atMs: 1000, facts: { step: 2 }, expect: ['r1', 'r2'] }] }],
+  })
+  let clock = 0
+  const run = createModuleRun({
+    plan, installationId: 'lo', runId: 'r-lo', source: 'Connector', sourceId: 's', generation: 1,
+    input: 'connector', mode: 'company', goal: '', now: () => clock, changed() {}, allowed: () => true,
+    offlineRuleLines: true,
+  })
+  t.after(() => run.stop())
+  clock = 1000
+  run.receive({ runId: 'r-lo', sourceId: 's', generation: 1, sequence: 1, atMs: 1000, facts: { step: 1 } })
+  clock = 2000
+  run.receive({ runId: 'r-lo', sourceId: 's', generation: 1, sequence: 2, atMs: 2000, facts: { step: 2 } })
+  await flush()
+  const caption = run.view().caption ?? ''
+  assert.ok(caption.length > 0 && caption.length <= 300, `Expected 1..300 chars, got ${caption.length}`)
+  assert.ok(caption.endsWith('…'))
+})
+
+test('unlimited offline connector run exceeds 4096 distinct frames without stopping', () => {
+  const simplePlan = compileModule({
+    format: 'heysimp.module',
+    version: 2,
+    publisherId: 'acme.test',
+    moduleId: 'long-run',
+    edition: '1.0.0',
+    hostVersions: [2],
+    capabilities: ['activity'],
+    title: 'Long Offline Run',
+    summary: 'Runs until you press Stop.',
+    recipe: {
+      proactive: 'rules',
+      reader: {
+        kind: 'facts',
+        version: 1,
+        inputs: ['sample', 'connector'],
+        fields: { tick: { type: 'integer', min: 0, max: 10000 } },
+      },
+      context: 'Track ticks.',
+      feedback: 'Stay quiet.',
+      rules: [{ id: 'done', all: [{ field: 'tick', op: 'eq', value: 9999 }], frequency: 'oncePerRun', ttlMs: 5000, sampleLine: 'Done.' }],
+    },
+    examples: [{ name: 'Ticks', steps: [{ atMs: 0, facts: { tick: 0 }, expect: [] }, { atMs: 1000, facts: { tick: 9999 }, expect: ['done'] }] }],
+  })
+  let clock = 0
+  const run = createModuleRun({
+    plan: simplePlan, installationId: 'u1', runId: 'r-unlim', source: 'Connector', sourceId: 's', generation: 1,
+    input: 'connector', mode: 'company', goal: '', now: () => clock, changed() {}, allowed: () => true,
+    unlimited: true,
+    offlineRuleLines: true,
+  })
+  for (let i = 1; i <= 4200; i++) {
+    clock = i * 10
+    run.receive({ runId: 'r-unlim', sourceId: 's', generation: 1, sequence: i, atMs: clock, facts: { tick: i } })
+  }
+  assert.equal(run.view().status, 'running')
+  assert.equal(run.view().snapshot?.facts.tick, 4200)
   run.stop()
 })

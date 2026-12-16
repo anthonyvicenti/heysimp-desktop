@@ -185,6 +185,24 @@ interface DirSnapshot {
   readonly none?: Buffer
 }
 
+function statEntry(path: string): string {
+  try {
+    const s = statSync(path)
+    return `${s.size}:${s.mtimeMs}:${s.ctimeMs}`
+  } catch {
+    return '-'
+  }
+}
+
+function dirStatSignature(dir: string): string {
+  return [
+    statEntry(join(dir, 'none.json')),
+    statEntry(join(dir, 'meta.json')),
+    statEntry(join(dir, 'connector.cjs')),
+    statEntry(join(dir, 'connector.mjs')),
+  ].join('|')
+}
+
 function readDirState(dir: string): DirState {
   if (!existsSync(dir)) return { status: 'missing' }
   const nonePath = join(dir, 'none.json')
@@ -299,6 +317,34 @@ function restoreDir(dir: string, snap: DirSnapshot): void {
 /** Persistent per-profile store for approved module connectors, with bundled starter fallback. */
 export function connectorStore(profileDir: string, distDir?: string) {
   const baseDir = join(profileDir, 'connectors')
+  const stateCache = new Map<string, { sig: string; state: DirState }>()
+  const reconciled = new Set<string>()
+
+  function readCachedDirState(dir: string, bypassCache = false): DirState {
+    if (bypassCache) {
+      const fresh = readDirState(dir)
+      if (existsSync(dir)) stateCache.set(dir, { sig: dirStatSignature(dir), state: fresh })
+      else stateCache.delete(dir)
+      return fresh
+    }
+    if (!existsSync(dir)) {
+      stateCache.delete(dir)
+      return { status: 'missing' }
+    }
+    const sig = dirStatSignature(dir)
+    const hit = stateCache.get(dir)
+    if (hit && hit.sig === sig) return hit.state
+    const fresh = readDirState(dir)
+    stateCache.set(dir, { sig, state: fresh })
+    return fresh
+  }
+
+  function invalidate(installationId: string): void {
+    const dir = join(baseDir, safeId(installationId))
+    stateCache.delete(dir)
+    stateCache.delete(join(dir, 'staged'))
+    stateCache.delete(join(dir, 'previous'))
+  }
 
   function backupCurrent(dir: string): void {
     const prevDir = join(dir, 'previous')
@@ -306,6 +352,7 @@ export function connectorStore(profileDir: string, distDir?: string) {
     if (current.status === 'damaged') {
       // Current storage is incomplete or damaged: never keep an older backup posing as the current edition.
       rmSync(prevDir, { recursive: true, force: true })
+      stateCache.delete(prevDir)
       return
     }
     rmSync(prevDir, { recursive: true, force: true })
@@ -319,12 +366,15 @@ export function connectorStore(profileDir: string, distDir?: string) {
       // Mark that the previous edition had no installed connector so rollback removes the new one.
       writeFileSync(join(prevDir, 'none.json'), '{"none":true}\n', { mode: 0o600 })
     }
+    stateCache.delete(prevDir)
   }
 
   function stageSave(installationId: string, staged: StagedConnector): void {
     if (staged.bytes.byteLength <= 0 || staged.bytes.byteLength > MAX_CONNECTOR_BYTES) {
       throw Error('Connector file exceeds the 4 MiB limit.')
     }
+    reconciled.add(safeId(installationId))
+    invalidate(installationId)
     const dir = join(baseDir, safeId(installationId))
     const stageDir = join(dir, 'staged')
     rmSync(stageDir, { recursive: true, force: true })
@@ -353,9 +403,12 @@ export function connectorStore(profileDir: string, distDir?: string) {
       }, null, 2),
       { mode: 0o600 },
     )
+    invalidate(installationId)
   }
 
   function stageClear(installationId: string, opts?: { manifestDigest?: string; originRepo?: string }): void {
+    reconciled.add(safeId(installationId))
+    invalidate(installationId)
     const dir = join(baseDir, safeId(installationId))
     const stageDir = join(dir, 'staged')
     rmSync(stageDir, { recursive: true, force: true })
@@ -369,14 +422,18 @@ export function connectorStore(profileDir: string, distDir?: string) {
       }) + '\n',
       { mode: 0o600 },
     )
+    invalidate(installationId)
   }
 
   function abortStaged(installationId: string): void {
+    invalidate(installationId)
     const stageDir = join(baseDir, safeId(installationId), 'staged')
     try { rmSync(stageDir, { recursive: true, force: true }) } catch { /* ignore */ }
   }
 
   function commitStaged(installationId: string, preservePrevious = false): InstalledConnector | undefined {
+    reconciled.add(safeId(installationId))
+    invalidate(installationId)
     const dir = join(baseDir, safeId(installationId))
     const stageDir = join(dir, 'staged')
     const prevDir = join(dir, 'previous')
@@ -399,6 +456,7 @@ export function connectorStore(profileDir: string, distDir?: string) {
         try { rmSync(join(dir, 'none.json'), { force: true }) } catch { /* ignore */ }
         if (staged.originRepo) setOriginRepo(installationId, staged.originRepo)
         try { rmSync(stageDir, { recursive: true, force: true }) } catch { /* ignore */ }
+        invalidate(installationId)
         return { ...staged.connector, path: scriptPath }
       }
       writeFileSync(join(dir, 'none.json'), staged.raw, { mode: 0o600 })
@@ -407,12 +465,14 @@ export function connectorStore(profileDir: string, distDir?: string) {
       }
       if (staged.originRepo) setOriginRepo(installationId, staged.originRepo)
       try { rmSync(stageDir, { recursive: true, force: true }) } catch { /* ignore */ }
+      invalidate(installationId)
       return undefined
     } catch (err) {
       try {
         restoreDir(dir, priorCurrent)
         restoreDir(prevDir, priorPrev)
       } catch { /* best-effort restore */ }
+      invalidate(installationId)
       throw err
     }
   }
@@ -428,6 +488,8 @@ export function connectorStore(profileDir: string, distDir?: string) {
   }
 
   function clearCurrent(installationId: string, preservePrevious = false, manifestDigest?: string): void {
+    reconciled.add(safeId(installationId))
+    invalidate(installationId)
     const dir = join(baseDir, safeId(installationId))
     const prevDir = join(dir, 'previous')
     mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -447,11 +509,13 @@ export function connectorStore(profileDir: string, distDir?: string) {
         try { rmSync(join(dir, file), { force: true }) } catch { /* ignore */ }
       }
       try { rmSync(join(dir, 'staged'), { recursive: true, force: true }) } catch { /* ignore */ }
+      invalidate(installationId)
     } catch (err) {
       try {
         restoreDir(dir, priorCurrent)
         restoreDir(prevDir, priorPrev)
       } catch { /* best-effort restore */ }
+      invalidate(installationId)
       throw err
     }
   }
@@ -460,6 +524,7 @@ export function connectorStore(profileDir: string, distDir?: string) {
     installationId: string,
     expectedPreviousDigest?: string,
     previousNeedsConnector?: boolean,
+    expectedPreviousConnectorSha256?: string | null,
   ): ConnectorInfo | undefined {
     const dir = join(baseDir, safeId(installationId))
     const prevDir = join(dir, 'previous')
@@ -469,7 +534,7 @@ export function connectorStore(profileDir: string, distDir?: string) {
       throw Error('Previous connector backup is damaged. Cannot restore the earlier edition safely.')
     }
     if (prev.status === 'none') {
-      if (previousNeedsConnector) {
+      if (previousNeedsConnector || typeof expectedPreviousConnectorSha256 === 'string') {
         throw Error('Previous connector backup is missing. Cannot restore the earlier edition safely.')
       }
       if (expectedPreviousDigest && prev.manifestDigest && prev.manifestDigest !== expectedPreviousDigest) {
@@ -478,13 +543,19 @@ export function connectorStore(profileDir: string, distDir?: string) {
       return undefined
     }
     if (prev.status === 'missing') {
-      if (previousNeedsConnector || current.status !== 'missing' || existsSync(prevDir)) {
+      if (previousNeedsConnector || typeof expectedPreviousConnectorSha256 === 'string' || current.status !== 'missing' || existsSync(prevDir)) {
         throw Error('Previous connector backup is missing. Cannot restore the earlier edition safely.')
       }
       return undefined
     }
+    if (expectedPreviousConnectorSha256 === null) {
+      throw Error('Previous connector backup does not match the earlier data-only edition. Cannot restore safely.')
+    }
     if (expectedPreviousDigest && prev.manifestDigest && prev.manifestDigest !== expectedPreviousDigest) {
       throw Error('Previous connector backup does not match the earlier edition. Cannot restore safely.')
+    }
+    if (typeof expectedPreviousConnectorSha256 === 'string' && prev.connector.sha256 !== expectedPreviousConnectorSha256) {
+      throw Error('Previous connector backup failed approved hash verification. Cannot restore safely.')
     }
     return {
       name: prev.connector.label,
@@ -499,11 +570,13 @@ export function connectorStore(profileDir: string, distDir?: string) {
     installationId: string,
     expectedPreviousDigest?: string,
     previousNeedsConnector?: boolean,
+    expectedPreviousConnectorSha256?: string | null,
   ): void {
+    reconciled.add(safeId(installationId))
     const dir = join(baseDir, safeId(installationId))
     const prevDir = join(dir, 'previous')
-    // Validate backup completeness and manifest-digest binding before mutating anything.
-    peekPrevious(installationId, expectedPreviousDigest, previousNeedsConnector)
+    // Validate backup completeness, manifest-digest binding, and approved SQLite hash before mutating anything.
+    peekPrevious(installationId, expectedPreviousDigest, previousNeedsConnector, expectedPreviousConnectorSha256)
     const prev = readDirState(prevDir)
     if (prev.status === 'missing') return
     if (prev.status === 'damaged') {
@@ -524,10 +597,12 @@ export function connectorStore(profileDir: string, distDir?: string) {
         try { rmSync(join(dir, 'none.json'), { force: true }) } catch { /* ignore */ }
       }
       try { rmSync(prevDir, { recursive: true, force: true }) } catch { /* ignore */ }
+      invalidate(installationId)
     } catch (err) {
       try {
         restoreDir(dir, priorCurrent)
       } catch { /* best-effort restore */ }
+      invalidate(installationId)
       throw err
     }
   }
@@ -563,6 +638,8 @@ export function connectorStore(profileDir: string, distDir?: string) {
   }
 
   function remove(installationId: string): void {
+    reconciled.add(safeId(installationId))
+    invalidate(installationId)
     const dir = join(baseDir, safeId(installationId))
     try {
       rmSync(dir, { recursive: true, force: true })
@@ -570,54 +647,96 @@ export function connectorStore(profileDir: string, distDir?: string) {
     removeOriginRepo(installationId)
   }
 
+  function matchesApprovedPin(
+    state: DirState,
+    expectedManifestDigest: string,
+    expectedConnectorSha256?: string | null,
+  ): boolean {
+    if (state.status !== 'ok' && state.status !== 'none') return false
+    if (state.manifestDigest !== expectedManifestDigest) return false
+    if (expectedConnectorSha256 === null) return state.status === 'none'
+    if (typeof expectedConnectorSha256 === 'string') {
+      return state.status === 'ok' && state.connector.sha256 === expectedConnectorSha256
+    }
+    return true
+  }
+
+  function reconcileInstallation(
+    installationId: string,
+    expectedManifestDigest: string,
+    expectedConnectorSha256?: string | null,
+  ): void {
+    const safe = safeId(installationId)
+    if (reconciled.has(safe)) return
+    reconciled.add(safe)
+    const dir = join(baseDir, safe)
+    if (!existsSync(dir)) return
+    const stageDir = join(dir, 'staged')
+    const prevDir = join(dir, 'previous')
+
+    if (existsSync(stageDir)) {
+      const staged = readDirState(stageDir)
+      if (matchesApprovedPin(staged, expectedManifestDigest, expectedConnectorSha256)) {
+        const curBefore = readDirState(dir)
+        const preserve = (curBefore.status === 'ok' || curBefore.status === 'none')
+          && curBefore.manifestDigest !== expectedManifestDigest
+        try {
+          commitStaged(installationId, preserve)
+        } catch { /* fail closed below if recovery cannot write */ }
+      } else {
+        // Staged files do not match the committed SQLite (digest, approved connector hash) pair: discard orphan/unapproved stage.
+        abortStaged(installationId)
+      }
+    }
+    if (existsSync(prevDir)) {
+      const curNow = readDirState(dir)
+      if (!matchesApprovedPin(curNow, expectedManifestDigest, expectedConnectorSha256)) {
+        const prev = readDirState(prevDir)
+        if (matchesApprovedPin(prev, expectedManifestDigest, expectedConnectorSha256)) {
+          try {
+            rollback(installationId, expectedManifestDigest, undefined, expectedConnectorSha256)
+          } catch { /* fail closed below */ }
+        }
+      }
+    }
+  }
+
   function resolve(
     installationId: string,
     qualifiedId: string,
     expectedManifestDigest?: string,
+    expectedConnectorSha256?: string | null,
+    bypassCache = false,
   ): InstalledConnector | undefined {
-    const dir = join(baseDir, safeId(installationId))
-    const stageDir = join(dir, 'staged')
-    const prevDir = join(dir, 'previous')
+    const safe = safeId(installationId)
+    const dir = join(baseDir, safe)
 
-    // Self-heal interrupted updates/rollbacks on reopen by reconciling against the committed SQLite manifest digest.
-    if (expectedManifestDigest && existsSync(dir)) {
-      if (existsSync(stageDir)) {
-        const staged = readDirState(stageDir)
-        if ((staged.status === 'ok' || staged.status === 'none') && staged.manifestDigest === expectedManifestDigest) {
-          const curBefore = readDirState(dir)
-          const preserve = (curBefore.status === 'ok' || curBefore.status === 'none')
-            && curBefore.manifestDigest !== expectedManifestDigest
-          try {
-            commitStaged(installationId, preserve)
-          } catch { /* fail closed below if recovery cannot write */ }
-        } else if (staged.status === 'damaged' || (staged.status !== 'missing' && staged.manifestDigest && staged.manifestDigest !== expectedManifestDigest)) {
-          abortStaged(installationId)
-        }
-      }
-      if (existsSync(prevDir)) {
-        const curNow = readDirState(dir)
-        const curMatches = (curNow.status === 'ok' || curNow.status === 'none')
-          && curNow.manifestDigest === expectedManifestDigest
-        if (!curMatches) {
-          const prev = readDirState(prevDir)
-          if ((prev.status === 'ok' || prev.status === 'none') && prev.manifestDigest === expectedManifestDigest) {
-            try {
-              rollback(installationId, expectedManifestDigest)
-            } catch { /* fail closed below */ }
-          }
-        }
-      }
+    // Startup-only reconciliation: runs at most once per store open, NEVER during a live mid-run update.
+    if (expectedManifestDigest && !reconciled.has(safe)) {
+      reconcileInstallation(installationId, expectedManifestDigest, expectedConnectorSha256)
     }
 
-    const current = readDirState(dir)
+    // If SQLite explicitly pinned this edition as data-only (`null`), never resolve or fall back to any script.
+    if (expectedConnectorSha256 === null) {
+      return undefined
+    }
+
+    const current = readCachedDirState(dir, bypassCache)
     if (current.status === 'ok') {
       if (expectedManifestDigest && current.manifestDigest && current.manifestDigest !== expectedManifestDigest) {
+        return undefined
+      }
+      if (typeof expectedConnectorSha256 === 'string' && current.connector.sha256 !== expectedConnectorSha256) {
         return undefined
       }
       return current.connector
     }
     if (current.status === 'none' || current.status === 'damaged') {
       // Explicit data-only edition or damaged per-profile storage must never silently fall back to distDir.
+      return undefined
+    }
+    if (typeof expectedConnectorSha256 === 'string') {
+      // SQLite pinned an approved connector hash, but the per-profile file is missing -> fail closed.
       return undefined
     }
     if (distDir) {
@@ -653,13 +772,20 @@ export function connectorStore(profileDir: string, distDir?: string) {
   }
 
   /** Reconcile connector storage against committed SQLite installations on startup, cleaning orphan folders and origins. */
-  function reconcile(installed: readonly { installationId: string; qualifiedId: string; digest: string }[]): void {
+  function reconcile(
+    installed: readonly {
+      installationId: string
+      qualifiedId: string
+      digest: string
+      connectorSha256?: string | null
+    }[],
+  ): void {
     const keepSafe = new Set<string>()
     const keepIds = new Set<string>()
     for (const item of installed) {
       keepSafe.add(safeId(item.installationId))
       keepIds.add(item.installationId)
-      resolve(item.installationId, item.qualifiedId, item.digest)
+      reconcileInstallation(item.installationId, item.digest, item.connectorSha256)
     }
     if (existsSync(baseDir)) {
       try {
@@ -697,6 +823,12 @@ export function connectorStore(profileDir: string, distDir?: string) {
     rollback,
     remove,
     resolve,
+    verifyForLaunch: (
+      installationId: string,
+      qualifiedId: string,
+      expectedManifestDigest?: string,
+      expectedConnectorSha256?: string | null,
+    ) => resolve(installationId, qualifiedId, expectedManifestDigest, expectedConnectorSha256, true),
     reconcile,
     setOriginRepo,
     getOriginRepo,

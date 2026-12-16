@@ -125,8 +125,12 @@ export function accountAdviser(
         facts: job.facts,
         rows: job.rows,
         question,
+        ...(job.kind === 'reaction' && (job.ruleIds?.length || job.ruleId || job.sampleLine)
+          ? { triggeredRules: { ids: job.ruleIds ?? (job.ruleId ? [job.ruleId] : []), hint: job.sampleLine } }
+          : {}),
         goal: job.goal,
         context: job.context,
+        ...(job.extraContext ? { extraContext: job.extraContext } : {}),
         feedback,
         revision: job.revision,
         recent,
@@ -192,8 +196,12 @@ export function byokAdviser(
         facts: job.facts,
         rows: job.rows,
         question,
+        ...(job.kind === 'reaction' && (job.ruleIds?.length || job.ruleId || job.sampleLine)
+          ? { triggeredRules: { ids: job.ruleIds ?? (job.ruleId ? [job.ruleId] : []), hint: job.sampleLine } }
+          : {}),
         goal: job.goal,
         context: job.context,
+        ...(job.extraContext ? { extraContext: job.extraContext } : {}),
         feedback,
         revision: job.revision,
         recent,

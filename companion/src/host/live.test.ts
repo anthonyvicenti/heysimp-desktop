@@ -78,8 +78,9 @@ test('IPC accepts user-initiated agents (Codex, Claude Code, Antigravity), BYOK,
   assert.ok(isLiveAction({ type: 'byok', url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini', apiKey: 'sk-1' }))
   assert.ok(!isLiveAction({ type: 'byok', url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' }))
   assert.ok(isLiveAction({ type: 'confirm', peer: '0123abcd' }))
-  assert.ok(isLiveAction({ type: 'choose', input: 'connector', model: '', speech: false, persona: false, settings: { autoConfigure: true, mode: 'fast' } }))
-  assert.ok(!isLiveAction({ type: 'choose', input: 'connector', model: '', speech: false, persona: false, settings: { bad: 123 } }))
+  assert.ok(isLiveAction({ type: 'choose', input: 'connector', model: '', speech: false, persona: false, settings: { autoConfigure: true, mode: 'fast', pollMs: 400 } }))
+  assert.ok(!isLiveAction({ type: 'choose', input: 'connector', model: '', speech: false, persona: false, settings: { bad: Number.NaN } }))
+  assert.ok(!isLiveAction({ type: 'choose', input: 'connector', model: '', speech: false, persona: false, settings: { bad: { nested: true } } }))
   assert.ok(!isLiveAction({ type: 'choose', input: 'window', model: '', speech: false, persona: false, source: 'powerlog' }))
   assert.ok(!isLiveAction({ type: 'local', client: 'Codex' }))
   assert.ok(!isLiveAction({ type: 'confirm', peer: '0123abcd', mode: 'agent' }))
@@ -658,4 +659,205 @@ test('offline generic connector module speaks rule sampleLine instead of Hearths
   assert.equal(askRes.status, 'answered')
   assert.doesNotMatch(askRes.answer ?? '', /card|level/i)
   assert.match(askRes.answer ?? '', /No AI adviser is connected/i)
+})
+
+test('rejected connector frames never increment framesRead or poison notes, and clean connector exit stops the run instead of hanging', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-conn-supervise-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const connPath = join(dir, 'exit-connector.mjs')
+  writeFileSync(connPath, `
+    import { createInterface } from 'node:readline'
+    const emit = (o) => process.stdout.write(JSON.stringify({ protocol: 1, ...o }) + '\\n')
+    emit({ type: 'ready', name: 'ExitTest', version: '1.0.0' })
+    const rl = createInterface({ input: process.stdin })
+    rl.on('line', (l) => {
+      const m = JSON.parse(l)
+      if (m.type === 'start') {
+        // Frame 1: invalid undeclared fact -> MUST be rejected without mutating notes or framesRead!
+        emit({ type: 'frame', sequence: 1, atMs: Date.now(), facts: { status: 'fail', undeclared: 1 }, notes: ['POISON'] })
+        // Frame 2: valid frame
+        setTimeout(() => emit({ type: 'frame', sequence: 2, atMs: Date.now() + 20, facts: { status: 'fail' }, notes: ['Clean note'] }), 25)
+        // Clean exit shortly after -> host must call lost() instead of leaving run stuck running.
+        setTimeout(() => process.exit(0), 90)
+      }
+      if (m.type === 'stop') process.exit(0)
+    })
+  `, 'utf8')
+
+  const simplePlan = compileModule({
+    format: 'heysimp.module',
+    version: 2,
+    publisherId: 'acme.dev',
+    moduleId: 'supervise',
+    edition: '1.0.0',
+    hostVersions: [2],
+    capabilities: ['activity'],
+    title: 'Supervise Test',
+    summary: 'Verifies connector validation and exit supervision.',
+    recipe: {
+      proactive: 'rules',
+      reader: {
+        kind: 'facts',
+        version: 1,
+        inputs: ['sample', 'connector'],
+        fields: { status: { type: 'choice', values: ['fail', 'pass'] } },
+      },
+      context: 'Track status.',
+      feedback: 'Brief.',
+      rules: [{ id: 'ok', all: [{ field: 'status', op: 'eq', value: 'pass' }], frequency: 'oncePerRun', ttlMs: 5000, sampleLine: 'Pass!' }],
+    },
+    examples: [{ name: 'Pass', steps: [{ atMs: 0, facts: { status: 'fail' }, expect: [] }, { atMs: 1000, facts: { status: 'pass' }, expect: ['ok'] }] }],
+  })
+
+  const lostReasons: string[] = []
+  const setup = prepareActivity({
+    localOnly: () => true,
+    changed() {},
+    lost: (message) => { lostReasons.push(message) },
+    local: {} as unknown as ActivityTools['local'],
+    voice: () => undefined,
+    playback: denied,
+    character: () => ({ id: 'nova', name: 'Nova', role: 'Friend', opening: '', personality: '' }),
+    connectorFor: () => ({ label: 'exit-connector.mjs', path: connPath, size: 1, sha256: '0'.repeat(64) }),
+  }, { runId: 'run-sup', generation: 1, installationId: 'sup', plan: simplePlan })
+  t.after(() => setup.release())
+
+  await setup.act({ type: 'local' })
+  await setup.act({ type: 'choose', input: 'connector', model: '', speech: false, persona: false })
+  const { active, start } = setup.begin('company', '', () => {})
+  t.after(() => active.stop())
+  start()
+
+  for (let i = 0; i < 60 && lostReasons.length === 0; i++) {
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  assert.equal(lostReasons.length, 1)
+  assert.match(lostReasons[0], /stopped/i)
+  assert.equal(setup.details().framesRead, 1)
+  assert.deepEqual(active.view().notes, ['Clean note'])
+})
+
+test('restarted connector carries monotonic sequence across crashes, uses verifyConnectorForLaunch, and stops immediately on fatal error', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-conn-restart-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const stateFile = join(dir, 'launches.txt')
+  const crashScript = join(dir, 'crash-once.mjs')
+  writeFileSync(crashScript, `
+    import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+    import { createInterface } from 'node:readline'
+    const count = existsSync(${JSON.stringify(stateFile)}) ? Number(readFileSync(${JSON.stringify(stateFile)}, 'utf8')) + 1 : 1
+    writeFileSync(${JSON.stringify(stateFile)}, String(count), 'utf8')
+    const emit = (o) => process.stdout.write(JSON.stringify({ protocol: 1, ...o }) + '\\n')
+    emit({ type: 'ready', name: 'RestartSensor', version: '1.0.0' })
+    const rl = createInterface({ input: process.stdin })
+    rl.on('line', (l) => {
+      const m = JSON.parse(l)
+      if (m.type === 'start') {
+        if (count === 1) {
+          emit({ type: 'frame', atMs: Date.now(), facts: { tick: 1 } })
+          setTimeout(() => emit({ type: 'frame', atMs: Date.now(), facts: { tick: 2 } }), 15)
+          setTimeout(() => process.exit(1), 40)
+        } else {
+          // On restart, connector emits baseline tick=2 then tick=3 -> host MUST carry sequence > 2 so evidence accepts both!
+          emit({ type: 'frame', atMs: Date.now(), facts: { tick: 2 } })
+          setTimeout(() => emit({ type: 'frame', atMs: Date.now(), facts: { tick: 3 } }), 20)
+        }
+      }
+      if (m.type === 'stop') process.exit(0)
+    })
+  `, 'utf8')
+
+  const tickPlan = compileModule({
+    format: 'heysimp.module',
+    version: 2,
+    publisherId: 'acme.dev',
+    moduleId: 'restart-test',
+    edition: '1.0.0',
+    hostVersions: [2],
+    capabilities: ['activity'],
+    title: 'Restart Test',
+    summary: 'Verifies sequence continuity across connector crash restarts.',
+    recipe: {
+      proactive: 'rules',
+      reader: { kind: 'facts', version: 1, inputs: ['sample', 'connector'], fields: { tick: { type: 'integer', min: 0, max: 100 } } },
+      context: 'Track ticks.',
+      feedback: 'Brief.',
+      rules: [{ id: 'hit-3', all: [{ field: 'tick', op: 'eq', value: 3 }], frequency: 'oncePerRun', ttlMs: 5000, sampleLine: 'Recovered on tick 3!' }],
+    },
+    examples: [{ name: 'Ticks', steps: [{ atMs: 0, facts: { tick: 1 }, expect: [] }, { atMs: 1000, facts: { tick: 3 }, expect: ['hit-3'] }] }],
+  })
+
+  let verifyCalls = 0
+  const connEntry = { label: 'crash-once.mjs', path: crashScript, size: 1, sha256: 'a'.repeat(64) }
+  const setup = prepareActivity({
+    localOnly: () => true,
+    changed() {},
+    lost: denied,
+    local: {} as unknown as ActivityTools['local'],
+    voice: () => undefined,
+    playback: denied,
+    character: () => ({ id: 'nova', name: 'Nova', role: 'Friend', opening: '', personality: '' }),
+    connectorFor: () => connEntry,
+    verifyConnectorForLaunch: () => {
+      verifyCalls++
+      return connEntry
+    },
+    connectorRestartBackoffMs: [40, 80],
+  }, { runId: 'run-restart', generation: 1, installationId: 'rst', plan: tickPlan })
+  t.after(() => setup.release())
+
+  await setup.act({ type: 'local' })
+  await setup.act({ type: 'choose', input: 'connector', model: '', speech: false, persona: false })
+  const { active, start } = setup.begin('company', '', () => {})
+  t.after(() => active.stop())
+  start()
+
+  for (let i = 0; i < 80 && active.view().caption !== 'Recovered on tick 3!'; i++) {
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  assert.equal(active.view().caption, 'Recovered on tick 3!')
+  assert.equal(active.view().snapshot?.facts.tick, 3)
+  assert.equal(setup.details().framesRead, 4)
+  assert.equal(readFileSync(stateFile, 'utf8'), '2')
+  // verifyConnectorForLaunch called on initial start + first launch + restart launch.
+  assert.ok(verifyCalls >= 3, `Expected uncached launch verification calls, got ${verifyCalls}`)
+
+  // 2. Fatal protocol error MUST stop immediately without restarting.
+  const fatalCountFile = join(dir, 'fatal-launches.txt')
+  const fatalScript = join(dir, 'fatal-once.mjs')
+  writeFileSync(fatalScript, `
+    import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+    const count = existsSync(${JSON.stringify(fatalCountFile)}) ? Number(readFileSync(${JSON.stringify(fatalCountFile)}, 'utf8')) + 1 : 1
+    writeFileSync(${JSON.stringify(fatalCountFile)}, String(count), 'utf8')
+    process.stdout.write(JSON.stringify({ protocol: 1, type: 'ready', name: 'Fatal', version: '1.0.0' }) + '\\n')
+    process.stdout.write(JSON.stringify({ protocol: 1, type: 'error', message: 'Unsupported app version', fatal: true }) + '\\n')
+  `, 'utf8')
+  const fatalLost: string[] = []
+  const fatalEntry = { label: 'fatal-once.mjs', path: fatalScript, size: 1, sha256: 'b'.repeat(64) }
+  const fatalSetup = prepareActivity({
+    localOnly: () => true,
+    changed() {},
+    lost: (reason) => { fatalLost.push(reason) },
+    local: {} as unknown as ActivityTools['local'],
+    voice: () => undefined,
+    playback: denied,
+    character: () => ({ id: 'nova', name: 'Nova', role: 'Friend', opening: '', personality: '' }),
+    connectorFor: () => fatalEntry,
+    verifyConnectorForLaunch: () => fatalEntry,
+    connectorRestartBackoffMs: [20, 20, 20],
+  }, { runId: 'run-fatal', generation: 1, installationId: 'ftl', plan: tickPlan })
+  t.after(() => fatalSetup.release())
+  await fatalSetup.act({ type: 'local' })
+  await fatalSetup.act({ type: 'choose', input: 'connector', model: '', speech: false, persona: false })
+  const fatalRun = fatalSetup.begin('company', '', () => {})
+  t.after(() => fatalRun.active.stop())
+  fatalRun.start()
+
+  for (let i = 0; i < 60 && fatalLost.length === 0; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  await new Promise(resolve => setTimeout(resolve, 80))
+  assert.equal(fatalLost.length, 1)
+  assert.match(fatalLost[0], /Unsupported app version/)
+  assert.equal(readFileSync(fatalCountFile, 'utf8'), '1')
 })

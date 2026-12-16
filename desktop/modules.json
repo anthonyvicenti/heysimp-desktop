@@ -6,9 +6,11 @@
       "title": "Battlegrounds",
       "repo": "anthonyvicenti/heysimp-battlegrounds",
       "localPath": "../heysimp-battlegrounds",
-      "edition": "2.0.0",
+      "edition": "2.1.0",
       "heymod": "dist/battlegrounds.heymod",
-      "connector": "dist/battlegrounds-connector.cjs"
+      "sha256": "49a4bc198a7ac12214647621b2cd755edf9895b1635b3bf29860059a1d1c7aa3",
+      "connector": "dist/battlegrounds-connector.cjs",
+      "connectorSha256": "108deb46cd46bc8884743f2a00ab84fc120dd9fcd3c1ced8ed53b8f4718df69d"
     },
     {
       "id": "heysimp.official.cooking",
@@ -18,6 +20,7 @@
       "localPath": "../heysimp-cooking",
       "edition": "2.0.0",
       "heymod": "dist/cooking.heymod",
+      "sha256": "ac03acb67f43db91254344fdae0ba2be7ea84270fdf38685c03b36297895f6ef",
       "fallbackHeymod": "examples/cooking/cooking.heymod"
     }
   ]

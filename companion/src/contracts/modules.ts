@@ -5,10 +5,18 @@ export type Fact = number | boolean | string
 export type Facts = Readonly<Record<string, Fact | null>>
 export type Rows = Readonly<Record<string, readonly (string | null)[]>>
 export type ReaderInput = 'sample' | 'image' | 'window' | 'connector'
+interface FieldPresentation {
+  /** Optional short human-friendly label for HUD chips and summaries. */
+  readonly label?: string
+  /** Optional HUD ordering priority (1..32, lower appears first). */
+  readonly hudPriority?: number
+  /** True for ticking/volatile fields (such as countdown timers) that should not interrupt callouts. */
+  readonly volatile?: boolean
+}
 export type FieldSpec =
-  | { readonly type: 'integer' | 'number'; readonly min: number; readonly max: number }
-  | { readonly type: 'boolean' | 'text' }
-  | { readonly type: 'choice'; readonly values: readonly string[] }
+  | (FieldPresentation & { readonly type: 'integer' | 'number'; readonly min: number; readonly max: number })
+  | (FieldPresentation & { readonly type: 'boolean' | 'text' })
+  | (FieldPresentation & { readonly type: 'choice'; readonly values: readonly string[] })
 export interface ReaderTarget {
   /** Human-friendly name of the game or app this module watches, e.g. "League of Legends" or "Blender". */
   readonly name: string
@@ -20,6 +28,8 @@ export interface ReaderTarget {
 export type ReaderSetting =
   | { readonly id: string; readonly type: 'boolean'; readonly label: string; readonly description?: string; readonly default?: boolean }
   | { readonly id: string; readonly type: 'text'; readonly label: string; readonly description?: string; readonly default?: string }
+  | { readonly id: string; readonly type: 'path'; readonly label: string; readonly description?: string; readonly default?: string }
+  | { readonly id: string; readonly type: 'number'; readonly label: string; readonly description?: string; readonly min?: number; readonly max?: number; readonly default?: number }
   | { readonly id: string; readonly type: 'choice'; readonly label: string; readonly description?: string; readonly values: readonly string[]; readonly default?: string }
 export interface ReaderSpec {
   readonly kind: 'visual' | 'facts'
@@ -39,10 +49,16 @@ export interface RecipeRule {
   readonly id: string
   readonly all?: readonly Predicate[]
   readonly any?: readonly Predicate[]
-  readonly frequency: 'oncePerRun' | 'perOccurrence'
+  readonly frequency: 'oncePerRun' | 'oncePerMatch' | 'perOccurrence'
   readonly cooldownMs?: number
   readonly ttlMs: number
+  /** Optional adviser reply timeout in ms (1000..30000), separate from observation ttlMs. */
+  readonly replyTimeoutMs?: number
   readonly sampleLine: string
+}
+export interface RoundBoundary {
+  readonly field: string
+  readonly value: Fact
 }
 export interface Recipe {
   readonly reader: ReaderSpec
@@ -53,6 +69,10 @@ export interface Recipe {
   readonly proactive?: 'rules' | 'changes'
   /** Optional desired session length in minutes (5..480) for timed runs. */
   readonly sessionMinutes?: number
+  /** Optional default adviser reply timeout in ms (1000..30000) for rule callouts. */
+  readonly replyTimeoutMs?: number
+  /** Optional boundary declaring when a round/match ends so oncePerMatch rules re-arm on the next round. */
+  readonly roundEnd?: RoundBoundary
   readonly rules: readonly RecipeRule[]
 }
 export interface SampleStep {
@@ -193,10 +213,18 @@ export type AdviserJob = JobRef & {
   readonly rows?: Rows
   readonly references?: readonly string[]
   readonly context?: string
+  /** Optional live connector metadata with its own budget separate from recipe.context. */
+  readonly extraContext?: string
   readonly goal?: string
 } & (
   | { readonly kind: 'question'; readonly questionId: string; readonly question: string; readonly replyTo?: string }
-  | { readonly kind: 'reaction'; readonly occurrenceId: string }
+  | {
+      readonly kind: 'reaction'
+      readonly occurrenceId: string
+      readonly ruleId?: string
+      readonly ruleIds?: readonly string[]
+      readonly sampleLine?: string
+    }
 )
 export type AdviserReply = JobRef & {
   readonly kind: 'answer' | 'insufficient'
@@ -233,6 +261,8 @@ export interface InstalledModule extends ModuleSummary {
   readonly previousEdition?: string
   readonly revoked?: string
   readonly connector?: ConnectorInfo
+  /** Approved connector SHA-256 pinned in SQLite (`null` = data-only, `undefined` = legacy row). */
+  readonly connectorSha256?: string | null
   readonly originRepo?: string
 }
 export interface ModuleReview extends ModuleSummary {
@@ -285,6 +315,12 @@ export interface RunView extends OverlayRun {
   readonly externalAdviser?: boolean
   readonly offline?: boolean
   readonly framesRead?: number
+  /** True when the current snapshot matches the module's declared recipe.roundEnd boundary. */
+  readonly roundEnded?: boolean
+  /** Ordered field keys for HUD display, derived from the module's reader fields and hudPriority. */
+  readonly factOrder?: readonly string[]
+  /** Optional per-field display labels declared in recipe.reader.fields. */
+  readonly factLabels?: Readonly<Record<string, string>>
 }
 export interface ModulesView {
   readonly installed: readonly InstalledModule[]

@@ -23,14 +23,25 @@ export interface Evidence {
   /** Last seen state by row. A temporarily absent row never masquerades as an empty row. */
   readonly lastRows: Readonly<Record<string, ActivitySnapshot>>
   readonly rules: ReadonlyMap<string, Memory>
+  /** True when the current snapshot matches recipe.roundEnd. */
+  readonly roundEnded?: boolean
+}
+
+export interface MatchedRule {
+  readonly id: string
+  readonly sampleLine: string
+  readonly expiresAt: number
+  readonly replyTimeoutMs?: number
 }
 
 export interface Decision {
   readonly state: Evidence
   readonly reason: string
   readonly matched: string[]
+  readonly matchedRules?: readonly MatchedRule[]
   readonly caption?: string
   readonly expiresAt?: number
+  readonly replyTimeoutMs?: number
   readonly occurrenceId?: string
 }
 
@@ -113,23 +124,40 @@ export function observe(plan: ModulePlan, state: Evidence, frame: Candidate, now
   const reading = JSON.stringify(values)
   if (state.reading === reading) return skip('Same reading. No new change.', tick)
 
+  const roundEnd = plan.document.recipe.roundEnd
+  const isRoundEnd = roundEnd !== undefined && values.facts[roundEnd.field] === roundEnd.value
+  const startedNewRound = Boolean(
+    roundEnd && state.roundEnded && !isRoundEnd && values.facts[roundEnd.field] != null,
+  )
   const snapshot = { ...values, snapshotId: 's' + sequence, revision: state.revision + 1 }
-  const next = retain({ ...tick, reading }, snapshot)
+  const baseForRetain = startedNewRound ? { ...tick, reading, lastRows: {} } : { ...tick, reading }
+  const next = retain(baseForRetain, snapshot)
+  const effectivePrevious = startedNewRound ? undefined : previous
   const rules = new Map<string, Memory>()
   const matched: string[] = []
-  let reason = !previous ? 'First reading. Waiting for a change.' : 'No matching change.'
-  let caption: string | undefined
+  const matchedRules: MatchedRule[] = []
+  let reason = !previous
+    ? 'First reading. Waiting for a change.'
+    : startedNewRound
+      ? 'New round. Waiting for a change.'
+      : 'No matching change.'
   let expiresAt: number | undefined
+  let replyTimeoutMs: number | undefined
   for (const rule of plan.document.recipe.rules) {
-    const memory = state.rules.get(rule.id)
+    const rawMemory = state.rules.get(rule.id)
+    const memory = startedNewRound
+      ? (rule.frequency === 'oncePerMatch'
+        ? undefined
+        : rawMemory ? { active: false, fired: rawMemory.fired } : undefined)
+      : rawMemory
     const result: Memory = { active: false, fired: memory?.fired }
     rules.set(rule.id, result)
-    if (rule.frequency === 'oncePerRun' && result.fired !== undefined) {
-      reason = 'Already celebrated this run.'
+    if ((rule.frequency === 'oncePerRun' || rule.frequency === 'oncePerMatch') && result.fired !== undefined) {
+      reason = rule.frequency === 'oncePerMatch' ? 'Already celebrated this match.' : 'Already celebrated this run.'
       continue
     }
     const held = memory?.pending && memory.pending.until > atMs ? memory.pending : undefined
-    const before = held?.before ?? previous?.facts ?? {}
+    const before = held?.before ?? effectivePrevious?.facts ?? {}
     const until = held?.until ?? atMs + rule.ttlMs
     const allList = rule.all ?? []
     const anyList = rule.any ?? []
@@ -139,7 +167,7 @@ export function observe(plan: ModulePlan, state: Evidence, frame: Candidate, now
     const anyUncertain = anyList.length > 0 && !anyPassed && anyList.some(p => values.facts[p.field] == null)
     if (!allFalsified && (allHasNull || anyUncertain)) {
       // Keep the pre-transition evidence only as long as this occurrence can matter.
-      if (previous) result.pending = { before, until }
+      if (effectivePrevious) result.pending = { before, until }
       result.active = !!memory?.active
       reason = 'Uncertain reading. Waiting for confirmation.'
       continue
@@ -147,7 +175,7 @@ export function observe(plan: ModulePlan, state: Evidence, frame: Candidate, now
     result.active = !allFalsified && !allHasNull && anyPassed
     const edge = allList.some(p => isEdgeOp(p.op))
       || anyList.some(p => values.facts[p.field] != null && isEdgeOp(p.op) && test(p, before, values.facts))
-    if (!previous || !result.active || (!edge && memory?.active)) continue
+    if (!effectivePrevious || !result.active || (!edge && memory?.active)) continue
     if (now >= until) { reason = 'Moment expired.'; continue }
     if (result.fired !== undefined && atMs - result.fired < (rule.cooldownMs ?? 0)) {
       reason = 'Cooling down.'
@@ -155,11 +183,34 @@ export function observe(plan: ModulePlan, state: Evidence, frame: Candidate, now
     }
     result.fired = atMs
     matched.push(rule.id)
-    caption ??= rule.sampleLine
-    expiresAt ??= until
+    const ruleReplyTimeout = rule.replyTimeoutMs ?? plan.document.recipe.replyTimeoutMs
+    matchedRules.push({
+      id: rule.id,
+      sampleLine: rule.sampleLine,
+      expiresAt: until,
+      ...(ruleReplyTimeout !== undefined ? { replyTimeoutMs: ruleReplyTimeout } : {}),
+    })
+    expiresAt = expiresAt === undefined ? until : Math.max(expiresAt, until)
+    if (ruleReplyTimeout !== undefined) {
+      replyTimeoutMs = replyTimeoutMs === undefined ? ruleReplyTimeout : Math.max(replyTimeoutMs, ruleReplyTimeout)
+    }
   }
-  return { state: { ...next, rules }, reason: matched.length ? 'Matched ' + matched.join(', ') : reason,
-    matched, caption, expiresAt, occurrenceId: matched.length ? 'event-' + sequence : undefined }
+  const caption = matchedRules.length
+    ? matchedRules.map(r => r.sampleLine).join(' ')
+    : undefined
+  const nextRoundEnded = roundEnd
+    ? (isRoundEnd ? true : (values.facts[roundEnd.field] == null ? Boolean(state.roundEnded) : false))
+    : undefined
+  return {
+    state: { ...next, rules, ...(roundEnd ? { roundEnded: nextRoundEnded } : {}) },
+    reason: matched.length ? 'Matched ' + matched.join(', ') : reason,
+    matched,
+    ...(matchedRules.length ? { matchedRules } : {}),
+    caption,
+    expiresAt,
+    ...(replyTimeoutMs !== undefined ? { replyTimeoutMs } : {}),
+    occurrenceId: matched.length ? 'event-' + sequence : undefined,
+  }
 }
 
 export function correctObservation(plan: ModulePlan, state: Evidence, target: ActivitySnapshot, action: Correction) {

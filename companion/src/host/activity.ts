@@ -60,11 +60,13 @@ export function activityManager(
       installationId: string,
       expectedPreviousDigest?: string,
       previousNeedsConnector?: boolean,
+      expectedPreviousConnectorSha256?: string | null,
     ): import('../contracts/index.ts').ConnectorInfo | undefined
     rollbackConnector?(
       installationId: string,
       expectedPreviousDigest?: string,
       previousNeedsConnector?: boolean,
+      expectedPreviousConnectorSha256?: string | null,
     ): void
     removeConnector?(installationId: string): void
     setOriginRepo?(installationId: string, repoSlug: string): void
@@ -96,7 +98,7 @@ export function activityManager(
     const paused = running && details?.paused
     const hint = running && (details?.message || details?.agent?.label)
     const installed = state.installed.map((item) => {
-      const conn = tools?.connectorFor?.(item.installationId, item.qualifiedId, item.digest)
+      const conn = tools?.connectorFor?.(item.installationId, item.qualifiedId, item.digest, item.connectorSha256)
       const originRepo = tools?.getOriginRepo?.(item.installationId)
       if (!conn && !originRepo) return item
       return {
@@ -123,6 +125,7 @@ export function activityManager(
           state.review.installationId,
           prev?.digest,
           prev?.access.inputs.includes('connector'),
+          prev?.connectorSha256,
         )
       } catch {
         rollbackConnector = undefined
@@ -219,10 +222,9 @@ export function activityManager(
       if (exact.length === 1) {
         const candidate = exact[0]
         checkRepo(candidate.installationId)
-        if (opts?.strictExisting || compareEditions(parsedDoc.edition, candidate.edition) > 0) {
-          return { installationId: candidate.installationId, migrated: false }
-        }
-        return undefined
+        // Always route an existing local qualifiedId to that installation so re-importing
+        // an older or equal edition fails cleanly instead of creating a duplicate that blocks Roll back.
+        return { installationId: candidate.installationId, migrated: false }
       }
       if (exact.length > 1) return undefined
 
@@ -235,11 +237,7 @@ export function activityManager(
           return itemModuleId === parsedDoc.moduleId || replaces.includes(item.qualifiedId)
         })
         if (sameRepo.length === 1) {
-          const candidate = sameRepo[0]
-          if (opts.strictExisting || compareEditions(parsedDoc.edition, candidate.edition) > 0) {
-            return { installationId: candidate.installationId, migrated: true }
-          }
-          return undefined
+          return { installationId: sameRepo[0].installationId, migrated: true }
         }
       }
 
@@ -248,9 +246,7 @@ export function activityManager(
         if (legacy.length === 1) {
           const candidate = legacy[0]
           checkRepo(candidate.installationId)
-          if (opts?.strictExisting || compareEditions(parsedDoc.edition, candidate.edition) > 0) {
-            return { installationId: candidate.installationId, migrated: true }
-          }
+          return { installationId: candidate.installationId, migrated: true }
         }
       }
     } catch (err) {
@@ -269,13 +265,16 @@ export function activityManager(
     opts?: { allowIdentityMigration?: boolean },
   ) {
     notice = undefined
-    pendingConnector = connector
-    pendingOriginRepo = originRepo
     try {
-      library.preview(bytes, id, opts)
+      // Only update pendingConnector / pendingOriginRepo AFTER library.preview succeeds so a rejected
+      // second preview arriving mid-review can NEVER strip the connector from the already-open review.
+      library.preview(bytes, id, {
+        ...opts,
+        connectorSha256: connector ? connector.sha256 : null,
+      })
+      pendingConnector = connector
+      pendingOriginRepo = originRepo
     } catch (error) {
-      pendingConnector = undefined
-      pendingOriginRepo = undefined
       notice = errorMessage(error)
     }
   }
@@ -297,11 +296,26 @@ export function activityManager(
     if (configure && tools) {
       const runId = randomUUID()
       const pinnedDigest = pin.digest
+      const pinnedItem = library.state().installed.find((item) => item.installationId === installationId)
+      const pinnedConnectorSha = pinnedItem?.connectorSha256
       setup = prepareActivity(
         {
           ...tools,
           connectorFor: tools.connectorFor
-            ? (id, qid, digest) => tools.connectorFor!(id, qid, digest ?? pinnedDigest)
+            ? (id, qid, digest, connSha) => tools.connectorFor!(
+                id,
+                qid,
+                digest ?? pinnedDigest,
+                connSha !== undefined ? connSha : pinnedConnectorSha,
+              )
+            : undefined,
+          verifyConnectorForLaunch: tools.verifyConnectorForLaunch
+            ? (id, qid, digest, connSha) => tools.verifyConnectorForLaunch!(
+                id,
+                qid,
+                digest ?? pinnedDigest,
+                connSha !== undefined ? connSha : pinnedConnectorSha,
+              )
             : undefined,
           changed,
           lost(reason) {
@@ -435,19 +449,31 @@ export function activityManager(
         case 'reloadDev': {
           const entry = library.state().installed.find((item) => item.installationId === action.installationId)
           if (!entry) break
-          const existing = tools?.connectorFor?.(entry.installationId, entry.qualifiedId, entry.digest)
+          const existing = tools?.connectorFor?.(entry.installationId, entry.qualifiedId, entry.digest, entry.connectorSha256)
           if (!existing?.devSourceDir) {
             notice = 'This module was not loaded from a local Dev Mode folder.'
             break
           }
           const loaded = readLocalModuleFolder(existing.devSourceDir)
           const parsedDoc = parseDocument(loaded.heymodBytes)
-          if (parsedDoc.version === 2 && compareEditions(parsedDoc.edition, entry.edition) > 0) {
-            const fetchedId = `${parsedDoc.publisherId}.${parsedDoc.moduleId}`
-            const migrated = fetchedId !== entry.qualifiedId
-              && Boolean(tools?.replacesFor?.(fetchedId)?.includes(entry.qualifiedId))
+          if (parsedDoc.version !== 2) {
+            notice = 'The local folder does not contain a valid v2 module.'
+            break
+          }
+          const fetchedId = `${parsedDoc.publisherId}.${parsedDoc.moduleId}`
+          const migrated = fetchedId !== entry.qualifiedId
+            && Boolean(tools?.replacesFor?.(fetchedId)?.includes(entry.qualifiedId))
+          if (fetchedId !== entry.qualifiedId && !migrated) {
+            notice = `The local folder now declares ${fetchedId} instead of ${entry.qualifiedId}. Load it as a separate module instead.`
+            break
+          }
+          if (compareEditions(parsedDoc.edition, entry.edition) > 0) {
             preview(loaded.heymodBytes, entry.installationId, loaded.connector, undefined, { allowIdentityMigration: migrated })
             notice = `Detected edition ${parsedDoc.edition} in local folder. Review below to update.`
+            break
+          }
+          if (fetchedId !== entry.qualifiedId) {
+            notice = `The local folder declares ${fetchedId}. Increase its edition to migrate ${entry.qualifiedId}.`
             break
           }
           if (!loaded.connector) {
@@ -455,6 +481,7 @@ export function activityManager(
             break
           }
           tools?.saveConnector?.(entry.installationId, { ...loaded.connector, manifestDigest: entry.digest })
+          library.setConnectorSha?.(entry.installationId, entry.digest, loaded.connector.sha256)
           notice = `Reloaded ${loaded.connector.name} from local folder (SHA-256 ${loaded.connector.sha256.slice(0, 12)}…).`
           break
         }
@@ -528,7 +555,9 @@ export function activityManager(
           const match = findLocalTarget(fetched.bytes, { strictExisting: true, originRepo: fetched.repo.slug })
           if (match && !fetched.releaseTag) {
             const existing = library.state().installed.find((item) => item.installationId === match.installationId)
-            const hasExistingConnector = existing && tools?.connectorFor?.(existing.installationId, existing.qualifiedId, existing.digest)
+            const hasExistingConnector = existing && tools?.connectorFor?.(
+              existing.installationId, existing.qualifiedId, existing.digest, existing.connectorSha256,
+            )
             if (hasExistingConnector) {
               notice = `Could not verify a published GitHub release for ${fetched.repo.slug}. Keeping your installed edition and connector unchanged.`
               break
@@ -556,7 +585,12 @@ export function activityManager(
           pendingOriginRepo = undefined
           // Refuse rollback upfront if the previous edition's connector backup is missing, damaged, or bound to another edition.
           const prev = library.previousSummary?.(action.installationId)
-          tools?.peekPreviousConnector?.(action.installationId, prev?.digest, prev?.access.inputs.includes('connector'))
+          tools?.peekPreviousConnector?.(
+            action.installationId,
+            prev?.digest,
+            prev?.access.inputs.includes('connector'),
+            prev?.connectorSha256,
+          )
           library.review(action.installationId, action.type)
           break
         }
@@ -574,9 +608,17 @@ export function activityManager(
           const originRepoToSave = pendingOriginRepo
           const prevSummary = operation === 'rollback' && targetId ? library.previousSummary?.(targetId) : undefined
           const preRollbackBytes = operation === 'rollback' && targetId ? library.readBytes?.(targetId) : undefined
+          const preRollbackItem = operation === 'rollback' && targetId
+            ? library.state().installed.find((item) => item.installationId === targetId)
+            : undefined
           if (operation === 'rollback' && targetId) {
             // Re-verify backup integrity right before confirming so a deleted backup never reverts only the manifest.
-            tools?.peekPreviousConnector?.(targetId, prevSummary?.digest, prevSummary?.access.inputs.includes('connector'))
+            tools?.peekPreviousConnector?.(
+              targetId,
+              prevSummary?.digest,
+              prevSummary?.access.inputs.includes('connector'),
+              prevSummary?.connectorSha256,
+            )
           }
           if (targetId && (operation === 'install' || operation === 'update')) {
             if (connectorToSave) {
@@ -609,7 +651,12 @@ export function activityManager(
               tools?.removeConnector?.(targetId)
               tools?.removeOriginRepo?.(targetId)
             } else if (operation === 'rollback' && targetId) {
-              tools?.rollbackConnector?.(targetId, prevSummary?.digest, prevSummary?.access.inputs.includes('connector'))
+              tools?.rollbackConnector?.(
+                targetId,
+                prevSummary?.digest,
+                prevSummary?.access.inputs.includes('connector'),
+                prevSummary?.connectorSha256,
+              )
             } else if (connectorToSave) {
               const bound = {
                 ...connectorToSave,
@@ -620,6 +667,13 @@ export function activityManager(
                 tools.commitConnector(installedId, operation === 'update')
               } else {
                 tools?.saveConnector?.(installedId, bound, operation === 'update')
+              }
+              // Re-verify the committed connector bytes on disk against the exact SHA-256 the user approved.
+              if (tools?.connectorFor && reviewState) {
+                const verified = tools.connectorFor(installedId, reviewState.qualifiedId, targetDigest, connectorToSave.sha256)
+                if (!verified || verified.sha256 !== connectorToSave.sha256) {
+                  throw Error('Committed connector failed approved hash verification.')
+                }
               }
             } else if (operation === 'update') {
               if (tools?.stageClearConnector && tools?.commitConnector && targetId === installedId) {
@@ -647,7 +701,10 @@ export function activityManager(
                 library.confirm(rm.reviewId)
                 tools?.removeConnector?.(installedId)
               } else if (operation === 'rollback' && preRollbackBytes) {
-                const restore = library.preview(preRollbackBytes, installedId, { allowIdentityMigration: true })
+                const restore = library.preview(preRollbackBytes, installedId, {
+                  allowIdentityMigration: true,
+                  connectorSha256: preRollbackItem?.connectorSha256,
+                })
                 library.confirm(restore.reviewId)
               }
             } catch { /* best-effort manifest restore */ }

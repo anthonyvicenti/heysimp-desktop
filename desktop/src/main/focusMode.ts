@@ -9,9 +9,9 @@
  *   when only the offline built-in coach is active.
  * - Keeps mid-match banter and callouts isolated from permanent general chat
  *   history so neither context rots.
- * - When a match finishes (`phase === 'end'`) or the module stops, folds a
- *   compact match summary into her long-term episodic memory and resets the
- *   match scratchpad for the next game.
+ * - When a round finishes (`roundEnded === true` from the module's declared
+ *   `recipe.roundEnd` boundary) or the module stops, folds a compact session
+ *   summary into her long-term episodic memory and resets the scratchpad.
  */
 import {
   type ChatMessage,
@@ -90,16 +90,15 @@ export function buildDeterministicMatchSummary(
 ): string {
   const title = state?.title?.trim() || 'Activity';
   const facts = state?.facts ?? {};
+  const labels = state?.factLabels ?? {};
+  const orderedKeys = [...new Set([...(state?.factOrder ?? []), ...Object.keys(facts)])];
   const bits: string[] = [];
-  const used = new Set<string>(['phase']);
-  if (facts.turn) { bits.push(`Turn ${facts.turn}`); used.add('turn'); }
-  if (facts.tier) { bits.push(`Tier ${facts.tier}`); used.add('tier'); }
-  if (facts.hp) { bits.push(`${facts.hp} HP`); used.add('hp'); }
-  if (facts.players) { bits.push(`${facts.players} players left`); used.add('players'); }
-  for (const [key, val] of Object.entries(facts)) {
-    if (bits.length >= 6 || used.has(key) || !val?.trim()) continue;
-    bits.push(`${key} ${val.trim()}`);
-    used.add(key);
+  for (const key of orderedKeys) {
+    if (bits.length >= 6) break;
+    const val = facts[key]?.trim();
+    if (!val) continue;
+    const label = labels[key]?.trim() || key;
+    bits.push(`${label} ${val}`);
   }
   const parts = [`Session: ${title}${bits.length ? ` (${bits.join(', ')})` : ''}.`];
   if (state?.rows) {
@@ -238,15 +237,14 @@ export class FocusSession {
 
     if (!nowActive || !next) return;
 
-    const phase = next.facts.phase?.trim().toLowerCase() ?? '';
-    const hasBoardFacts = Object.keys(next.facts).length > 0;
-    if (phase === 'end') {
+    const hasFacts = Object.keys(next.facts).length > 0;
+    if (next.roundEnded === true) {
       if (this.matchActive) {
         void this.finalizeMatch(true, this.latestMatchState ?? next);
       }
       return;
     }
-    if (hasBoardFacts) {
+    if (hasFacts) {
       if (!this.matchActive) {
         this.matchActive = true;
         this.matchStartedAt = this.now();
@@ -282,7 +280,7 @@ export class FocusSession {
         this.matchTurns = [...this.matchTurns, { who: 'her' as const, text: parsed.text }].slice(-MAX_TURNS);
         return parsed;
       }
-      const fallback = res.reason?.trim() || "The game adviser didn't reply in time — try asking again.";
+      const fallback = res.reason?.trim() || "The activity adviser didn't reply in time — try asking again.";
       return { text: fallback, emotion: 'concerned' };
     }
 

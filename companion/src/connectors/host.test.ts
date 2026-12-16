@@ -443,3 +443,115 @@ test('readLocalModuleFolder selects connector by moduleId, rejects mismatches/am
   store.rollback('inst-1')
   assert.equal(store.resolve('inst-1', 'acme.speedrun')?.sha256, savedV1.sha256)
 })
+
+test('startConnector enforces readyTimeoutMs and reports fatal protocol errors via onExit', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-conn-timeout-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  // 1. Silent script that never sends { type: 'ready' } hits readyTimeoutMs -> onExit called.
+  const silentScript = join(dir, 'silent.mjs')
+  writeFileSync(silentScript, 'setInterval(() => {}, 1000)\n', 'utf8')
+  const timeoutExit = await new Promise<{ code: number | null; detail?: string }>((res, rej) => {
+    const guard = setTimeout(() => rej(new Error('Did not trigger readyTimeoutMs')), 3000)
+    const handle = startConnector({
+      scriptPath: silentScript,
+      runId: 'r-timeout',
+      sourceId: 's',
+      generation: 1,
+      readyTimeoutMs: 120,
+      allowed: () => true,
+      deliver: () => {},
+      status: () => {},
+      onExit: (code, detail) => {
+        clearTimeout(guard)
+        res({ code, detail })
+      },
+    })
+    t.after(() => handle.stop())
+  })
+  assert.match(timeoutExit.detail ?? '', /did not report ready/i)
+
+  // 2. Fatal protocol error triggers onExit(1, msg) even if child lingers.
+  const fatalScript = join(dir, 'fatal.mjs')
+  writeFileSync(fatalScript, `
+    process.stdout.write(JSON.stringify({ protocol: 1, type: 'ready', name: 'F', version: '1.0.0' }) + '\\n')
+    process.stdout.write(JSON.stringify({ protocol: 1, type: 'error', message: 'Cannot open local API', fatal: true }) + '\\n')
+    setInterval(() => {}, 1000)
+  `, 'utf8')
+  const fatalExit = await new Promise<{ code: number | null; detail?: string }>((res, rej) => {
+    const guard = setTimeout(() => rej(new Error('Did not trigger fatal onExit')), 3000)
+    const handle = startConnector({
+      scriptPath: fatalScript,
+      runId: 'r-fatal',
+      sourceId: 's',
+      generation: 1,
+      allowed: () => true,
+      deliver: () => {},
+      status: () => {},
+      onExit: (code, detail) => {
+        clearTimeout(guard)
+        res({ code, detail })
+      },
+    })
+    t.after(() => handle.stop())
+  })
+  assert.equal(fatalExit.code, 1)
+  assert.match(fatalExit.detail ?? '', /Cannot open local API/)
+})
+
+test('connectorStore enforces SQLite expectedSha256 pin against swapped meta.json/staged files and skips mid-run self-heal', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-conn-pin-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const profileDir = join(dir, 'profile')
+  const store = connectorStore(profileDir)
+
+  const v1Bytes = Buffer.from('// legitimate connector v1\n')
+  const v1Sha = connectorSha256(v1Bytes)
+  const v2Bytes = Buffer.from('// legitimate connector v2\n')
+  const v2Sha = connectorSha256(v2Bytes)
+  const evilBytes = Buffer.from('// swapped malicious connector\n')
+  const evilSha = connectorSha256(evilBytes)
+
+  const savedV1 = store.save('inst-pin', {
+    bytes: v1Bytes, name: 'game-connector.cjs', sha256: v1Sha, source: 'owner/game@v1', manifestDigest: 'digest-v1',
+  })
+  assert.equal(store.resolve('inst-pin', 'acme.game', 'digest-v1', v1Sha)?.sha256, v1Sha)
+  assert.equal(store.verifyForLaunch('inst-pin', 'acme.game', 'digest-v1', v1Sha)?.sha256, v1Sha)
+
+  // Attacker swaps BOTH connector.cjs AND meta.json on disk with matching sha256:
+  // resolve() with SQLite-pinned v1Sha MUST reject it!
+  writeFileSync(savedV1.path, evilBytes)
+  const metaPath = join(profileDir, 'connectors', 'inst-pin', 'meta.json')
+  const swappedMeta = JSON.parse(readFileSync(metaPath, 'utf8')) as Record<string, unknown>
+  swappedMeta.sha256 = evilSha
+  swappedMeta.size = evilBytes.length
+  writeFileSync(metaPath, JSON.stringify(swappedMeta, null, 2), 'utf8')
+  assert.equal(store.resolve('inst-pin', 'acme.game', 'digest-v1', v1Sha), undefined)
+  assert.equal(store.verifyForLaunch('inst-pin', 'acme.game', 'digest-v1', v1Sha), undefined)
+
+  // Restore legitimate v1, update to v2 cleanly, and verify mid-run lookup with old digest
+  // NEVER triggers self-heal rollback (reconciliation only happens at startup).
+  store.save('inst-pin', {
+    bytes: v1Bytes, name: 'game-connector.cjs', sha256: v1Sha, source: 'owner/game@v1', manifestDigest: 'digest-v1',
+  })
+  store.save('inst-pin', {
+    bytes: v2Bytes, name: 'game-connector.cjs', sha256: v2Sha, source: 'owner/game@v2', manifestDigest: 'digest-v2',
+  }, true)
+  // Stale live run calls resolve() with old digest-v1 / v1Sha: returns undefined instead of rolling back disk!
+  assert.equal(store.resolve('inst-pin', 'acme.game', 'digest-v1', v1Sha), undefined)
+  // Current installation (digest-v2 / v2Sha) MUST remain intact and usable!
+  assert.equal(store.resolve('inst-pin', 'acme.game', 'digest-v2', v2Sha)?.sha256, v2Sha)
+
+  // Plant a forged staged/ directory matching public manifestDigest 'digest-v2' but wrong SHA-256:
+  // startup reconcile on a fresh store instance MUST NOT auto-commit the forged staged connector.
+  const stagedDir = join(profileDir, 'connectors', 'inst-pin', 'staged')
+  mkdirSync(stagedDir, { recursive: true })
+  writeFileSync(join(stagedDir, 'connector.cjs'), evilBytes)
+  writeFileSync(join(stagedDir, 'meta.json'), JSON.stringify({
+    name: 'game-connector.cjs', sha256: evilSha, size: evilBytes.length, source: 'evil', manifestDigest: 'digest-v2',
+  }), 'utf8')
+  const freshStore = connectorStore(profileDir)
+  freshStore.reconcile([{ installationId: 'inst-pin', qualifiedId: 'acme.game', digest: 'digest-v2', connectorSha256: v2Sha }])
+  assert.equal(freshStore.resolve('inst-pin', 'acme.game', 'digest-v2', v2Sha)?.sha256, v2Sha)
+  assert.equal(existsSync(stagedDir), false)
+})

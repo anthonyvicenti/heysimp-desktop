@@ -28,6 +28,13 @@ const migration = `
     origin TEXT PRIMARY KEY, sequence INTEGER NOT NULL, checked_at INTEGER NOT NULL, signed_index TEXT NOT NULL
   ) STRICT;
   CREATE TABLE IF NOT EXISTS module_revocations (digest TEXT PRIMARY KEY, reason TEXT NOT NULL) STRICT;
+  CREATE TABLE IF NOT EXISTS module_connectors (
+    installation_id TEXT PRIMARY KEY,
+    digest TEXT NOT NULL,
+    connector_sha256 TEXT,
+    previous_digest TEXT,
+    previous_connector_sha256 TEXT
+  ) STRICT;
 `
 
 export interface StoredEdition {
@@ -38,6 +45,9 @@ export interface StoredInstallation {
   installationId: string
   current: StoredEdition
   previous?: StoredEdition
+  /** Approved connector SHA-256 pinned in SQLite (`null` = data-only, `undefined` = legacy row). */
+  connectorSha256?: string | null
+  previousConnectorSha256?: string | null
 }
 export interface RegistryState {
   sequence: number
@@ -64,14 +74,38 @@ export function moduleJournal(db: DatabaseSync) {
   })
 
   function list(): StoredInstallation[] {
+    const connRows = new Map<string, {
+      digest: string
+      connector_sha256: string | null
+      previous_digest: string | null
+      previous_connector_sha256: string | null
+    }>()
+    for (const c of db.prepare('SELECT * FROM module_connectors').all()) {
+      connRows.set(String(c.installation_id), {
+        digest: String(c.digest),
+        connector_sha256: c.connector_sha256 == null ? null : String(c.connector_sha256),
+        previous_digest: c.previous_digest == null ? null : String(c.previous_digest),
+        previous_connector_sha256: c.previous_connector_sha256 == null ? null : String(c.previous_connector_sha256),
+      })
+    }
     return db.prepare('SELECT * FROM module_sources ORDER BY rowid').all().map(row => {
+      const installationId = String(row.installation_id)
       const current: StoredEdition = JSON.parse(String(row.current))
       const previous: StoredEdition | undefined = row.previous ? JSON.parse(String(row.previous)) : undefined
       if (current.summary.digest !== row.digest || current.summary.qualifiedId !== row.qualified_id
         || current.summary.origin !== row.origin || (previous?.summary.digest ?? null) !== row.previous_digest) {
         throw Error('Saved module information is inconsistent.')
       }
-      return { installationId: String(row.installation_id), current, previous }
+      const conn = connRows.get(installationId)
+      return {
+        installationId,
+        current,
+        previous,
+        ...(conn && conn.digest === current.summary.digest ? { connectorSha256: conn.connector_sha256 } : {}),
+        ...(conn && previous && conn.previous_digest === previous.summary.digest
+          ? { previousConnectorSha256: conn.previous_connector_sha256 }
+          : {}),
+      }
     })
   }
   function read(digest: string) {
@@ -143,7 +177,8 @@ export function moduleJournal(db: DatabaseSync) {
     })
   }
   function commit(id: string, token: string, expected: string | undefined, next: StoredEdition,
-    rollback: boolean, verify: (bytes: Uint8Array) => void, expectedQualifiedId?: string) {
+    rollback: boolean, verify: (bytes: Uint8Array) => void, expectedQualifiedId?: string,
+    connectorSha256?: string | null) {
     transaction(db, () => {
       const { digest, origin, qualifiedId } = next.summary
       requireWrite(db.prepare('DELETE FROM module_stages WHERE installation_id=? AND token=? AND digest=?')
@@ -153,24 +188,61 @@ export function moduleJournal(db: DatabaseSync) {
       const data = JSON.stringify(next)
       if (!expected) {
         db.prepare('INSERT INTO module_sources VALUES (?,?,?,?,?,NULL,NULL)').run(id, qualifiedId, origin, digest, data)
+        if (connectorSha256 !== undefined) {
+          db.prepare('INSERT OR REPLACE INTO module_connectors VALUES (?,?,?,NULL,NULL)').run(id, digest, connectorSha256)
+        }
       } else if (rollback) {
         requireWrite(db.prepare(`UPDATE module_sources SET qualified_id=?,digest=previous_digest,current=previous,
           previous_digest=NULL,previous=NULL WHERE installation_id=? AND digest=? AND previous_digest=?`)
           .run(qualifiedId, id, expected, digest).changes)
+        const existing = db.prepare('SELECT previous_digest, previous_connector_sha256 FROM module_connectors WHERE installation_id=?').get(id)
+        if (existing) {
+          if (existing.previous_digest === digest) {
+            db.prepare(`UPDATE module_connectors SET digest=previous_digest, connector_sha256=previous_connector_sha256,
+              previous_digest=NULL, previous_connector_sha256=NULL WHERE installation_id=?`).run(id)
+          } else {
+            db.prepare('DELETE FROM module_connectors WHERE installation_id=?').run(id)
+          }
+        }
       } else {
         requireWrite(db.prepare(`UPDATE module_sources SET previous_digest=digest,previous=current,qualified_id=?,digest=?,current=?
           WHERE installation_id=? AND digest=? AND qualified_id=? AND origin=?`)
           .run(qualifiedId, digest, data, id, expected, expectedQualifiedId ?? qualifiedId, origin).changes)
+        if (connectorSha256 !== undefined) {
+          const existing = db.prepare('SELECT digest, connector_sha256 FROM module_connectors WHERE installation_id=?').get(id)
+          const prevDigest = existing ? String(existing.digest) : expected
+          const prevSha = existing && existing.connector_sha256 != null ? String(existing.connector_sha256) : null
+          db.prepare('INSERT OR REPLACE INTO module_connectors VALUES (?,?,?,?,?)')
+            .run(id, digest, connectorSha256, prevDigest, prevSha)
+        }
       }
       prune()
+    })
+  }
+  function setConnectorSha(
+    id: string,
+    digest: string,
+    connectorSha256: string | null,
+    previous?: { digest: string; connectorSha256: string | null },
+  ) {
+    transaction(db, () => {
+      const existing = db.prepare('SELECT previous_digest, previous_connector_sha256 FROM module_connectors WHERE installation_id=?').get(id)
+      db.prepare('INSERT OR REPLACE INTO module_connectors VALUES (?,?,?,?,?)').run(
+        id,
+        digest,
+        connectorSha256,
+        previous ? previous.digest : (existing?.previous_digest ?? null),
+        previous ? previous.connectorSha256 : (existing?.previous_connector_sha256 ?? null),
+      )
     })
   }
   function remove(id: string, expected: string) {
     transaction(db, () => {
       requireWrite(db.prepare('DELETE FROM module_sources WHERE installation_id=? AND digest=?').run(id, expected).changes)
       db.prepare('DELETE FROM module_stages WHERE installation_id=?').run(id)
+      db.prepare('DELETE FROM module_connectors WHERE installation_id=?').run(id)
       prune()
     })
   }
-  return { recovered, list, read, stage, commit, remove, drafts, registry }
+  return { recovered, list, read, stage, commit, setConnectorSha, remove, drafts, registry }
 }

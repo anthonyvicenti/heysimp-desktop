@@ -15,10 +15,9 @@ function scalar(field: FieldSpec) {
   if (!('min' in field)) return { type: 'boolean' }
   return { type: field.type, minimum: field.min, maximum: field.max }
 }
-function schema(spec: ReaderSpec, sparse: boolean) {
+function schema(spec: ReaderSpec) {
   const map = (fn: (field: FieldSpec) => object) =>
-    structure(Object.fromEntries(Object.entries(spec.fields).map(([id, field]) => [id, fn(field)])),
-      sparse ? ['phase'] : undefined)
+    structure(Object.fromEntries(Object.entries(spec.fields).map(([id, field]) => [id, fn(field)])))
   const item = structure({
     center: confidence, confidence, name: optional({ type: 'string', maxLength: 100 }),
   }, ['center', 'confidence', 'name'])
@@ -38,17 +37,16 @@ interface Slot {
 export interface Reading extends Candidate {
   positions: Record<string, Slot[]>
 }
-function slot(value: unknown, names?: ReadonlySet<string>): Slot {
+function slot(value: unknown): Slot {
   const s = object(value, 'slot')
   check(Object.keys(s).every(k => ['center', 'confidence', 'name'].includes(k)) &&
     score(s.center) && score(s.confidence) && (s.name === null || typeof s.name === 'string' && s.name.length <= 100 &&
       !!s.name.trim() && !/[<>\n\r\0]/.test(s.name)), 'slot', 'Expected a visible position and a name or null.')
-  const name = s.name && s.confidence >= 0.9 && (!names || names.has(s.name)) ? s.name : null
+  const name = s.name && s.confidence >= 0.9 ? s.name : null
   return { center: s.center, confidence: s.confidence, name }
 }
 
-export function parseReading(frame: SourceFrame, spec: ReaderSpec, bytes: string, names?: ReadonlySet<string>,
-  sparse = false): Reading {
+export function parseReading(frame: SourceFrame, spec: ReaderSpec, bytes: string): Reading {
   const result = object(decode(bytes), 'observation')
   check(Object.keys(result).length === 3, 'observation', 'Unexpected provider fields.')
   const data = object(result.facts, 'facts')
@@ -59,7 +57,6 @@ export function parseReading(frame: SourceFrame, spec: ReaderSpec, bytes: string
   check([...Object.keys(data), ...Object.keys(scores)].every(k => Object.hasOwn(spec.fields, k)),
     'facts', 'Only requested fields can be read.')
   for (const [id, field] of Object.entries(spec.fields)) {
-    if (sparse && id !== 'phase' && !Object.hasOwn(data, id) && !Object.hasOwn(scores, id)) continue
     const value = data[id], percent = scores[id]
     check(score(percent) && (value === null || validFact(field, value)), id, 'Expected a confidence and a valid value or null.')
     facts[id] = percent >= 0.8 ? value : null
@@ -72,7 +69,7 @@ export function parseReading(frame: SourceFrame, spec: ReaderSpec, bytes: string
     check(row && Array.isArray(items) && items.length <= 16, id, 'Unrecognized row or too many slots.')
     if (row.when && !facts.phase) continue
     check(!row.when || row.when === facts.phase, id, 'Wrong phase. Take a fresh reading.')
-    const slots = items.map(value => slot(value, names)).sort((a, b) => a.center - b.center)
+    const slots = items.map(value => slot(value)).sort((a, b) => a.center - b.center)
     check(slots.every((s,i) => i === 0 || s.center > slots[i-1].center), id, 'Indistinguishable slot positions.')
     positions[id] = slots
     ordered[id] = slots.map(s => s.name)
@@ -102,10 +99,7 @@ interface VisionOptions {
   transport: DeviceTransport
   source: Pick<SourceFrame,'runId'|'sourceId'|'generation'>
   allowed(): boolean
-  names?: ReadonlySet<string>
   timeoutMs?: number
-  /** Host-supplied guidance for a time-bounded visual reader with optional facts. */
-  fastPrompt?: string
 }
 /** One host-selected, previously checked local model. The host retains all images and deletes each crop. */
 export function ollamaVision(options: VisionOptions): { read(...args: Parameters<VisionPort['read']>): Promise<Reading> } {
@@ -130,12 +124,10 @@ export function ollamaVision(options: VisionOptions): { read(...args: Parameters
           (hasPhase ? 'Read phase first. Include only visible rows for this phase. ' : '') +
           'Locate row landmarks, then each item center as a fraction ' +
           'of image width. Preserve duplicates, give unreadable slots a center and null name. Null for unknown scalar values. ' +
-          'For each scalar report confidence from 0 to 1. Never guess an identity or infer an action. ' +
-          (options.fastPrompt ?? '') + ' Schema hints: ' +
+          'For each scalar report confidence from 0 to 1. Never guess an identity or infer an action. Schema hints: ' +
           JSON.stringify({fields:reader.fields, rows:reader.rows})
-        const fast = !!options.fastPrompt
-        const body=JSON.stringify({model,stream:false,format:schema(reader, fast),
-          ...(fast && { think:false }),options:{temperature:0, ...(fast && { num_predict: 800 })},
+        const body=JSON.stringify({model,stream:false,format:schema(reader),
+          options:{temperature:0},
           messages:[{role:'user',content:prompt,images:[Buffer.from(crop.buffer,crop.byteOffset,crop.length).toString('base64')]}]})
         crop.fill(0)
         const reply=await transport({method:'POST',path:'/api/chat',contentType:'application/json',body,signal:abort,maxBytes})
@@ -145,7 +137,7 @@ export function ollamaVision(options: VisionOptions): { read(...args: Parameters
         const message=object(data.message,'reply.message')
         check(data.done===true && (!data.model || data.model===model) && message.role==='assistant' &&
           typeof message.content==='string' && !message.tool_calls, 'reply', 'Select a model that supports images and structured replies.')
-        return parseReading(frame,reader,message.content,options.names,fast)
+        return parseReading(frame,reader,message.content)
       } finally { crop.fill(0) }
     },
   }

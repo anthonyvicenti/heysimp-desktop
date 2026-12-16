@@ -553,3 +553,178 @@ test('publisher ID migration updates in place across restarts and rolls back cle
   assert.equal(s.mgr.view().installed[0].qualifiedId, 'example.kitchen.cooking')
   assert.equal(s.mgr.view().installed[0].edition, '1.0.1')
 })
+
+test('fetchGithubModule rejects redirects off the GitHub allowlist while following allowed CDN redirects', async () => {
+  const heymodBytes = Buffer.from('{"format":"heysimp.module","version":2}', 'utf8')
+
+  // Redirect to evil host MUST fail closed.
+  await assert.rejects(
+    () => fetchGithubModule('owner/mod', (async (url: string | URL) => {
+      const href = String(url)
+      if (href.endsWith('/releases/latest')) {
+        return new Response(JSON.stringify({
+          tag_name: 'v1.0.0',
+          assets: [{ name: 'mod.heymod', browser_download_url: 'https://github.com/owner/mod/releases/download/v1.0.0/mod.heymod', size: heymodBytes.length }],
+        }), { status: 200 })
+      }
+      if (href.startsWith('https://github.com/')) {
+        return new Response(null, { status: 302, headers: { location: 'https://evil.example/mod.heymod' } })
+      }
+      return new Response('should never fetch evil host', { status: 500 })
+    }) as typeof fetch),
+    /Blocked redirect to an unverified host/i,
+  )
+
+  // Redirect to objects.githubusercontent.com MUST succeed.
+  const ok = await fetchGithubModule('owner/mod', (async (url: string | URL) => {
+    const href = String(url)
+    if (href.endsWith('/releases/latest')) {
+      return new Response(JSON.stringify({
+        tag_name: 'v1.0.0',
+        assets: [{ name: 'mod.heymod', browser_download_url: 'https://github.com/owner/mod/releases/download/v1.0.0/mod.heymod', size: heymodBytes.length }],
+      }), { status: 200 })
+    }
+    if (href.startsWith('https://github.com/')) {
+      return new Response(null, { status: 302, headers: { location: 'https://objects.githubusercontent.com/release/mod.heymod' } })
+    }
+    if (href === 'https://objects.githubusercontent.com/release/mod.heymod') {
+      return new Response(heymodBytes, { status: 200 })
+    }
+    return new Response('not found', { status: 404 })
+  }) as typeof fetch)
+  assert.deepEqual(Buffer.from(ok.bytes), heymodBytes)
+})
+
+test('failed mid-review preview preserves open connector review, older re-import blocks duplicate, and reloadDev verifies module identity', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-review-edge-'))
+  const store = openSceneStore(join(dir, 'profile.sqlite'))
+  t.after(() => {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const library = openModuleLibrary(store)
+  const { connectorStore, connectorSha256 } = await import('../connectors/store.ts')
+  const { mkdirSync } = await import('node:fs')
+  const cStore = connectorStore(join(dir, 'profile'))
+  const mgr = activityManager(library, () => {}, undefined, {
+    local: {} as never,
+    localOnly: () => true,
+    voice: () => undefined,
+    character: () => ({ id: 'c', name: 'Nova', role: 'Friend', opening: '', personality: '' }),
+    playback: () => {},
+    connectorFor: (id, qid, digest, sha) => cStore.resolve(id, qid, digest, sha),
+    stageConnector: (id, staged) => cStore.stageSave(id, staged),
+    stageClearConnector: (id, opts) => cStore.stageClear(id, opts),
+    commitConnector: (id, preserve) => { cStore.commitStaged(id, preserve) },
+    abortConnector: (id) => cStore.abortStaged(id),
+    saveConnector: (id, staged, preserve) => cStore.save(id, staged, preserve),
+    clearConnector: (id, preserve, digest) => cStore.clearCurrent(id, preserve, digest),
+    peekPreviousConnector: (id, prevDigest, needs, prevSha) => cStore.peekPrevious(id, prevDigest, needs, prevSha),
+    rollbackConnector: (id, prevDigest, needs, prevSha) => cStore.rollback(id, prevDigest, needs, prevSha),
+    removeConnector: (id) => cStore.remove(id),
+    setOriginRepo: (id, slug) => cStore.setOriginRepo(id, slug),
+    getOriginRepo: (id) => cStore.getOriginRepo(id),
+    removeOriginRepo: (id) => cStore.removeOriginRepo(id),
+  })
+
+  const base = JSON.parse(readFileSync('examples/cooking/cooking.heymod', 'utf8')) as Record<string, unknown>
+  const devDir = join(dir, 'cooking-dev')
+  mkdirSync(join(devDir, 'dist'), { recursive: true })
+  const v1 = Buffer.from(JSON.stringify({ ...base, edition: '1.0.0' }), 'utf8')
+  const v2 = Buffer.from(JSON.stringify({ ...base, edition: '1.1.0' }), 'utf8')
+  const connV1Bytes = Buffer.from('// cooking v1\n')
+  const connV1 = { bytes: connV1Bytes, name: 'cooking-connector.cjs', sha256: connectorSha256(connV1Bytes), source: devDir, devSourceDir: devDir }
+
+  // 1. Open review with connV1; a failing second preview MUST NOT strip connV1 from the open review!
+  mgr.preview(v1, undefined, connV1)
+  const openReviewId = mgr.view().review!.reviewId
+  assert.equal(mgr.view().review?.connector?.sha256, connV1.sha256)
+  mgr.preview(Buffer.from('{"invalid":true}'))
+  assert.equal(mgr.view().review?.reviewId, openReviewId)
+  assert.equal(mgr.view().review?.connector?.sha256, connV1.sha256)
+
+  // Install v1 + connV1, then update to v2 (retaining v1 as previous).
+  await mgr.act({ type: 'install', reviewId: openReviewId })
+  const instId = mgr.view().installed[0].installationId
+  assert.equal(mgr.view().installed[0].connector?.sha256, connV1.sha256)
+  mgr.preview(v2, instId, connV1)
+  await mgr.act({ type: 'install', reviewId: mgr.view().review!.reviewId })
+  assert.equal(mgr.view().installed[0].edition, '1.1.0')
+  assert.equal(mgr.view().installed[0].previousEdition, '1.0.0')
+
+  // 2. Re-importing older edition (1.0.0) fails cleanly with zero duplicate, and Roll back still works!
+  mgr.reviewFile(v1)
+  assert.equal(mgr.view().review, undefined)
+  assert.equal(mgr.view().installed.length, 1)
+  await mgr.act({ type: 'rollback', installationId: instId })
+  assert.equal(mgr.view().review?.operation, 'rollback')
+  await mgr.act({ type: 'install', reviewId: mgr.view().review!.reviewId })
+  assert.equal(mgr.view().installed.length, 1)
+  assert.equal(mgr.view().installed[0].edition, '1.0.0')
+
+  // 3. reloadDev rejects a folder belonging to a different module ID!
+  writeFileSync(join(devDir, 'module.json'), JSON.stringify({ ...base, moduleId: 'other-mod', edition: '1.0.0' }), 'utf8')
+  writeFileSync(join(devDir, 'dist', 'other-mod-connector.cjs'), '// wrong module\n', 'utf8')
+  await mgr.act({ type: 'reloadDev', installationId: instId })
+  assert.match(mgr.view().notice ?? '', /declares .*other-mod/i)
+  assert.equal(mgr.view().installed[0].connector?.sha256, connV1.sha256)
+})
+
+test('startup backfills SQLite connector SHA-256 pin for legacy installs so subsequent disk+meta tampering fails closed', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-pin-backfill-'))
+  const hostProfileDir = join(dir, 'host-profile')
+  const hostDbPath = join(hostProfileDir, 'scenes.sqlite')
+  const { DatabaseSync } = await import('node:sqlite')
+  const { connectorStore, connectorSha256 } = await import('../connectors/store.ts')
+  const { createHeadlessDesktop } = await import('../desktop/index.ts')
+  const { createHost } = await import('./index.ts')
+  const { mkdirSync } = await import('node:fs')
+  mkdirSync(hostProfileDir, { recursive: true })
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  // 1. Install a module + connector, then delete its module_connectors row to simulate a pre-0.5.27 legacy install.
+  const base = JSON.parse(readFileSync('examples/cooking/cooking.heymod', 'utf8')) as Record<string, unknown>
+  const v1 = Buffer.from(JSON.stringify({ ...base, edition: '1.0.0' }), 'utf8')
+  const legitBytes = Buffer.from('// legit legacy connector\n')
+  const legitSha = connectorSha256(legitBytes)
+  const sA = openSceneStore(hostDbPath)
+  const lA = openModuleLibrary(sA)
+  const rA = lA.preview(v1)
+  const idA = lA.confirm(rA.reviewId)
+  const digA = lA.state().installed[0].digest
+  sA.close()
+  const cA = connectorStore(hostProfileDir)
+  const savedA = cA.save(idA, { bytes: legitBytes, name: 'cooking-connector.cjs', sha256: legitSha, source: 'owner/cooking@v1', manifestDigest: digA })
+  const wipe = new DatabaseSync(hostDbPath)
+  wipe.exec('DELETE FROM module_connectors')
+  wipe.close()
+
+  // 2. Open the real host on this legacy profile -> startup MUST backfill module_connectors with legitSha!
+  const hostShell = createHeadlessDesktop({ profileDir: hostProfileDir, open: createHost({}) })
+  try {
+    const view1 = hostShell.view()
+    const mod1 = view1.modules?.installed.find((m) => m.installationId === idA)
+    assert.equal(mod1?.connector?.sha256, legitSha)
+  } finally {
+    await hostShell.close()
+  }
+
+  // 3. Now tamper with BOTH connector.cjs AND meta.json on disk -> reopened host MUST reject it via SQLite pin!
+  const evilBytes = Buffer.from('// tampered connector\n')
+  const evilSha = connectorSha256(evilBytes)
+  writeFileSync(savedA.path, evilBytes)
+  const metaPath = join(hostProfileDir, 'connectors', idA, 'meta.json')
+  const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as Record<string, unknown>
+  meta.sha256 = evilSha
+  meta.size = evilBytes.length
+  writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8')
+
+  const hostShell2 = createHeadlessDesktop({ profileDir: hostProfileDir, open: createHost({}) })
+  try {
+    const view2 = hostShell2.view()
+    const mod2 = view2.modules?.installed.find((m) => m.installationId === idA)
+    assert.equal(mod2?.connector, undefined)
+  } finally {
+    await hostShell2.close()
+  }
+})

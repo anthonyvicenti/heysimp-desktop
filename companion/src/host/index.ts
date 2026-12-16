@@ -148,7 +148,24 @@ function conversation(context: DesktopContext, profile: SceneStore, options: Hos
   const moduleLibrary = hasModuleStorage(profile) ? openModuleLibrary(profile) : undefined
   if (moduleLibrary) {
     try {
-      connectors.reconcile(moduleLibrary.state().installed)
+      const installed = moduleLibrary.state().installed
+      connectors.reconcile(installed)
+      // Backfill SQLite connector pins for legacy installations created before module_connectors existed.
+      for (const item of installed) {
+        if (item.connectorSha256 !== undefined) continue
+        const verified = connectors.verifyForLaunch(item.installationId, item.qualifiedId, item.digest)
+        const prev = moduleLibrary.previousSummary(item.installationId)
+        const prevNeeds = Boolean(prev?.access.inputs.includes('connector'))
+        const prevVerified = prev
+          ? connectors.peekPrevious(item.installationId, prev.digest, prevNeeds)
+          : undefined
+        moduleLibrary.setConnectorSha(
+          item.installationId,
+          item.digest,
+          verified?.sha256 ?? null,
+          prev ? { digest: prev.digest, connectorSha256: prevVerified?.sha256 ?? null } : undefined,
+        )
+      }
     } catch { /* damaged library surfaces via normal view error boundary */ }
   }
   const activity = moduleLibrary ? activityManager(moduleLibrary, render, options.files, {
@@ -159,17 +176,20 @@ function conversation(context: DesktopContext, profile: SceneStore, options: Hos
     lastMatchSummary: options.lastMatchSummary,
     accountChat: options.accountChat,
     byokStore: savedByok,
-    connectorFor: (installationId, qualifiedId, expectedDigest) => connectors.resolve(installationId, qualifiedId, expectedDigest),
+    connectorFor: (installationId, qualifiedId, expectedDigest, expectedConnectorSha256) =>
+      connectors.resolve(installationId, qualifiedId, expectedDigest, expectedConnectorSha256),
+    verifyConnectorForLaunch: (installationId, qualifiedId, expectedDigest, expectedConnectorSha256) =>
+      connectors.verifyForLaunch(installationId, qualifiedId, expectedDigest, expectedConnectorSha256),
     stageConnector: (installationId, staged) => connectors.stageSave(installationId, staged),
     stageClearConnector: (installationId, opts) => connectors.stageClear(installationId, opts),
     commitConnector: (installationId, preservePrevious) => { connectors.commitStaged(installationId, preservePrevious) },
     abortConnector: (installationId) => connectors.abortStaged(installationId),
     saveConnector: (installationId, staged, preservePrevious) => { connectors.save(installationId, staged, preservePrevious) },
     clearConnector: (installationId, preservePrevious, manifestDigest) => connectors.clearCurrent(installationId, preservePrevious, manifestDigest),
-    peekPreviousConnector: (installationId, expectedPreviousDigest, previousNeedsConnector) =>
-      connectors.peekPrevious(installationId, expectedPreviousDigest, previousNeedsConnector),
-    rollbackConnector: (installationId, expectedPreviousDigest, previousNeedsConnector) =>
-      connectors.rollback(installationId, expectedPreviousDigest, previousNeedsConnector),
+    peekPreviousConnector: (installationId, expectedPreviousDigest, previousNeedsConnector, expectedPreviousConnectorSha256) =>
+      connectors.peekPrevious(installationId, expectedPreviousDigest, previousNeedsConnector, expectedPreviousConnectorSha256),
+    rollbackConnector: (installationId, expectedPreviousDigest, previousNeedsConnector, expectedPreviousConnectorSha256) =>
+      connectors.rollback(installationId, expectedPreviousDigest, previousNeedsConnector, expectedPreviousConnectorSha256),
     removeConnector: (installationId) => connectors.remove(installationId),
     setOriginRepo: (installationId, repoSlug) => connectors.setOriginRepo(installationId, repoSlug),
     getOriginRepo: (installationId) => connectors.getOriginRepo(installationId),

@@ -142,7 +142,7 @@ test('FocusSession without external adviser uses match-only fallbackChat with Bo
   });
 });
 
-test('FocusSession saves Codex match summary on phase=end, resets for Game 2, and falls back deterministically', async () => {
+test('FocusSession saves adviser session summary on roundEnded, resets for next round, and falls back deterministically', async () => {
   const episodes: string[] = [];
   const lastSummaries: string[] = [];
   let summarizeReturn = 'Played Shudderwock Murlocs and finished 2nd after tripling Brann on Turn 8.';
@@ -157,18 +157,23 @@ test('FocusSession saves Codex match summary on phase=end, resets for Game 2, an
 
   focus.onModuleState(modState());
   focus.recordCallout('Triple Brann next turn.');
-  // Game 1 ends
-  focus.onModuleState(modState({ facts: { phase: 'end', turn: '11', tier: '5', hp: '0', players: '2' } }));
+  // A field named phase='end' alone does NOT end the round unless the module declared roundEnd (roundEnded: true).
+  focus.onModuleState(modState({ facts: { phase: 'end', turn: '11', tier: '5', hp: '0', players: '2' }, roundEnded: false }));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(episodes.length, 0);
+
+  // Round 1 ends via manifest-driven roundEnded
+  focus.onModuleState(modState({ facts: { phase: 'end', turn: '11', tier: '5', hp: '0', players: '2' }, roundEnded: true }));
   await new Promise((r) => setImmediate(r));
   assert.equal(focus.active, true);
   assert.equal(episodes.length, 1);
   assert.match(episodes[0]!, /^\[Battlegrounds session\] Played Shudderwock Murlocs/);
   assert.equal(lastSummaries.at(-1), summarizeReturn);
 
-  // Game 2 starts, then ends with Codex offline -> deterministic fallback summary
+  // Round 2 starts, then ends with adviser offline -> deterministic fallback summary
   summarizeReturn = '';
-  focus.onModuleState(modState({ facts: { phase: 'recruit', turn: '2', tier: '1', gold: '4', hp: '30', players: '8' } }));
-  focus.onModuleState(modState({ facts: { phase: 'end', turn: '9', tier: '4', hp: '0', players: '4' } }));
+  focus.onModuleState(modState({ facts: { phase: 'recruit', turn: '2', tier: '1', gold: '4', hp: '30', players: '8' }, roundEnded: false }));
+  focus.onModuleState(modState({ facts: { phase: 'end', turn: '9', tier: '4', hp: '0', players: '4' }, roundEnded: true }));
   await new Promise((r) => setImmediate(r));
   assert.equal(episodes.length, 2);
   assert.match(episodes[1]!, /^\[Battlegrounds session\] Session: Battlegrounds/);
@@ -176,14 +181,16 @@ test('FocusSession saves Codex match summary on phase=end, resets for Game 2, an
   assert.ok(buildDeterministicMatchSummary(modState(), ['Nice play']).includes('Nice play'));
 });
 
-test('buildDeterministicMatchSummary works cleanly for non-Battlegrounds modules', () => {
+test('buildDeterministicMatchSummary uses manifest factOrder and factLabels for any module', () => {
   const league = modState({
     title: 'League Coach',
-    facts: { phase: 'end', kda: '8/2/5', cs: '185', gold: '11200' },
+    facts: { status: 'finished', kda: '8/2/5', cs: '185', gold: '11200' },
+    factOrder: ['kda', 'cs', 'gold', 'status'],
+    factLabels: { kda: 'KDA', cs: 'CS', gold: 'Gold' },
     rows: { items: ['Infinity Edge', 'Phantom Dancer'] },
   });
   const summary = buildDeterministicMatchSummary(league, ['Take Baron after bot push.']);
-  assert.match(summary, /^Session: League Coach \(kda 8\/2\/5, cs 185, gold 11200\)\./);
+  assert.match(summary, /^Session: League Coach \(KDA 8\/2\/5, CS 185, Gold 11200, status finished\)\./);
   assert.match(summary, /Final items: Infinity Edge, Phantom Dancer\./);
   assert.match(summary, /Take Baron after bot push\./);
 });
@@ -230,6 +237,7 @@ test('FocusSession in offline mode never calls remote fallbackChat or saveEpisod
     hasExternalAdviser: false,
     offline: true,
     facts: { phase: 'end', step: '5' },
+    roundEnded: true,
     rows: {},
   }));
   await new Promise((r) => setImmediate(r));

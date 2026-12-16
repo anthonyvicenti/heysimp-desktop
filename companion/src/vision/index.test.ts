@@ -27,8 +27,8 @@ test('phase precedes position. An empty hand, unseen shop, uncertain center and 
   assert.throws(()=>parseReading(frame,reader,JSON.stringify({...recruit,rows:{warband:[{name:'Oak',center:0.5,confidence:1,golden:true}]}})))
   const last=observe(plan,initialEvidence(frame),data,1)
   const combat={...recruit,facts:{...recruit.facts,phase:'combat'},rows:{opponent:cards}}
-  const next=parseReading({...frame,sequence:2},reader,JSON.stringify(combat),new Set(['Elm']))
-  assert.deepEqual(next.rows,{opponent:[null,null,null]})
+  const next=parseReading({...frame,sequence:2},reader,JSON.stringify(combat))
+  assert.deepEqual(next.rows,{opponent:['Oak',null,'Oak']})
   assert.deepEqual(observe(plan,last.state,next,2).state.lastRows.warband.rows,data.rows)
   assert.throws(()=>parseReading(frame,reader,JSON.stringify({...combat,rows:recruit.rows})))
   assert.throws(()=>parseReading(frame,reader,JSON.stringify({...recruit,confidence:{hp:0.7}})))

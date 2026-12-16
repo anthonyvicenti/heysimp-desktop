@@ -135,6 +135,9 @@ export interface ModuleOverlayView {
   offline?: boolean;
   framesRead?: number;
   notice?: string;
+  roundEnded?: boolean;
+  factOrder?: readonly string[];
+  factLabels?: Readonly<Record<string, string>>;
 }
 
 export type ModuleOverlayCommand =

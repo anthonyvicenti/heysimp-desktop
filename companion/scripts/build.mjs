@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { basename, dirname, join, resolve } from 'node:path'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { copyFile, mkdir } from 'node:fs/promises'
@@ -60,7 +61,12 @@ if (desktop) {
         }
         continue
       }
-      const parsedStarter = JSON.parse(readFileSync(sourceHeymod, 'utf8'))
+      const rawHeymod = readFileSync(sourceHeymod)
+      const heymodSha256 = createHash('sha256').update(rawHeymod).digest('hex')
+      if (usingExternal && starter.sha256 && heymodSha256 !== starter.sha256) {
+        throw Error(`Starter ${starter.id} manifest sha256 ${starter.sha256} drifted from built bytes ${heymodSha256}`)
+      }
+      const parsedStarter = JSON.parse(rawHeymod.toString('utf8'))
       const actualId = parsedStarter.publisherId && parsedStarter.moduleId
         ? `${parsedStarter.publisherId}.${parsedStarter.moduleId}`
         : starter.id
@@ -79,8 +85,14 @@ if (desktop) {
       const file = basename(sourceHeymod)
       await copyFile(sourceHeymod, join('dist', file))
       let connectorFile
+      let connectorSha256
       const externalConnector = repoRoot && starter.connector ? join(repoRoot, starter.connector) : ''
       if (usingExternal && externalConnector && existsSync(externalConnector)) {
+        const rawConnector = readFileSync(externalConnector)
+        connectorSha256 = createHash('sha256').update(rawConnector).digest('hex')
+        if (starter.connectorSha256 && connectorSha256 !== starter.connectorSha256) {
+          throw Error(`Starter ${starter.id} connector sha256 ${starter.connectorSha256} drifted from built bytes ${connectorSha256}`)
+        }
         connectorFile = basename(externalConnector)
         await copyFile(externalConnector, join('dist', connectorFile))
       }
@@ -91,7 +103,8 @@ if (desktop) {
         repo: starter.repo,
         edition: actualEdition,
         file,
-        ...(connectorFile ? { connector: connectorFile } : {}),
+        sha256: heymodSha256,
+        ...(connectorFile ? { connector: connectorFile, connectorSha256 } : {}),
       })
     }
   } else {

@@ -44,6 +44,9 @@ export interface EmbeddedModuleState {
   offline?: boolean
   framesRead?: number
   notice?: string
+  roundEnded?: boolean
+  factOrder?: readonly string[]
+  factLabels?: Readonly<Record<string, string>>
 }
 
 export type EmbeddedModuleCommand =
@@ -111,6 +114,9 @@ function summarizeRun(view: HostView): EmbeddedModuleState | null {
     offline: run.offline === true,
     framesRead: run.framesRead,
     notice: view.modules?.notice,
+    roundEnded: run.roundEnded,
+    factOrder: run.factOrder,
+    factLabels: run.factLabels,
   }
 }
 
@@ -251,7 +257,17 @@ export function startEmbeddedModules(
 
     if (!shell) {
       const startersManifest = join(options.distDir, 'starters.json')
-      type StarterManifestEntry = { id: string; replaces?: string[]; title: string; edition?: string; repo?: string; file?: string; connector?: string }
+      type StarterManifestEntry = {
+        id: string
+        replaces?: string[]
+        title: string
+        edition?: string
+        repo?: string
+        file?: string
+        sha256?: string
+        connector?: string
+        connectorSha256?: string
+      }
       const starterList: StarterManifestEntry[] = existsSync(startersManifest)
         ? (JSON.parse(readFileSync(startersManifest, 'utf8')) as StarterManifestEntry[])
         : []
@@ -280,16 +296,30 @@ export function startEmbeddedModules(
               title: item.title,
               ...(item.edition ? { edition: item.edition } : {}),
               ...(item.repo ? { repo: item.repo } : {}),
-              ...(localFile ? { read: () => readModuleFile(localFile) } : {}),
+              ...(localFile
+                ? {
+                    read: () => {
+                      const bytes = readModuleFile(localFile)
+                      if (item.sha256 && connectorSha256(bytes) !== item.sha256) {
+                        throw Error(`Bundled starter ${item.id} failed its content hash check.`)
+                      }
+                      return bytes
+                    },
+                  }
+                : {}),
               ...(localFile && item.connector && existsSync(join(options.distDir, item.connector))
                 ? {
                     readConnector: () => {
                       const full = join(options.distDir, item.connector!)
                       const bytes = readFileSync(full)
+                      const actualSha = connectorSha256(bytes)
+                      if (item.connectorSha256 && actualSha !== item.connectorSha256) {
+                        throw Error(`Bundled connector for ${item.id} failed its content hash check.`)
+                      }
                       return {
                         bytes,
                         name: item.connector!,
-                        sha256: connectorSha256(bytes),
+                        sha256: actualSha,
                         source: item.repo || item.connector!,
                       }
                     },
@@ -496,7 +526,7 @@ export function startEmbeddedModules(
       return {
         status: 'no-board',
         adviser,
-        reason: initial.modules?.notice || run.reason || 'Waiting for a visible board reading.',
+        reason: initial.modules?.notice || run.reason || 'Waiting for a live activity reading.',
       }
     }
     return { status: 'unavailable', adviser, reason: 'Module adviser controller unavailable.' }

@@ -41,7 +41,7 @@ const historyLimit = 4096
 
 // Validate again at lease time. No raw captures or private context can hitch a ride on a typed object.
 export function permitted(job: AdviserJob, allow: Permission): boolean {
-  const fields = ['protocol', 'runId', 'jobId', 'snapshotId', 'revision', 'remainingMs', 'facts', 'rows', 'kind', 'context', 'goal']
+  const fields = ['protocol', 'runId', 'jobId', 'snapshotId', 'revision', 'remainingMs', 'facts', 'rows', 'kind', 'context', 'extraContext', 'goal']
   if (job.protocol !== 1 || !id(job.jobId) || !id(job.snapshotId) || !Number.isSafeInteger(job.revision) || job.revision < 0
     || !Number.isSafeInteger(job.remainingMs) || job.remainingMs <= 0 || job.remainingMs > 30000
     || !record(job.facts) || Object.keys(job.facts).length > 32
@@ -53,10 +53,15 @@ export function permitted(job: AdviserJob, allow: Permission): boolean {
   if (job.kind === 'question') {
     if (!only(job, [...fields, 'question', 'questionId', 'replyTo']) || !id(job.questionId)
       || !text(job.question, 1000) || !job.question.trim() || (job.replyTo !== undefined && !id(job.replyTo))) return false
-  } else if (job.kind !== 'reaction' || !id(job.occurrenceId) || !only(job, [...fields, 'occurrenceId'])) return false
+  } else if (job.kind !== 'reaction' || !id(job.occurrenceId)
+    || !only(job, [...fields, 'occurrenceId', 'ruleId', 'ruleIds', 'sampleLine'])
+    || (job.ruleId !== undefined && !id(job.ruleId))
+    || (job.ruleIds !== undefined && (!Array.isArray(job.ruleIds) || job.ruleIds.length > 32 || !job.ruleIds.every(id)))
+    || (job.sampleLine !== undefined && !text(job.sampleLine, 480))) return false
   try {
     return allow('facts', [...Object.keys(job.facts), ...Object.keys(job.rows ?? {})])
       && (job.context === undefined || (text(job.context, 2048) && allow('facts', ['context'])))
+      && (job.extraContext === undefined || (text(job.extraContext, 1024) && allow('facts', ['context'])))
       && (job.goal === undefined || (text(job.goal, 300) && allow('questions', ['goal'])))
       && (job.kind !== 'question' || allow('questions', ['question']))
       && Buffer.byteLength(JSON.stringify(job)) <= 48 * 1024
@@ -117,8 +122,8 @@ export function adviserSession(options: AdviserOptions) {
     }
     return {
       status, label: persistent && (status === 'ready' || status === 'waiting')
-        ? current ? 'Waiting for Codex. If the chat paused, ask it to continue the HeySimp session.'
-          : 'Codex connected. Press Stop to disconnect.'
+        ? current ? `Waiting for ${options.client}. If the chat paused, ask it to continue the HeySimp session.`
+          : `${options.client} connected. Press Stop to disconnect.`
         : labels[status], peer, runId,
       ...(persistent && { persistent: true }),
       ...(request && !runId && !ended && { request: { ...request } }),

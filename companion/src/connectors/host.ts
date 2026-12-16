@@ -60,14 +60,18 @@ export interface ConnectorHostOptions {
   readonly generation: number
   readonly config?: Record<string, unknown>
   readonly executable?: string
+  /** Starting frame sequence offset (carry forward across connector restarts so evidence never rejects restarted frames). */
+  readonly initialSequence?: number
   /** Optional host monotonic clock (e.g. `performance.now`) used to stamp incoming frame times on the host's epoch. */
   readonly now?: () => number
+  /** Optional hard timeout (ms) to abort if the connector emits nothing; when omitted, shows a non-fatal waiting status after 10s. */
+  readonly readyTimeoutMs?: number
   readonly allowed: () => boolean
   readonly deliver: (candidate: Candidate, meta: { extraContext?: string; notes?: string[] }) => void
   readonly status: (message: string | undefined) => void
   readonly stale?: (message: string) => void
   readonly onReady?: (info: { name: string; version: string }) => void
-  readonly onExit?: (code: number | null, detail?: string) => void
+  readonly onExit?: (code: number | null, detail?: string, fatal?: boolean) => void
 }
 
 export interface ConnectorHandle {
@@ -111,10 +115,12 @@ function sanitizeRows(raw: Record<string, unknown>): Rows {
 export function startConnector(options: ConnectorHostOptions): ConnectorHandle {
   let closed = false
   let readyInfo: { name: string; version: string } | undefined
-  let sequence = 0
+  let heardFromChild = false
+  let sequence = Math.max(0, Math.trunc(options.initialSequence ?? 0))
   let lastAtMs = -1
   let lastStderr = ''
   let killTimer: ReturnType<typeof setTimeout> | undefined
+  let readyTimer: ReturnType<typeof setTimeout> | undefined
 
   const env = safeConnectorEnv(process.env)
   const child: ChildProcess = spawn(options.executable ?? process.execPath, [options.scriptPath], {
@@ -122,6 +128,25 @@ export function startConnector(options: ConnectorHostOptions): ConnectorHandle {
     env,
     windowsHide: true,
   })
+  const hardReadyTimeoutMs = options.readyTimeoutMs
+  if (hardReadyTimeoutMs !== undefined && hardReadyTimeoutMs > 0) {
+    readyTimer = setTimeout(() => {
+      if (closed || heardFromChild) return
+      const detail = lastStderr || 'Connector did not report ready within ' + Math.round(hardReadyTimeoutMs / 1000) + 's.'
+      closed = true
+      rl?.close()
+      try { child.kill() } catch { /* ignore */ }
+      options.onExit?.(null, detail)
+    }, hardReadyTimeoutMs)
+    readyTimer.unref?.()
+  } else if (hardReadyTimeoutMs === undefined) {
+    // Non-fatal hint for silent connectors waiting on their target app — never kill a quiet waiting process.
+    readyTimer = setTimeout(() => {
+      if (closed || heardFromChild) return
+      options.status(lastStderr || 'Waiting for connector to respond…')
+    }, 10_000)
+    readyTimer.unref?.()
+  }
 
   child.stderr?.on('data', (chunk: Buffer | string) => {
     const lines = String(chunk).split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
@@ -139,6 +164,10 @@ export function startConnector(options: ConnectorHostOptions): ConnectorHandle {
       return
     }
     if (!isRecord(parsed) || parsed.protocol !== CONNECTOR_PROTOCOL_VERSION || typeof parsed.type !== 'string') return
+    if (!heardFromChild) {
+      heardFromChild = true
+      clearTimeout(readyTimer)
+    }
 
     switch (parsed.type) {
       case 'ready': {
@@ -197,16 +226,27 @@ export function startConnector(options: ConnectorHostOptions): ConnectorHandle {
         break
       }
       case 'error': {
-        if (typeof parsed.message === 'string' && parsed.message.trim()) {
-          options.status(parsed.message.trim().slice(0, 400))
+        const errMsg = typeof parsed.message === 'string' && parsed.message.trim()
+          ? parsed.message.trim().slice(0, 400)
+          : undefined
+        if (errMsg) options.status(errMsg)
+        if (parsed.fatal === true) {
+          if (errMsg) lastStderr = errMsg
+          clearTimeout(readyTimer)
+          if (!closed) {
+            closed = true
+            rl?.close()
+            try { child.kill() } catch { /* ignore */ }
+            options.onExit?.(1, errMsg || lastStderr || undefined, true)
+          }
         }
-        if (parsed.fatal === true) stop()
         break
       }
     }
   })
 
   child.once('exit', (code) => {
+    clearTimeout(readyTimer)
     clearTimeout(killTimer)
     rl?.close()
     if (!closed) {
@@ -215,10 +255,12 @@ export function startConnector(options: ConnectorHostOptions): ConnectorHandle {
     }
   })
 
-  child.once('error', () => {
+  child.once('error', (err) => {
+    clearTimeout(readyTimer)
     if (!closed) {
-      options.status('Connector process could not start.')
-      stop()
+      closed = true
+      rl?.close()
+      options.onExit?.(null, err instanceof Error ? err.message : 'Connector process could not start.')
     }
   })
 
@@ -236,6 +278,7 @@ export function startConnector(options: ConnectorHostOptions): ConnectorHandle {
   function stop(): void {
     if (closed) return
     closed = true
+    clearTimeout(readyTimer)
     rl?.close()
     try {
       if (child.stdin && !child.stdin.destroyed) {

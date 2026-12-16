@@ -191,10 +191,14 @@ export function rules(work: WorkingCopy, f: Form, example: (n: number) => void) 
       rule.any.push({ field: Object.keys(fields)[0], op: 'changed' })
     }, path + '.addAny'))
     box.append(text('Sample caption', path + '.sampleLine', rule.sampleLine, value => rule.sampleLine = value, 240),
-      grid(select('Frequency', path + '.frequency', rule.frequency, { oncePerRun: 'Once per run', perOccurrence: 'Each occurrence' },
+      grid(select('Frequency', path + '.frequency', rule.frequency, {
+        oncePerRun: 'Once per run',
+        ...(work.recipe.roundEnd ? { oncePerMatch: 'Once per match' } : {}),
+        perOccurrence: 'Each occurrence',
+      },
         value => {
-          rule.frequency = value === 'perOccurrence' ? value : 'oncePerRun'
-          if (rule.frequency === 'oncePerRun') delete rule.cooldownMs
+          rule.frequency = value === 'perOccurrence' ? value : value === 'oncePerMatch' ? 'oncePerMatch' : 'oncePerRun'
+          if (rule.frequency !== 'perOccurrence') delete rule.cooldownMs
         }),
       number('Expires after (seconds)', path + '.ttlMs', rule.ttlMs / 1000, value => rule.ttlMs = Math.round(value * 1000))))
     if (rule.frequency === 'perOccurrence') box.append(number('Cooldown (seconds)', path + '.cooldownMs',

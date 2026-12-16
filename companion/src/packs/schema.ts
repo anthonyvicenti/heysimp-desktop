@@ -1,6 +1,6 @@
 /** Structural JSON Schema for authoring tools. Run compileModule for cross-field constraints. */
 export const referenceIdPattern = '^[a-z0-9]+(?:-[a-z0-9]+)*\\.[a-z0-9]+(?:[.-][a-z0-9]+)*$'
-export const HOST_APP_VERSION = '0.5.26'
+export const HOST_APP_VERSION = '0.5.27'
 
 export type Shape =
   | { enum: readonly (string | number)[] }
@@ -26,11 +26,17 @@ const dictionary = (additionalProperties: Shape, minProperties: number, maxPrope
 
 const numeric: Shape = { type: 'number', minimum: -Number.MAX_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER }
 const scalar: Shape = { anyOf: [numeric, { type: 'boolean' }, text(512)] }
+const fieldPresentation = {
+  label: text(40),
+  hudPriority: integer(1, 32),
+  volatile: { type: 'boolean' as const },
+}
+const fieldPresentationOptional = ['label', 'hudPriority', 'volatile']
 const field: Shape = {
   anyOf: [
-    record({ type: choice('integer', 'number'), min: numeric, max: numeric }),
-    record({ type: choice('choice'), values: list(text(80), 1, 64, true) }),
-    record({ type: choice('boolean', 'text') }),
+    record({ type: choice('integer', 'number'), min: numeric, max: numeric, ...fieldPresentation }, fieldPresentationOptional),
+    record({ type: choice('choice'), values: list(text(80), 1, 64, true), ...fieldPresentation }, fieldPresentationOptional),
+    record({ type: choice('boolean', 'text'), ...fieldPresentation }, fieldPresentationOptional),
   ],
 }
 const target = record({
@@ -41,7 +47,8 @@ const target = record({
 const setting: Shape = {
   anyOf: [
     record({ id, type: choice('boolean'), label: text(80), description: text(240), default: { type: 'boolean' } }, ['description', 'default']),
-    record({ id, type: choice('text'), label: text(80), description: text(240), default: text(240) }, ['description', 'default']),
+    record({ id, type: choice('text', 'path'), label: text(80), description: text(240), default: text(240) }, ['description', 'default']),
+    record({ id, type: choice('number'), label: text(80), description: text(240), min: numeric, max: numeric, default: numeric }, ['description', 'min', 'max', 'default']),
     record({ id, type: choice('choice'), label: text(80), description: text(240), values: list(text(80), 1, 32, true), default: text(80) }, ['description', 'default']),
   ],
 }
@@ -64,9 +71,10 @@ const rule = record({
   id,
   all: list(predicate, 1, 8, true),
   any: list(predicate, 1, 8, true),
-  frequency: choice('oncePerRun', 'perOccurrence'),
-  cooldownMs: integer(0, 86_400_000), ttlMs: integer(1000, 30000), sampleLine: text(240),
-}, ['all', 'any', 'cooldownMs'])
+  frequency: choice('oncePerRun', 'oncePerMatch', 'perOccurrence'),
+  cooldownMs: integer(0, 86_400_000), ttlMs: integer(1000, 30000), replyTimeoutMs: integer(1000, 30000), sampleLine: text(240),
+}, ['all', 'any', 'cooldownMs', 'replyTimeoutMs'])
+const roundEnd = record({ field: id, value: scalar })
 const step = record({
   atMs: integer(0, 86_400_000),
   facts: dictionary({ anyOf: [scalar, { type: 'null' }] }, 0, 32),
@@ -91,7 +99,9 @@ export const moduleSchema = record({
     references: list(text(64, referenceIdPattern), 0, 8, true),
     proactive: choice('rules', 'changes'),
     sessionMinutes: integer(5, 480),
+    replyTimeoutMs: integer(1000, 30000),
+    roundEnd,
     rules: list(rule, 1, 32),
-  }, ['references', 'proactive', 'sessionMinutes']),
+  }, ['references', 'proactive', 'sessionMinutes', 'replyTimeoutMs', 'roundEnd']),
   examples: list(record({ name: text(80), steps: list(step, 1, 256) }), 1, 256),
 }, ['minAppVersion', 'remix', 'derivedFrom'])

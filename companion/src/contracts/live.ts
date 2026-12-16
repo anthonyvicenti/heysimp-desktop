@@ -21,7 +21,7 @@ export type LiveAction =
       speech: boolean
       persona: boolean
       preferredWindow?: string
-      settings?: Readonly<Record<string, boolean | string>>
+      settings?: Readonly<Record<string, boolean | number | string>>
     }
 export interface LiveView {
   title: string
@@ -59,7 +59,9 @@ function isSettingsMap(value: unknown): boolean {
       return false
     }
     const item = record[key]
-    return typeof item === 'boolean' || (typeof item === 'string' && item.length <= 240 && !item.includes('\0'))
+    return typeof item === 'boolean'
+      || (typeof item === 'number' && Number.isFinite(item))
+      || (typeof item === 'string' && item.length <= 260 && !item.includes('\0'))
   })
 }
 export function isLiveAction(input: unknown): input is LiveAction {

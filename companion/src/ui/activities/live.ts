@@ -10,7 +10,7 @@ export function liveControls(doc: Document) {
   let speech = false
   let persona = false
   let settingsKey = ''
-  let settingsValues: Record<string, boolean | string> = {}
+  let settingsValues: Record<string, boolean | number | string> = {}
 
   function clear() {
     connection.clear()
@@ -83,6 +83,7 @@ export function liveControls(doc: Document) {
       settingsValues = {}
       for (const spec of declaredSettings) {
         if (spec.type === 'boolean') settingsValues[spec.id] = spec.default ?? false
+        else if (spec.type === 'number') settingsValues[spec.id] = spec.default ?? spec.min ?? 0
         else if (spec.type === 'choice') settingsValues[spec.id] = spec.default ?? spec.values[0] ?? ''
         else settingsValues[spec.id] = spec.default ?? ''
       }
@@ -192,6 +193,17 @@ export function liveControls(doc: Document) {
         for (const spec of declaredSettings) {
           if (spec.type === 'boolean') {
             settingsGroup.append(toggle(spec.label, Boolean(settingsValues[spec.id]), (v) => { settingsValues[spec.id] = v }))
+          } else if (spec.type === 'number') {
+            const input = el('input')
+            input.type = 'number'
+            if (spec.min !== undefined) input.min = String(spec.min)
+            if (spec.max !== undefined) input.max = String(spec.max)
+            input.value = String(settingsValues[spec.id] ?? spec.default ?? spec.min ?? 0)
+            input.oninput = () => {
+              const n = Number(input.value)
+              if (Number.isFinite(n)) settingsValues[spec.id] = n
+            }
+            settingsGroup.append(field(spec.label, input))
           } else if (spec.type === 'choice') {
             const select = el('select')
             for (const opt of spec.values) select.append(el('option', opt))
@@ -201,7 +213,8 @@ export function liveControls(doc: Document) {
           } else {
             const input = el('input')
             input.type = 'text'
-            input.maxLength = 240
+            input.maxLength = 260
+            if (spec.type === 'path') input.placeholder = 'Optional folder or file path…'
             input.value = String(settingsValues[spec.id] ?? spec.default ?? '')
             input.oninput = () => { settingsValues[spec.id] = input.value }
             settingsGroup.append(field(spec.label, input))

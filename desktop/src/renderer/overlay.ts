@@ -680,8 +680,7 @@ dockLook.addEventListener('click', () => desk.lookMenu());
 dockModules.addEventListener('click', () => desk.openModules());
 
 const MODE_ORDER: readonly ('active' | 'company' | 'quiet' | 'review')[] = ['active', 'company', 'quiet', 'review'];
-const PRIORITY_FACTS = ['phase', 'turn', 'gold', 'tier', 'levelCost', 'hp', 'armor', 'players', 'opponentHp', 'refreshCost'] as const;
-const ROUTINE_NOTICE_RE = /^(Codex connected\. Press Stop to disconnect\.|Agent is checking for work\.)$/i;
+const ROUTINE_NOTICE_RE = /^(.+ connected\. Press Stop to disconnect\.|Agent is checking for work\.)$/i;
 function drawModuleHud(mod: ModuleOverlayView | null): void {
   activeModule = mod;
   moduleHud.hidden = !mod;
@@ -694,7 +693,7 @@ function drawModuleHud(mod: ModuleOverlayView | null): void {
     return;
   }
   const suffix = mod.busy ? 'Analyzing…' : mod.adviserLabel ? mod.adviserLabel : 'Focus';
-  moduleTitle.textContent = `🎮 ${mod.title} · ${suffix}`;
+  moduleTitle.textContent = `● ${mod.title} · ${suffix}`;
   moduleMode.textContent = mod.mode === 'active'
     ? 'Active'
     : mod.mode === 'company'
@@ -705,21 +704,24 @@ function drawModuleHud(mod: ModuleOverlayView | null): void {
   moduleMute.textContent = mod.muted ? '🔇' : '🔊';
   moduleNext.hidden = !mod.canNext;
 
+  const order = mod.factOrder ?? [];
   const factEntries = Object.entries(mod.facts).sort(([a], [b]) => {
-    const ia = PRIORITY_FACTS.indexOf(a as (typeof PRIORITY_FACTS)[number]);
-    const ib = PRIORITY_FACTS.indexOf(b as (typeof PRIORITY_FACTS)[number]);
-    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    const ia = order.indexOf(a);
+    const ib = order.indexOf(b);
+    return (ia === -1 ? Number.MAX_SAFE_INTEGER : ia) - (ib === -1 ? Number.MAX_SAFE_INTEGER : ib);
   });
-  const chips: [string, string][] = factEntries.slice(0, 6);
+  const chips: [string, string][] = factEntries
+    .slice(0, 6)
+    .map(([k, v]) => [mod.factLabels?.[k] ?? k, v]);
   if (chips.length === 0 && typeof mod.framesRead === 'number' && mod.framesRead > 0) {
     chips.push(['frames', String(mod.framesRead)]);
   }
   moduleFacts.hidden = chips.length === 0;
   moduleFacts.replaceChildren(
-    ...chips.map(([k, v]) => {
+    ...chips.map(([label, v]) => {
       const chip = document.createElement('span');
       chip.className = 'module-fact';
-      chip.textContent = `${k}: ${v}`;
+      chip.textContent = `${label}: ${v}`;
       return chip;
     }),
   );
@@ -737,7 +739,7 @@ function drawModuleHud(mod: ModuleOverlayView | null): void {
   ];
   const hasNotes = detailLines.length > 0;
   moduleNotesToggle.hidden = !hasNotes;
-  moduleNotesToggle.textContent = moduleNotesOpen ? `Hide board (${detailLines.length})` : `Board & notes (${detailLines.length})`;
+  moduleNotesToggle.textContent = moduleNotesOpen ? `Hide details (${detailLines.length})` : `Details & notes (${detailLines.length})`;
   moduleNotes.hidden = !hasNotes || !moduleNotesOpen;
   if (hasNotes && moduleNotesOpen) {
     moduleNotes.replaceChildren(

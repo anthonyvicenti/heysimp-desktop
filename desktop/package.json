@@ -1,6 +1,6 @@
 {
   "name": "heysimp-desktop",
-  "version": "0.5.26",
+  "version": "0.5.27",
   "private": true,
   "license": "MIT",
   "description": "Open-source AI desktop companion overlay with local speech, 2D/3D avatars, and sandboxed modules.",

@@ -1,6 +1,6 @@
 import type {
   ActivityMode, ActivityOperation, ActivitySnapshot, AdviserJob, AdviserPort, AdviserReply, Candidate,
-  ModuleAction, ModulePlan, ReaderInput, RunView,
+  FieldSpec, ModuleAction, ModulePlan, ReaderInput, RunView,
 } from '../contracts/modules.ts'
 import { activityAudio, schedule, type DeliverActivity, type Schedule } from '../audio/activity.ts'
 import { initialEvidence, observe, correctObservation } from './evidence.ts'
@@ -9,11 +9,6 @@ import { sampleAnswer } from './sample.ts'
 export * from './evidence.ts'
 export { sampleAnswer }
 type Confirmation = 'confirmed' | 'unconfirmed'
-interface Insight {
-  headline?: string
-  notes: readonly string[]
-  answer(question: string): string | undefined
-}
 export interface DesktopPersona {
   readonly name: string
   readonly personality?: string
@@ -25,6 +20,11 @@ export interface DirectAskResult {
   readonly status: 'answered' | 'no-board' | 'unavailable'
   readonly answer?: string
   readonly reason?: string
+}
+
+export interface FrameMeta {
+  readonly extraContext?: string
+  readonly notes?: readonly string[]
 }
 
 export interface ModuleRunOptions {
@@ -48,17 +48,17 @@ export interface ModuleRunOptions {
   externalAdviser?: boolean
   /** When running offline without an AI model, speak matched rules' sampleLine directly instead of fallback text. */
   offlineRuleLines?: boolean
+  /** True for runs that last until Stop (offline local connectors or persistent sessions) without a 4096-event cap. */
+  unlimited?: boolean
   /** Only a host-approved, connected adviser can use a session lifetime. */
   untilDisconnect?: AbortSignal
-  /** Optional host-side reading, evaluated only on validated, approved observations. */
-  insight?(snapshot: ActivitySnapshot, recent: readonly ActivitySnapshot[]): Insight
-  /** Optional live source metadata (e.g. Hero, Hero Power, Trinkets, Quests from Power.log). */
+  /** Optional live source metadata (e.g. from a connector). Prefer passing via `receive(frame, meta)` so rejected frames never mutate it. */
   extraContext?(): string | undefined
-  /** Optional local reference notes emitted by a standalone connector (shown in Board & notes). */
+  /** Optional local reference notes emitted by a standalone connector (shown in Details & notes). */
   extraNotes?(): readonly string[] | undefined
   /** Optional active desktop companion persona injected into external advisers during Focus Mode. */
   persona?(): DesktopPersona | null | undefined
-  /** Optional between-games / recent-match context (e.g. summary of the game that just ended). */
+  /** Optional between-sessions / recent-round context (e.g. summary of the round that just ended). */
   lobbyContext?(): string | undefined
   /** Discard any short-lived local observations after a correction or capture interruption. */
   resetReader?(): void
@@ -67,35 +67,78 @@ export interface ModuleRunOptions {
   release?(): void | Confirmation | Promise<Confirmation>
 }
 
-type Moment = { id: string; rule: string; snapshot: ActivitySnapshot; caption: string; board?: true }
+type Moment = {
+  id: string
+  rule: string
+  rules: readonly string[]
+  snapshot: ActivitySnapshot
+  caption: string
+  board?: true
+}
 type DecisionLog = { reason: string; revision: number; matched: string[] }
 const refMatches = (a: ActivitySnapshot | undefined, b: { snapshotId: string; revision: number }) =>
   a?.snapshotId === b.snapshotId && a.revision === b.revision
 
 const isLiveMode = (mode: ActivityMode) => mode === 'active' || mode === 'company'
+const LEGACY_VOLATILE_FIELDS = new Set(['secondsLeft', 'clock', 'timeLeft', 'elapsedSec'])
 
-function boardFingerprint(snapshot: ActivitySnapshot | undefined) {
+function buildVolatileSet(fields: Readonly<Record<string, FieldSpec>>): ReadonlySet<string> {
+  const declared = Object.entries(fields)
+    .filter(([, spec]) => spec.volatile === true)
+    .map(([key]) => key)
+  if (declared.length > 0) return new Set(declared)
+  return LEGACY_VOLATILE_FIELDS
+}
+
+function buildFactOrder(fields: Readonly<Record<string, FieldSpec>>): readonly string[] {
+  const entries = Object.entries(fields).map(([key, spec], index) => ({
+    key,
+    priority: spec.hudPriority ?? 100,
+    volatile: spec.volatile === true,
+    index,
+  }))
+  entries.sort((a, b) => a.priority - b.priority || Number(a.volatile) - Number(b.volatile) || a.index - b.index)
+  return entries.map((e) => e.key)
+}
+
+function buildFactLabels(fields: Readonly<Record<string, FieldSpec>>): Readonly<Record<string, string>> | undefined {
+  const out: Record<string, string> = {}
+  let count = 0
+  for (const [key, spec] of Object.entries(fields)) {
+    if (spec.label?.trim()) {
+      out[key] = spec.label.trim()
+      count++
+    }
+  }
+  return count > 0 ? out : undefined
+}
+
+function boardFingerprint(snapshot: ActivitySnapshot | undefined, volatileFields: ReadonlySet<string>) {
   if (!snapshot) return ''
-  const { secondsLeft: _clock, clock: _c, timeLeft: _t, elapsedSec: _e, ...stableFacts } = snapshot.facts
+  const stableFacts: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(snapshot.facts)) {
+    if (!volatileFields.has(key)) stableFacts[key] = value
+  }
   return JSON.stringify({ facts: stableFacts, rows: snapshot.rows })
 }
 
-// Say the headline sentence first so spoken output stays concise.
-function spokenVerdict(caption: string) {
-  const text = caption.trim()
-  const sentence = /^.{1,105}?[.!?](?=\s|$)/u.exec(text)?.[0]
-  if (sentence) return sentence
-  const action = text.split(' — ')[0]
-  return action.length <= 105 ? action : action.slice(0, 102).replace(/\s+\S*$/, '') + '…'
+const defaultSchedule: Schedule = (fn, ms) => {
+  const timer = setTimeout(fn, ms)
+  if (typeof timer === 'object' && timer && 'unref' in timer && typeof timer.unref === 'function') timer.unref()
+  return () => clearTimeout(timer)
 }
 
 /** Construct only for an approved run. All data, pending jobs and approvals die with this instance. */
 export function createModuleRun(options: ModuleRunOptions) {
   const { plan, installationId, runId, source, sourceId, generation, input, now, changed, adviser } = options
-  const later = options.schedule ?? schedule
+  const later = options.schedule ?? defaultSchedule
   const audio = activityAudio(options.deliver, now, later)
   const sample = input === 'sample'
   const steps = sample ? plan.document.examples[0].steps : []
+  const fieldSpecs = plan.document.recipe.reader.fields
+  const volatileFields = buildVolatileSet(fieldSpecs)
+  const factOrder = buildFactOrder(fieldSpecs)
+  const factLabels = buildFactLabels(fieldSpecs)
   let step = 0
   let status: RunView['status'] = 'running'
   let reason = sample ? 'Scripted replay. Advance when ready.' : 'Waiting for a stable reading.'
@@ -107,10 +150,9 @@ export function createModuleRun(options: ModuleRunOptions) {
   let remark: Moment | undefined
   let caption: string | undefined
   let question: string | undefined
+  let validatedExtraContext = ''
+  let validatedNotes: readonly string[] = []
   let nextJob = 0
-  let insight: Insight | undefined
-  let pinnedInsight: Insight | undefined
-  const boards: { snapshot: ActivitySnapshot; atMs: number }[] = []
   let lastSpoken = -Infinity
   let events = 0
   let pending: { job: AdviserJob; abort(): void } | undefined
@@ -123,13 +165,16 @@ export function createModuleRun(options: ModuleRunOptions) {
   const current = () => evidence.history.at(-1)
   const active = () => status === 'running' || status === 'review'
   const connection = options.externalAdviser && adviser ? options.untilDisconnect : undefined
-  const lifetime = connection ? Infinity : now() + 86_400_000
+  const unlimited = Boolean(connection || options.unlimited)
+  const lifetime = unlimited ? Infinity : now() + 86_400_000
   const disconnected = () => {
     if (status === 'running') stop('Adviser disconnected.')
   }
   const cancelLifetime = connection
     ? () => connection.removeEventListener('abort', disconnected)
-    : later(() => stop('Maximum run time reached.'), lifetime - now())
+    : unlimited
+      ? () => {}
+      : later(() => stop('Maximum run time reached.'), lifetime - now())
   if (connection?.aborted) throw Error('Adviser disconnected.')
   connection?.addEventListener('abort', disconnected, { once: true })
 
@@ -142,7 +187,7 @@ export function createModuleRun(options: ModuleRunOptions) {
   function mergedNotes(): readonly string[] | undefined {
     const combined: string[] = []
     const seen = new Set<string>()
-    for (const line of [...(insight?.notes ?? []), ...(options.extraNotes?.() ?? [])]) {
+    for (const line of [...validatedNotes, ...(options.extraNotes?.() ?? [])]) {
       const clean = line.trim()
       if (clean && !seen.has(clean)) {
         seen.add(clean)
@@ -156,6 +201,9 @@ export function createModuleRun(options: ModuleRunOptions) {
     const notes = mergedNotes()
     return structuredClone({
       installationId, runId, source, input, mode, muted, status, reason,
+      factOrder,
+      ...(factLabels ? { factLabels } : {}),
+      ...(plan.document.recipe.roundEnd ? { roundEnded: evidence.roundEnded === true } : {}),
       ...(connection && status === 'unconfirmed' && { disconnected: true as const }),
       ...(active() && {
         panel, goal: options.goal, snapshot: current(), pinned, caption, question, busy: !!pending,
@@ -191,8 +239,8 @@ export function createModuleRun(options: ModuleRunOptions) {
     clearDeferred()
     options.resetReader?.()
     evidence = initialEvidence(options)
-    boards.length = 0
-    insight = pinnedInsight = undefined
+    validatedExtraContext = ''
+    validatedNotes = []
     trace.length = highlights.length = 0
     panel = pinned = remark = caption = question = undefined
     cancelLifetime()
@@ -207,7 +255,7 @@ export function createModuleRun(options: ModuleRunOptions) {
       disposeRelease?.()
       if (result === 'unconfirmed') {
         status = 'unconfirmed'
-        reason = connection ? 'Codex disconnected. Local access ended. Codex did not confirm Stop.'
+        reason = connection ? 'Adviser disconnected. Local access ended. The adviser did not confirm Stop.'
           : 'Stop unconfirmed. Local activity ended. Retry to confirm source shutdown.'
         clear()
         changed()
@@ -239,7 +287,7 @@ export function createModuleRun(options: ModuleRunOptions) {
     if (mode !== 'review') return stop('Activity finished.')
     status = 'review'
     interrupt()
-    panel = pinned = pinnedInsight = question = caption = undefined
+    panel = pinned = question = caption = undefined
     reason = 'Source released. These moments are available until Stop.'
     release()
     changed()
@@ -250,7 +298,7 @@ export function createModuleRun(options: ModuleRunOptions) {
     if (status === 'review') return job.kind === 'question'
     if (!adviser) return sample || Boolean(options.offlineRuleLines && job.kind === 'reaction')
     return allowed('facts', [...Object.keys(job.facts), ...Object.keys(job.rows ?? {})])
-      && (job.context === undefined || allowed('facts', ['context']))
+      && ((job.context === undefined && job.extraContext === undefined) || allowed('facts', ['context']))
       && (job.goal === undefined || allowed('questions', ['goal']))
       && (job.kind !== 'question' || allowed('questions', ['question']))
   }
@@ -262,16 +310,14 @@ export function createModuleRun(options: ModuleRunOptions) {
       && typeof reply.text === 'string' && !!reply.text.trim() && reply.text.length <= (job.kind === 'reaction' ? 300 : 2000)
   }
   function questionDeadline() {
-    return now() + (options.externalAdviser ? 30000 : options.insight ? 9000 : 12000)
+    return now() + (options.externalAdviser ? 30000 : 12000)
+  }
+  function buildExtraContext(): string | undefined {
+    const raw = (validatedExtraContext || options.extraContext?.() || '').replace(/\s+/g, ' ').trim()
+    return raw ? raw.slice(0, 1024) : undefined
   }
   function buildContext(snapshot?: ActivitySnapshot): string {
-    let context = plan.document.recipe.context
-    const append = (chunk: string) => {
-      const clean = chunk.replace(/\s+/g, ' ').trim()
-      if (!clean) return
-      const room = 2048 - context.length - 1
-      if (room > 16) context += ' ' + (clean.length <= room ? clean : clean.slice(0, room))
-    }
+    const dynamic: string[] = []
     const persona = options.externalAdviser && allowed('persona', ['name', 'role', 'personality'])
       ? options.persona?.()
       : undefined
@@ -286,26 +332,36 @@ export function createModuleRun(options: ModuleRunOptions) {
         style ? `Style: ${style}.` : '',
         'Optionally start with a mood tag like [happy], [excited], [thinking], [surprised], or [concerned].',
       ].filter(Boolean).join(' ')
-      append(parts)
+      dynamic.push(parts)
     }
-    const extra = options.extraContext?.()?.trim()
-    if (extra) append(extra)
-    const lobby = options.lobbyContext?.()?.trim()
-    if (lobby) append(lobby)
+    const lobby = options.lobbyContext?.()?.replace(/\s+/g, ' ').trim()
+    if (lobby) dynamic.push(lobby)
     if (snapshot) {
       const earlier = previousRows(snapshot)
       if (Object.keys(earlier).length && allowed('facts', Object.keys(earlier))) {
-        const note = 'Last seen in an earlier reading, not currently visible: ' + JSON.stringify(earlier)
-        if (context.length + 1 + note.length <= 2048) context += ' ' + note
+        dynamic.push('Last seen in an earlier reading, not currently visible: ' + JSON.stringify(earlier))
       }
     }
-    return context
+    const base = plan.document.recipe.context
+    const suffix = dynamic.join(' ')
+    if (!suffix) return base
+    const maxTotal = 2048
+    if (base.length + 1 + suffix.length <= maxTotal) return base + ' ' + suffix
+    // Keep room for dynamic persona/lobby/last-seen context even when recipe.context is near 2048 chars.
+    const reserved = Math.min(suffix.length, 640)
+    const baseBudget = Math.max(256, maxTotal - reserved - 1)
+    const trimmedBase = base.length <= baseBudget ? base : base.slice(0, baseBudget)
+    const remaining = maxTotal - trimmedBase.length - 1
+    return remaining > 16 ? trimmedBase + ' ' + suffix.slice(0, remaining) : trimmedBase
   }
 
   async function respond(snapshot: ActivitySnapshot, expiry: number, moment?: Moment) {
-    if (moment && (!isLiveMode(mode) || panel || question || audio.kind === 'question')) return
-    interrupt()
-    const remainingMs = Math.floor(expiry - now())
+    // A pending or speaking user question ALWAYS takes priority over proactive callouts.
+    if (moment && (!isLiveMode(mode) || panel || question || pending?.job.kind === 'question' || audio.kind === 'question')) {
+      return
+    }
+    interrupt(moment ? 'reaction' : undefined)
+    const remainingMs = Math.min(30000, Math.floor(expiry - now()))
     if (remainingMs <= 0) return
     const { snapshotId, revision, facts, rows } = snapshot
     if (options.replyLimit && nextJob >= options.replyLimit && status !== 'review') {
@@ -314,36 +370,51 @@ export function createModuleRun(options: ModuleRunOptions) {
     }
     const jobId = 'job-' + ++nextJob
     const context = buildContext(snapshot)
+    const extraContext = buildExtraContext()
+    const allowContext = adviser && allowed('facts', ['context'])
     const job: AdviserJob = {
       protocol: 1, runId, jobId, revision, snapshotId, remainingMs, facts, rows,
       ...(!adviser || allowed('questions', ['goal']) ? { goal: options.goal } : {}),
-      ...(adviser && allowed('facts', ['context']) ? { context } : {}),
-      ...(moment ? { kind: 'reaction', occurrenceId: moment.id } : {
-        kind: 'question', questionId: 'question-' + nextJob, question: question!, replyTo: remark?.id,
-      }),
+      ...(allowContext ? { context } : {}),
+      ...(allowContext && extraContext ? { extraContext } : {}),
+      ...(moment
+        ? {
+            kind: 'reaction' as const,
+            occurrenceId: moment.id,
+            ...(moment.rule && moment.rule !== 'board' ? { ruleId: moment.rule } : {}),
+            ...(moment.rules.length ? { ruleIds: moment.rules } : {}),
+            ...(moment.caption ? { sampleLine: moment.caption.slice(0, 480) } : {}),
+          }
+        : {
+            kind: 'question' as const,
+            questionId: 'question-' + nextJob,
+            question: question!,
+            replyTo: remark?.id,
+          }),
     }
     const controller = new AbortController()
     const expired = () => {
       if (pending?.job !== job) return
-      interrupt()
+      interrupt(job.kind)
       reason = moment ? 'Moment expired.' : 'Answer unavailable. Your question is here to retry.'
       changed()
     }
     const cancel = later(expired, remainingMs)
     pending = { job, abort() { cancel(); controller.abort() } }
-    const fingerprint = boardFingerprint(snapshot)
-    const valid = (playing = false) => !controller.signal.aborted && now() < expiry && canAdvise(job)
-      && (!moment || isLiveMode(mode) && (refMatches(current(), job)
-        || (options.externalAdviser && moment.board === true && boardFingerprint(current()) === fingerprint)
-        || playing && moment.board === true && current()?.facts.phase === facts.phase
-          && !!insight?.headline && spokenVerdict(insight.headline) === spokenVerdict(moment.caption)))
+    const fingerprint = boardFingerprint(snapshot, volatileFields)
+    const valid = (): boolean => !controller.signal.aborted && now() < expiry && canAdvise(job)
+      && (!moment || (isLiveMode(mode) && (refMatches(current(), job)
+        || (Boolean(options.externalAdviser) && boardFingerprint(current(), volatileFields) === fingerprint))))
     try {
       if (!valid()) return expired()
-      const direct = options.externalAdviser
+      const rawDirect = options.externalAdviser
         ? undefined
-        : moment
-          ? (moment.board || options.offlineRuleLines ? moment.caption : undefined)
-          : pinnedInsight?.answer(question!)
+        : moment && options.offlineRuleLines
+          ? moment.caption
+          : undefined
+      const direct = rawDirect && rawDirect.length > 300
+        ? rawDirect.slice(0, 299).trimEnd() + '…'
+        : rawDirect
       const reply: AdviserReply = direct ? {
         protocol: 1, runId, snapshotId, revision, jobId, kind: 'answer', text: direct,
         ...(job.kind === 'question' && { questionId: job.questionId }),
@@ -353,52 +424,25 @@ export function createModuleRun(options: ModuleRunOptions) {
       cancel()
       pending = undefined
       if (moment) remark = moment
-      else panel = question = pinned = pinnedInsight = undefined
-      const previous = !refMatches(current(), job) && !(options.externalAdviser && moment?.board && boardFingerprint(current()) === fingerprint)
+      else panel = question = pinned = undefined
+      const previous = !refMatches(current(), job) && !(options.externalAdviser && boardFingerprint(current(), volatileFields) === fingerprint)
       caption = (previous ? 'Previous reading · ' : '') + reply.text
       reason = moment
-        ? (direct ? 'Based on the visible board.' : moment.board ? 'Live advice for ' + String(facts.phase ?? 'board') + '.' : 'Matched ' + moment.rule)
+        ? (moment.board ? 'Live advice.' : 'Matched ' + (moment.rules.join(', ') || moment.rule))
         : 'Answer for reading ' + snapshot.revision
       if (status === 'running' && !muted && options.deliver) {
         void audio.speak({
           playbackId: runId + '-' + jobId, runId, revision, snapshotId,
-          caption: direct ? spokenVerdict(caption) : caption,
+          caption,
           kind: job.kind, expiresAt: expiry,
-          valid: () => valid(true) && !muted && allowed('voice', ['caption']) && allowed('playback', ['audio']),
+          valid: () => valid() && !muted && allowed('voice', ['caption']) && allowed('playback', ['audio']),
         })
       }
       changed()
     } catch { expired() }
   }
 
-  function updateInsight(frame?: Candidate) {
-    const snapshot = current()
-    // Review can only reconsider previously approved local observations.
-    if (!options.insight || !snapshot || (status === 'review' ? !insight
-      : !allowed('facts', [...plan.access.fields, ...plan.access.rows]))) {
-      boards.length = 0
-      insight = undefined
-      return
-    }
-    if (frame) {
-      const phase = snapshot.facts.phase
-      const last = boards.at(-1)?.snapshot
-      if (phase === 'end') boards.length = 0
-      else {
-        if (last && phase !== undefined && last.facts.phase === phase) boards.pop()
-        boards.push({ snapshot, atMs: frame.atMs })
-        if (boards.length > 16) boards.shift()
-      }
-    }
-    if (status === 'running') {
-      const earliest = now() - 90000
-      while (boards.length && boards[0].atMs < earliest) boards.shift()
-    }
-    const recent = boards.filter(b => b.snapshot.snapshotId !== snapshot.snapshotId)
-    insight = options.insight(snapshot, recent.map(b => b.snapshot))
-  }
-
-  function receive(frame: Candidate) {
+  function receive(frame: Candidate, meta?: FrameMeta) {
     if (status !== 'running') return
     if (now() >= lifetime) { stop('Activity limit reached. Start a new run.'); return }
     const time = sample ? steps[step - 1]?.atMs : now()
@@ -406,66 +450,62 @@ export function createModuleRun(options: ModuleRunOptions) {
     const decision = observe(plan, evidence, frame, time)
     if (evidence === decision.state) return
     const revised = decision.state.revision !== evidence.revision
-    if (revised && !connection) {
+    if (revised && !unlimited) {
       if (events >= 4096) { stop('Activity limit reached. Start a new run.'); return }
       events++
     }
+    // Only update extraContext and notes AFTER observe() validates and accepts the frame.
+    if (meta) {
+      validatedExtraContext = meta.extraContext ?? ''
+      validatedNotes = meta.notes ? [...meta.notes] : []
+    }
     const previous = current()
-    const lastLine = insight?.headline
     evidence = decision.state
     const refresh = sample || revised || reason !== decision.reason
     reason = decision.reason
-    let sameVerdict = false
-    const backgroundOnly = revised && !!previous && boardFingerprint(previous) === boardFingerprint(current())
+    const backgroundOnly = revised && !!previous && boardFingerprint(previous, volatileFields) === boardFingerprint(current(), volatileFields)
     if (revised) {
       if (!backgroundOnly) caption = undefined
-      if (options.insight) {
-        updateInsight(frame)
-        sameVerdict = !!lastLine && !!insight?.headline && previous?.facts.phase === current()?.facts.phase
-          && time < frame.atMs + 9500 && spokenVerdict(lastLine) === spokenVerdict(insight.headline)
-      }
-      if (!sameVerdict && !(options.externalAdviser && backgroundOnly)) interrupt('reaction')
+      if (!(options.externalAdviser && backgroundOnly)) interrupt('reaction')
     }
     const entry = { reason, revision: evidence.revision, matched: decision.matched }
     trace.push(entry)
     if (trace.length > 64) trace.shift()
     const proactiveMode = plan.document.recipe.proactive
     const commentaryOnChanges = proactiveMode === 'changes'
-      || (proactiveMode === undefined && Boolean(options.insight))
     const reactionTtl = options.externalAdviser ? 20000 : 9500
     const boardMoment = proactiveMode !== 'rules' && revised && !backgroundOnly && time < frame.atMs + reactionTtl
-      && (Boolean(insight?.headline) || (options.externalAdviser && commentaryOnChanges))
+      && options.externalAdviser && commentaryOnChanges
     if (boardMoment) {
       const snapshot = current()!
       const phase = snapshot.facts.phase
       const changedPhase = previous?.facts.phase !== phase
       const matchedRule = decision.matched[0]
-      const line = insight?.headline ?? decision.caption ?? ''
+      const line = decision.caption ?? ''
       const event: Moment = {
         id: decision.occurrenceId ?? ('board-' + frame.sequence),
         rule: matchedRule ?? 'board',
+        rules: decision.matched,
         board: true,
         caption: line,
         snapshot,
       }
       if (mode === 'review') {
-        if (line && (changedPhase || lastLine !== line)) {
+        if (line && changedPhase) {
           highlights.push(event)
           if (highlights.length > 8) highlights.shift()
         }
         reason = 'Saved for review.'
       } else if (mode === 'quiet') reason = 'Quiet mode. Ask when ready.'
-      else if (!panel && !question && audio.kind !== 'question') {
+      else if (!panel && !question && pending?.job.kind !== 'question' && audio.kind !== 'question') {
         const cooldown = mode === 'active' ? 2500 : 6000
-        const suppressSame = !options.externalAdviser && mode !== 'active' && sameVerdict
-        const shouldReact = changedPhase || (!suppressSame && time - lastSpoken >= cooldown)
+        const shouldReact = changedPhase || time - lastSpoken >= cooldown
         if (shouldReact) {
           clearDeferred()
           lastSpoken = time
           void respond(snapshot, frame.atMs + reactionTtl, event)
-        } else if (options.externalAdviser) {
-          // State changed during cooldown: queue one trailing reaction for the latest snapshot
-          // instead of silently dropping it or overwriting the external adviser with offline text.
+        } else {
+          // State changed during cooldown: queue one trailing reaction for the latest snapshot.
           clearDeferred()
           const waitMs = Math.max(50, cooldown - (time - lastSpoken))
           cancelDeferred = later(() => {
@@ -477,27 +517,47 @@ export function createModuleRun(options: ModuleRunOptions) {
             const deferredEvent: Moment = {
               id: 'board-d' + latest.revision,
               rule: 'board',
+              rules: [],
               board: true,
-              caption: insight?.headline ?? '',
+              caption: '',
               snapshot: latest,
             }
             void respond(latest, firedAt + reactionTtl, deferredEvent)
           }, waitMs)
-        } else if (line) {
-          caption = line
-          reason = 'Based on the current observation.'
         }
       }
     } else if (decision.occurrenceId && decision.caption && decision.expiresAt) {
-      const moment = { id: decision.occurrenceId, rule: decision.matched[0],
-        caption: decision.caption, snapshot: current()! }
+      const matchedList = decision.matchedRules ?? [{
+        id: decision.matched[0],
+        sampleLine: decision.caption,
+        expiresAt: decision.expiresAt,
+      }]
+      const snapshot = current()!
+      const moment: Moment = {
+        id: decision.occurrenceId,
+        rule: decision.matched[0],
+        rules: decision.matched,
+        caption: decision.caption,
+        snapshot,
+      }
       if (mode === 'review') {
-        highlights.push(moment)
-        if (highlights.length > 8) highlights.shift()
+        for (const item of matchedList) {
+          highlights.push({
+            id: decision.occurrenceId + ':' + item.id,
+            rule: item.id,
+            rules: [item.id],
+            caption: item.sampleLine,
+            snapshot,
+          })
+          if (highlights.length > 8) highlights.shift()
+        }
         reason = 'Saved for review.'
       } else if (mode === 'quiet') reason = 'Quiet mode. Ask when ready.'
       else if (!sample && !adviser && !options.offlineRuleLines) reason = 'No adviser selected. Review the visible facts.'
-      else void respond(moment.snapshot, now() + decision.expiresAt - time, moment)
+      else {
+        const deadlineMs = decision.replyTimeoutMs ?? Math.max(0, decision.expiresAt - time)
+        void respond(snapshot, now() + deadlineMs, moment)
+      }
     }
     if (refresh) changed()
     return structuredClone(entry)
@@ -528,12 +588,11 @@ export function createModuleRun(options: ModuleRunOptions) {
         interrupt()
         panel = action.type === 'askOpen' ? 'ask' : 'correct'
         pinned = current()
-        pinnedInsight = insight
         question = undefined
         break
       case 'closePanel':
         interrupt('question')
-        pinned = pinnedInsight = panel = question = undefined
+        pinned = panel = question = undefined
         break
       case 'retry':
         if (!pinned || !question || pending) return false
@@ -551,21 +610,13 @@ export function createModuleRun(options: ModuleRunOptions) {
         interrupt()
         evidence = fixed.state
         options.resetReader?.()
-        const remembered = boards.find(b => b.snapshot.snapshotId === action.snapshotId)
-        if (remembered) remembered.snapshot = fixed.corrected
-        updateInsight()
         if (status === 'running') adviser?.corrected?.()
         if (remark?.snapshot.snapshotId === action.snapshotId) remark = undefined
         const obsolete = highlights.findIndex(h => h.snapshot.snapshotId === action.snapshotId)
-        if (obsolete >= 0) {
-          const saved = highlights[obsolete]
-          if (saved.board && current() === fixed.corrected && insight?.headline)
-            highlights[obsolete] = { ...saved, snapshot: fixed.corrected, caption: insight.headline }
-          else highlights.splice(obsolete, 1)
-        }
+        if (obsolete >= 0) highlights.splice(obsolete, 1)
         reason = (current() === fixed.corrected ? 'Reading' : 'Previous reading') + ' corrected. Ask again to reconsider.'
-        question = pinned = pinnedInsight = panel = undefined
-        caption = isLiveMode(mode) || status === 'review' ? insight?.headline : undefined
+        question = pinned = panel = undefined
+        caption = undefined
         break
       }
       default: return false
@@ -577,16 +628,10 @@ export function createModuleRun(options: ModuleRunOptions) {
     if (status !== 'running') return
     options.resetReader?.()
     interrupt()
-    question = pinned = pinnedInsight = panel = caption = insight = undefined
-    if (options.insight) {
-      // Invalidate the old image and the duplicate key, but never roll back
-      // the source sequence, revision or per-run limits across a blank frame.
-      boards.length = 0
-      remark = undefined
-      evidence = { ...evidence, history: [], lastRows: {}, reading: undefined }
-    } else {
-      evidence = { ...evidence, reading: undefined }
-    }
+    question = pinned = panel = caption = undefined
+    validatedExtraContext = ''
+    validatedNotes = []
+    evidence = { ...evidence, history: [], lastRows: {}, reading: undefined }
     reason = 'Waiting for a clear reading.'
     changed()
   }
@@ -603,7 +648,7 @@ export function createModuleRun(options: ModuleRunOptions) {
     }
     const liveSnap = current()
     if (!liveSnap && !(options.externalAdviser && adviser)) {
-      return { status: 'no-board', reason: 'Waiting for a visible board reading.' }
+      return { status: 'no-board', reason: 'Waiting for a visible reading.' }
     }
     const snapshot: ActivitySnapshot = liveSnap ?? {
       snapshotId: 'lobby-' + (nextJob + 1),
@@ -616,6 +661,8 @@ export function createModuleRun(options: ModuleRunOptions) {
     const timeoutMs = Math.max(1000, Math.min(opts?.timeoutMs ?? maxTimeout, 30000))
     const jobId = 'job-' + ++nextJob
     const context = buildContext(liveSnap)
+    const extraContext = buildExtraContext()
+    const allowContext = adviser && allowed('facts', ['context'])
     const job: AdviserJob = {
       protocol: 1,
       runId,
@@ -626,7 +673,8 @@ export function createModuleRun(options: ModuleRunOptions) {
       facts: snapshot.facts,
       rows: snapshot.rows,
       ...(!adviser || allowed('questions', ['goal']) ? { goal: options.goal } : {}),
-      ...(adviser && allowed('facts', ['context']) ? { context } : {}),
+      ...(allowContext ? { context } : {}),
+      ...(allowContext && extraContext ? { extraContext } : {}),
       kind: 'question',
       questionId: 'question-' + nextJob,
       question: clean,
@@ -636,7 +684,7 @@ export function createModuleRun(options: ModuleRunOptions) {
 
     if (!silent) {
       interrupt()
-      panel = pinned = pinnedInsight = question = undefined
+      panel = pinned = question = undefined
     }
     const controller = new AbortController()
     let expiredFlag = false
@@ -654,21 +702,9 @@ export function createModuleRun(options: ModuleRunOptions) {
       changed()
     }
     try {
-      const direct = !options.externalAdviser && liveSnap ? insight?.answer(clean) : undefined
-      const reply: AdviserReply = direct
-        ? {
-            protocol: 1,
-            runId,
-            snapshotId: snapshot.snapshotId,
-            revision: snapshot.revision,
-            jobId,
-            kind: 'answer',
-            questionId: job.questionId,
-            text: direct,
-          }
-        : adviser && status !== 'review'
-          ? await adviser.answer(structuredClone(job), controller.signal)
-          : sampleAnswer(plan, job, refMatches(remark?.snapshot, job) ? remark?.rule : undefined)
+      const reply: AdviserReply = adviser && status !== 'review'
+        ? await adviser.answer(structuredClone(job), controller.signal)
+        : sampleAnswer(plan, job, refMatches(remark?.snapshot, job) ? remark?.rule : undefined)
       cancel()
       if (!silent && pending?.job === job) pending = undefined
       if (expiredFlag || controller.signal.aborted || !active() || !matches(job, reply)) {

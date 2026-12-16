@@ -28,20 +28,24 @@ import { readModuleFile } from './modules.ts'
 
 function sanitizeConnectorConfig(
   specs: readonly ReaderSetting[] | undefined,
-  supplied: Readonly<Record<string, boolean | string>> | undefined,
-): Record<string, boolean | string> {
-  const out: Record<string, boolean | string> = {}
+  supplied: Readonly<Record<string, boolean | number | string>> | undefined,
+): Record<string, boolean | number | string> {
+  const out: Record<string, boolean | number | string> = {}
   if (!specs?.length) return out
   for (const spec of specs) {
     const raw = supplied && Object.hasOwn(supplied, spec.id) ? supplied[spec.id] : undefined
     if (spec.type === 'boolean') {
       out[spec.id] = typeof raw === 'boolean' ? raw : (spec.default ?? false)
+    } else if (spec.type === 'number') {
+      const n = typeof raw === 'number' && Number.isFinite(raw) ? raw : (spec.default ?? spec.min ?? 0)
+      const clampedMin = spec.min !== undefined ? Math.max(spec.min, n) : n
+      out[spec.id] = spec.max !== undefined ? Math.min(spec.max, clampedMin) : clampedMin
     } else if (spec.type === 'choice') {
       out[spec.id] = typeof raw === 'string' && spec.values.includes(raw)
         ? raw
         : (spec.default ?? spec.values[0] ?? '')
     } else {
-      out[spec.id] = typeof raw === 'string' ? raw.slice(0, 240) : (spec.default ?? '')
+      out[spec.id] = typeof raw === 'string' ? raw.slice(0, 260) : (spec.default ?? '')
     }
   }
   return out
@@ -58,7 +62,20 @@ export interface ActivityTools {
   hasDesktopVoice?(): boolean
   desktopCharacter?(): DesktopPersona | null
   lastMatchSummary?(scope?: { installationId: string; offline: boolean; destination: string }): string | undefined
-  connectorFor?(installationId: string, qualifiedId: string, expectedDigest?: string): InstalledConnector | undefined
+  connectorFor?(
+    installationId: string,
+    qualifiedId: string,
+    expectedDigest?: string,
+    expectedConnectorSha256?: string | null,
+  ): InstalledConnector | undefined
+  /** Uncached fresh SHA-256 verification called right before spawning or restarting a connector. */
+  verifyConnectorForLaunch?(
+    installationId: string,
+    qualifiedId: string,
+    expectedDigest?: string,
+    expectedConnectorSha256?: string | null,
+  ): InstalledConnector | undefined
+  connectorRestartBackoffMs?: readonly number[]
   accountChat?(): { label: string; chat: AccountChatFn } | null
   byokStore?: ByokStore
   character(): Character
@@ -95,8 +112,12 @@ function localAdviser(
         facts: job.facts,
         rows: job.rows,
         question,
+        ...(job.kind === 'reaction' && (job.ruleIds?.length || job.ruleId || job.sampleLine)
+          ? { triggeredRules: { ids: job.ruleIds ?? (job.ruleId ? [job.ruleId] : []), hint: job.sampleLine } }
+          : {}),
         goal: job.goal,
         context: job.context,
+        ...(job.extraContext ? { extraContext: job.extraContext } : {}),
         feedback,
         revision: job.revision,
         recent,
@@ -172,6 +193,7 @@ export function prepareActivity(
   let latestExtraContext = ''
   let latestConnectorNotes: string[] = []
   const moduleConnector = () => tools.connectorFor?.(installationId, plan.qualifiedId)
+  const verifyModuleConnector = () => (tools.verifyConnectorForLaunch ?? tools.connectorFor)?.(installationId, plan.qualifiedId)
   let agent: AdviserConnection | undefined
   let reconnect: Client | undefined
   type ProviderChoice =
@@ -713,6 +735,7 @@ export function prepareActivity(
         destination: agent ? agent.args[1] : accountChoice ? 'heysimp' : byokChoice ? 'api:' + byokChoice.summary.host : 'local',
       }),
       replyLimit: unlimited ? undefined : replyCap,
+      unlimited,
       untilDisconnect: persistent ? signal : undefined,
       externalAdviser: !!(agent || byokChoice || accountChoice),
       offlineRuleLines: !adviser,
@@ -749,48 +772,101 @@ export function prepareActivity(
       if (input === 'sample') return
       if (useConnector) {
         const canReadConn = () => allowed('capture', [input])
-        const conn = moduleConnector()
+        const conn = verifyModuleConnector()
         if (!conn) {
-          message = 'Connector script is missing or failed integrity check. Reinstall or reload this module.'
-          changed()
+          lost('Connector script is missing or failed integrity check. Reinstall or reload this module.')
           return
         }
-        connectorHandle = startConnector({
-          scriptPath: conn.path,
-          runId,
-          sourceId,
-          generation,
-          config: sanitizeConnectorConfig(recipe.reader.settings, suppliedSettings),
-          now,
-          allowed: canReadConn,
-          deliver(candidate, meta) {
-            if (!canReadConn()) return
-            framesRead++
-            paused = false
-            latestExtraContext = meta.extraContext ?? ''
-            latestConnectorNotes = meta.notes ?? []
-            active.receive(candidate)
-          },
-          status(nextMessage) {
-            if (message !== nextMessage) {
-              message = nextMessage
+        const config = sanitizeConnectorConfig(recipe.reader.settings, suppliedSettings)
+        const backoffMs = tools.connectorRestartBackoffMs ?? [1000, 3000, 8000]
+        let restartAttempts = 0
+        let restartTimer: ReturnType<typeof setTimeout> | undefined
+        let connectorGeneration = 0
+        let nextConnectorSequence = 0
+        let lastFrameAt = 0
+        signal.addEventListener('abort', () => {
+          if (restartTimer) clearTimeout(restartTimer)
+          restartTimer = undefined
+        }, { once: true })
+
+        const launchConnector = () => {
+          if (signal.aborted || !canReadConn() || active.view().status !== 'running') return
+          const verifiedConn = verifyModuleConnector()
+          if (!verifiedConn || verifiedConn.sha256 !== conn.sha256) {
+            lost('Connector script changed or failed integrity check. Reinstall or reload this module.')
+            return
+          }
+          const launchId = ++connectorGeneration
+          const startedAt = now()
+          connectorHandle = startConnector({
+            scriptPath: verifiedConn.path,
+            runId,
+            sourceId,
+            generation,
+            initialSequence: nextConnectorSequence,
+            config,
+            now,
+            allowed: () => canReadConn() && launchId === connectorGeneration,
+            deliver(candidate, meta) {
+              if (!canReadConn() || launchId !== connectorGeneration) return
+              nextConnectorSequence = Math.max(nextConnectorSequence, candidate.sequence)
+              const accepted = active.receive(candidate, meta)
+              if (!accepted) {
+                const warn = 'Connector emitted a reading rejected by module schema.'
+                if (message !== warn) {
+                  message = warn
+                  changed()
+                }
+                return
+              }
+              framesRead++
+              paused = false
+              lastFrameAt = now()
+              if (restartAttempts > 0 && lastFrameAt - startedAt >= 5000) restartAttempts = 0
+              latestExtraContext = meta.extraContext ?? ''
+              latestConnectorNotes = meta.notes ?? []
+            },
+            status(nextMessage) {
+              if (launchId !== connectorGeneration) return
+              if (message !== nextMessage) {
+                message = nextMessage
+                changed()
+              }
+            },
+            stale(staleMessage) {
+              if (launchId !== connectorGeneration) return
+              message = staleMessage
+              active.pause()
               changed()
-            }
-          },
-          stale(staleMessage) {
-            message = staleMessage
-            active.pause()
-            changed()
-          },
-          onExit(code, detail) {
-            if (!signal.aborted && active.view().status === 'running') {
-              message = code === 0
-                ? 'Connector stopped.'
-                : `Connector exited unexpectedly (code ${code ?? 'unknown'})${detail ? `: ${detail}` : ''}.`
-              changed()
-            }
-          },
-        })
+            },
+            onExit(code, detail, fatal) {
+              if (launchId !== connectorGeneration || signal.aborted || active.view().status !== 'running') return
+              connectorHandle = undefined
+              if (fatal) {
+                lost(detail || 'Connector reported a fatal error.')
+                return
+              }
+              if (code === 0) {
+                lost('Connector stopped.')
+                return
+              }
+              if (lastFrameAt > startedAt && now() - startedAt >= 60_000) restartAttempts = 0
+              if (restartAttempts < backoffMs.length) {
+                const delay = backoffMs[restartAttempts++]
+                active.pause()
+                message = `Connector exited unexpectedly (${detail ? detail : `code ${code ?? 'unknown'}`}) — restarting (${restartAttempts}/${backoffMs.length})…`
+                changed()
+                restartTimer = setTimeout(() => {
+                  restartTimer = undefined
+                  launchConnector()
+                }, delay)
+                return
+              }
+              lost(`Connector exited unexpectedly (code ${code ?? 'unknown'})${detail ? `: ${detail}` : ''}.`)
+            },
+          })
+        }
+        launchConnector()
         return
       }
       const canRead = () => allowed('capture', [input]) && allowed('images', ['pixels'])

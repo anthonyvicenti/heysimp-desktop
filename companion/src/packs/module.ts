@@ -151,7 +151,25 @@ function semantics(doc: ModuleV2) {
     if (setting.type === 'choice' && setting.default !== undefined) {
       check(setting.values.includes(setting.default), path + '.default', 'Default value must be one of the declared choices.')
     }
+    if (setting.type === 'number') {
+      if (setting.min !== undefined && setting.max !== undefined) {
+        check(setting.min <= setting.max, path, 'Set a minimum value less than or equal to the maximum.')
+      }
+      if (setting.default !== undefined) {
+        check(
+          (setting.min === undefined || setting.default >= setting.min)
+          && (setting.max === undefined || setting.default <= setting.max),
+          path + '.default',
+          'Default value must be within the declared number range.',
+        )
+      }
+    }
   })
+  if (doc.recipe.roundEnd) {
+    const { field, value } = doc.recipe.roundEnd
+    check(Object.hasOwn(fields, field), 'recipe.roundEnd.field', 'Choose a declared field.')
+    check(validFact(fields[field], value), 'recipe.roundEnd.value', 'Use a value within the declared field range or choices.')
+  }
   const numericOps = new Set(['gt', 'gte', 'lt', 'lte', 'crossDownTo', 'crossBelow', 'crossAbove'])
   const ids = new Set<string>()
   rules.forEach((rule, index) => {
@@ -160,6 +178,8 @@ function semantics(doc: ModuleV2) {
     ids.add(rule.id)
     check(rule.frequency === 'perOccurrence' || rule.cooldownMs === undefined, path + '.cooldownMs',
       'Only recurring events have a cooldown.')
+    check(rule.frequency !== 'oncePerMatch' || doc.recipe.roundEnd !== undefined, path + '.frequency',
+      'oncePerMatch requires recipe.roundEnd to declare when a round or match ends.')
     check(Boolean(rule.all?.length || rule.any?.length), path, 'Add at least one condition under all or any.')
     const checkPredicateList = (branch: 'all' | 'any', list: readonly import('../contracts/index.ts').Predicate[] | undefined) => {
       list?.forEach((condition, i) => {
@@ -200,6 +220,11 @@ export function compileModule(input: unknown): ModulePlan {
   const data = object(decode(input), '$')
   check(read(data, 'format', 'format') === 'heysimp.module', 'format', 'Choose a module file.')
   check(read(data, 'version', 'version') === 2, 'version', 'Unsupported version. Choose a v2 module.')
+  const rawMinApp = Object.hasOwn(data, 'minAppVersion') ? read(data, 'minAppVersion', 'minAppVersion') : undefined
+  if (typeof rawMinApp === 'string' && new RegExp(editionPattern).test(rawMinApp)) {
+    check(compareEditions(rawMinApp, HOST_APP_VERSION) <= 0, 'minAppVersion',
+      `This module requires HeySimp Desktop ${rawMinApp} or newer (current ${HOST_APP_VERSION}).`)
+  }
   const document = copy(moduleSchema, data, '', { steps: 0 }) as ModuleV2
   check(new TextEncoder().encode(JSON.stringify(document)).length <= packByteLimit, '$', 'Document exceeds 256 KiB.')
   const qualifiedId = publicId(moduleIdentity(document), 'moduleId', true)

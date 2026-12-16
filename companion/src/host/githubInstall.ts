@@ -65,6 +65,38 @@ function isAllowedGithubUrl(rawUrl: string): boolean {
   }
 }
 
+const GITHUB_FETCH_TIMEOUT_MS = 15_000
+
+async function fetchAllowedGithub(
+  initialUrl: string,
+  fetcher: typeof fetch,
+  headers: Record<string, string>,
+  signal?: AbortSignal,
+  maxRedirects = 5,
+): Promise<Response> {
+  let currentUrl = initialUrl
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    if (!isAllowedGithubUrl(currentUrl)) {
+      throw Error('Download URL must stay on verified GitHub HTTPS hosts.')
+    }
+    const timeoutSignal = AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS)
+    const hopSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
+    const res = await fetcher(currentUrl, { headers, signal: hopSignal, redirect: 'manual' })
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location')
+      if (!loc) throw Error('GitHub redirect missing destination.')
+      const nextUrl = new URL(loc, currentUrl).toString()
+      if (!isAllowedGithubUrl(nextUrl)) {
+        throw Error('Blocked redirect to an unverified host.')
+      }
+      currentUrl = nextUrl
+      continue
+    }
+    return res
+  }
+  throw Error('Too many redirects while downloading from GitHub.')
+}
+
 async function readBoundedBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
   const len = Number(response.headers.get('content-length') ?? 0)
   if (Number.isFinite(len) && len > maxBytes) {
@@ -144,7 +176,7 @@ export async function fetchGithubModule(
 
   // 1. Try latest GitHub Release assets first.
   const releaseUrl = `https://api.github.com/repos/${repo.owner}/${repo.repo}/releases/latest`
-  const releaseRes = await fetcher(releaseUrl, { headers, signal })
+  const releaseRes = await fetchAllowedGithub(releaseUrl, fetcher, headers, signal)
   if (releaseRes.ok) {
     const data = (await releaseRes.json()) as { tag_name?: unknown; assets?: ReleaseAsset[] }
     const assets = Array.isArray(data.assets) ? data.assets : []
@@ -160,7 +192,7 @@ export async function fetchGithubModule(
     if (!heymod) {
       throw Error(`Latest GitHub release in ${repo.slug} does not include a .heymod asset.`)
     }
-    const fileRes = await fetcher(heymod.browser_download_url, { headers: { 'user-agent': 'HeySimp-Desktop' }, signal })
+    const fileRes = await fetchAllowedGithub(heymod.browser_download_url, fetcher, { 'user-agent': 'HeySimp-Desktop' }, signal)
     if (!fileRes.ok) throw Error(`Could not download ${heymod.name} from ${repo.slug}.`)
     const bytes = await readBoundedBytes(fileRes, packByteLimit)
     let moduleId: string | undefined
@@ -213,7 +245,7 @@ export async function fetchGithubModule(
   ]
   for (const rel of candidates) {
     const rawUrl = `https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/main/${rel}`
-    const res = await fetcher(rawUrl, { headers: { 'user-agent': 'HeySimp-Desktop' }, signal })
+    const res = await fetchAllowedGithub(rawUrl, fetcher, { 'user-agent': 'HeySimp-Desktop' }, signal)
     if (res.ok) {
       const bytes = await readBoundedBytes(res, packByteLimit)
       if (manifestRequiresConnector(bytes)) {
@@ -235,7 +267,7 @@ export async function downloadGithubConnector(
   if (!isAllowedGithubUrl(url)) {
     throw Error('Connector download URL must be a verified GitHub HTTPS release host.')
   }
-  const res = await fetcher(url, { headers: { 'user-agent': 'HeySimp-Desktop' }, signal })
+  const res = await fetchAllowedGithub(url, fetcher, { 'user-agent': 'HeySimp-Desktop' }, signal)
   if (!res.ok) throw Error('Could not download the module connector from GitHub.')
   return readBoundedBytes(res, 4 * 1024 * 1024)
 }
