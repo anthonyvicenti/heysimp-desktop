@@ -547,8 +547,8 @@ export class LocalCompanion {
       return;
     }
 
-    // 3. Built-in bundled stage (Alya) — zero network errors!
-    const key = 'builtin:alya';
+    // 3. Built-in bundled stage (Ayaka) — zero network errors!
+    const key = 'builtin:ayaka';
     if (!force && this.wornKey === key && this.modelUrl === null) return;
     this.avatars.clear();
     this.modelUrl = null;

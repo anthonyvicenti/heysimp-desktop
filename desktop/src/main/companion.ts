@@ -460,7 +460,7 @@ export class Companion {
             const catalog = await desktopCatalog(core, library, signal).catch(() => library.getState());
             return catalog.models.find((item) => item.slug === next.avatar && item.source !== 'uploaded');
           })
-          : (core.worker.avatars && next.avatar !== 'alya'
+          : (core.worker.avatars && next.avatar !== 'ayaka'
             ? desktopCatalog(core, library, signal).catch(() => library.getState())
             : Promise.resolve(library.getState())).then((catalog) => catalog.models.find((m) => m.slug === next.avatar)),
         expressionsOff(store, next.id).catch(() => null),

@@ -1,11 +1,12 @@
 /**
- * Downloads and caches the 5 HeySimp starter Pro2D bundles (`alya`, `amber`,
- * `maomao`, `tohru`, `ryuko`) onto local disk (`userData/local/starters/<slug>/`)
+ * Downloads and caches the 5 HeySimp starter Pro2D bundles (`ayaka`, `hina`,
+ * `rin`, `yui`, `rei`) onto local disk (`userData/local/starters/<slug>/`)
  * so Local Mode renders real 2D characters completely offline once cached.
  *
  * Security invariants:
  * - Auth Bearer token is sent ONLY to `${workerUrl}/v1/pro2d/avatars/<slug>/versions`.
- * - Bundle files (`model.json` and `layers/*.png|webp|jpg`) are fetched with
+ * - Bundle files (`model.json` and `layers/*.png|webp|jpg`) and the public
+ *   built-in `ayaka` fallback (`${webUrl}/avatar-stage.html`) are fetched with
  *   `credentials: 'omit'`, `redirect: 'error'`, and zero auth headers.
  * - Every texture path is strictly validated (no `..`, no absolute paths,
  *   no null bytes, allowlisted image extensions only) and written into a
@@ -35,6 +36,8 @@ export interface StarterCacheResult {
 export interface StarterCacheOptions {
   startersDir: string;
   workerUrl: string;
+  /** Optional public HeySimp web origin (e.g. `https://app.heysimp.ai`) for zero-login `ayaka` fallback. */
+  webUrl?: string;
   getToken: () => Promise<string | null>;
   fetchFile?: typeof fetch;
   onCached?: (slug: string) => void;
@@ -86,9 +89,36 @@ function parseVersions(raw: unknown, expectedSlug: string): { assetHash: string;
   return { assetHash, folder };
 }
 
+const DATA_IMAGE_RE = /^data:image\/(?:png|webp|jpeg);base64,([A-Za-z0-9+/=\r\n]+)$/;
+
+function extractBuiltinCharacterJson(html: string): { model: Record<string, unknown>; textures: Record<string, string> } | null {
+  const marker = 'id="builtin-character"';
+  const idx = html.indexOf(marker);
+  if (idx < 0) return null;
+  const start = html.indexOf('>', idx);
+  if (start < 0) return null;
+  const end = html.indexOf('</script>', start + 1);
+  if (end < 0) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(html.slice(start + 1, end));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const rec = parsed as { model?: unknown; textures?: unknown };
+  if (!rec.model || typeof rec.model !== 'object' || Array.isArray(rec.model)) return null;
+  if (!rec.textures || typeof rec.textures !== 'object' || Array.isArray(rec.textures)) return null;
+  return {
+    model: rec.model as Record<string, unknown>,
+    textures: rec.textures as Record<string, string>,
+  };
+}
+
 export class StarterCache {
   private readonly startersDir: string;
   private readonly workerUrl: string;
+  private readonly webUrl: string;
   private readonly getToken: () => Promise<string | null>;
   private readonly fetchFile: typeof fetch;
   private readonly onCached?: (slug: string) => void;
@@ -101,6 +131,7 @@ export class StarterCache {
   constructor(options: StarterCacheOptions) {
     this.startersDir = path.resolve(options.startersDir);
     this.workerUrl = options.workerUrl.replace(/\/+$/, '');
+    this.webUrl = (options.webUrl ?? '').replace(/\/+$/, '');
     this.getToken = options.getToken;
     this.fetchFile = options.fetchFile ?? fetch;
     this.onCached = options.onCached;
@@ -137,7 +168,7 @@ export class StarterCache {
     return task;
   }
 
-  /** Background-caches all 5 starter bodies (starting with Alya) without blocking startup. */
+  /** Background-caches all 5 starter bodies (starting with Ayaka) without blocking startup. */
   warmAll(signal?: AbortSignal): Promise<void> {
     if (this.closed) return Promise.resolve();
     if (this.warming) return this.warming;
@@ -176,10 +207,18 @@ export class StarterCache {
       );
       if (versionsRes.status === 401 || versionsRes.status === 403) {
         await versionsRes.body?.cancel().catch(() => undefined);
+        if (slug === 'ayaka' && this.webUrl) {
+          const publicResult = await this.downloadPublicBuiltinAyaka(active);
+          if (publicResult.cached) return publicResult;
+        }
         return { cached: false, reason: 'auth_required' };
       }
       if (!versionsRes.ok) {
         await versionsRes.body?.cancel().catch(() => undefined);
+        if (slug === 'ayaka' && this.webUrl) {
+          const publicResult = await this.downloadPublicBuiltinAyaka(active);
+          if (publicResult.cached) return publicResult;
+        }
         return { cached: false, reason: 'unavailable' };
       }
       const parsed = parseVersions(await versionsRes.json(), slug);
@@ -258,6 +297,89 @@ export class StarterCache {
     } catch (err) {
       if (staging) await rm(staging, { recursive: true, force: true }).catch(() => undefined);
       this.log?.(`starters: failed to cache ${slug}: ${err instanceof Error ? err.message : String(err)}`);
+      return { cached: false, reason: 'unavailable' };
+    }
+  }
+
+  /**
+   * Zero-login fallback for the default built-in character (`ayaka`):
+   * extracts `model.json` and `layers/*` from `${webUrl}/avatar-stage.html`'s
+   * embedded `<script id="builtin-character">` JSON block.
+   */
+  private async downloadPublicBuiltinAyaka(active: AbortSignal): Promise<StarterCacheResult> {
+    let staging: string | null = null;
+    try {
+      const targetUrl = `${this.webUrl}/avatar-stage.html`;
+      const expectedOrigin = new URL(targetUrl).origin;
+      const res = await this.fetchFile(targetUrl, {
+        method: 'GET',
+        credentials: 'omit',
+        signal: AbortSignal.any([active, AbortSignal.timeout(PRO2D_TIMEOUT_MS)]),
+      });
+      if (res.url && new URL(res.url).origin !== expectedOrigin) {
+        await res.body?.cancel().catch(() => undefined);
+        return { cached: false, reason: 'unavailable' };
+      }
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        return { cached: false, reason: 'unavailable' };
+      }
+      const htmlBytes = Buffer.from(await res.arrayBuffer());
+      if (htmlBytes.byteLength === 0 || htmlBytes.byteLength > MAX_BUNDLE_BYTES) {
+        return { cached: false, reason: 'unavailable' };
+      }
+      const extracted = extractBuiltinCharacterJson(htmlBytes.toString('utf8'));
+      if (!extracted) return { cached: false, reason: 'unavailable' };
+
+      const textures = collectModelTextures(extracted.model);
+      if (!textures.length || textures.length > MAX_BUNDLE_FILES) {
+        return { cached: false, reason: 'unavailable' };
+      }
+
+      const modelBytes = Buffer.from(JSON.stringify(extracted.model), 'utf8');
+      if (modelBytes.byteLength === 0 || modelBytes.byteLength > AVATAR_LIMITS.bytes) {
+        return { cached: false, reason: 'unavailable' };
+      }
+
+      await mkdir(this.startersDir, { recursive: true, mode: 0o700 });
+      staging = path.join(this.startersDir, `.tmp-ayaka-${randomUUID()}`);
+      await mkdir(staging, { recursive: true, mode: 0o700 });
+      await writeFile(path.join(staging, 'model.json'), modelBytes, { mode: 0o600 });
+
+      let totalBytes = modelBytes.byteLength;
+      for (const rel of textures) {
+        active.throwIfAborted();
+        const keyWithoutLayers = rel.startsWith('layers/') ? rel.slice('layers/'.length) : rel;
+        const dataUrl = extracted.textures[keyWithoutLayers] ?? extracted.textures[rel];
+        if (typeof dataUrl !== 'string') throw new Error(`Missing embedded texture ${rel}`);
+        const match = DATA_IMAGE_RE.exec(dataUrl);
+        if (!match?.[1]) throw new Error(`Invalid embedded texture data URL for ${rel}`);
+        const bytes = Buffer.from(match[1], 'base64');
+        totalBytes += bytes.byteLength;
+        if (bytes.byteLength === 0 || totalBytes > MAX_BUNDLE_BYTES) {
+          throw new Error(`Embedded texture ${rel} exceeded bundle size limits`);
+        }
+        const dest = path.resolve(staging, ...rel.split('/'));
+        const relCheck = path.relative(staging, dest);
+        if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+          throw new Error(`Unsafe texture path ${rel}`);
+        }
+        await mkdir(path.dirname(dest), { recursive: true, mode: 0o700 });
+        await writeFile(dest, bytes, { mode: 0o600 });
+      }
+
+      active.throwIfAborted();
+      const target = path.join(this.startersDir, 'ayaka');
+      await rm(target, { recursive: true, force: true });
+      await rename(staging, target);
+      staging = null;
+
+      this.log?.(`starters: cached public built-in ayaka (${textures.length} textures, ${(totalBytes / (1024 * 1024)).toFixed(1)} MB)`);
+      this.onCached?.('ayaka');
+      return { cached: true, path: target };
+    } catch (err) {
+      if (staging) await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+      this.log?.(`starters: public ayaka fallback failed: ${err instanceof Error ? err.message : String(err)}`);
       return { cached: false, reason: 'unavailable' };
     }
   }

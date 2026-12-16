@@ -39,15 +39,11 @@ interface StarterPreset {
 
 const STARTER_PRESETS: readonly StarterPreset[] = [
   { id: '', label: 'Blank', name: '', personality: '' },
-  { id: 'alya', label: 'Alya', name: 'Alya', personality: 'Sharp-witted, composed, and secretly warm beneath a cool exterior.' },
-  { id: 'amber', label: 'Amber', name: 'Amber', personality: 'Bright, energetic, and endlessly encouraging.' },
-  { id: 'maomao', label: 'Maomao', name: 'Maomao', personality: 'Observant, deadpan, and endlessly curious about how things work.' },
-  { id: 'tohru', label: 'Tohru', name: 'Tohru', personality: 'Devoted, cheerful, and playfully dramatic.' },
-  { id: 'ryuko', label: 'Ryuko', name: 'Ryuko', personality: 'Blunt, fiery, and fiercely loyal once she trusts you.' },
-  { id: 'nova', label: 'Nova', name: 'Nova', personality: 'Warm and curious. Listens like an old friend with a little playful teasing.' },
-  { id: 'luna', label: 'Luna', name: 'Luna', personality: 'Gentle, patient, and thoughtful. Enjoys quiet moments.' },
-  { id: 'sage', label: 'Sage', name: 'Sage', personality: 'Practical and candid. Thinks things through with dry humor.' },
-  { id: 'riley', label: 'Riley', name: 'Riley', personality: 'Upbeat and spontaneous, loves games and telling stories.' },
+  { id: 'ayaka', label: 'Ayaka', name: 'Ayaka', personality: 'Warm, composed, and gently teasing — quietly looks out for you.' },
+  { id: 'hina', label: 'Hina', name: 'Hina', personality: 'Bright, lively, and endlessly enthusiastic about what you love.' },
+  { id: 'rin', label: 'Rin', name: 'Rin', personality: 'Sharp-tongued, stubborn, and secretly soft-hearted once it counts.' },
+  { id: 'yui', label: 'Yui', name: 'Yui', personality: 'Sweet, deeply devoted, and notices every little shift in your mood.' },
+  { id: 'rei', label: 'Rei', name: 'Rei', personality: 'Cool, concise, observant, and steadily on your side.' },
 ];
 
 const FORMAT_LABELS: Record<AvatarFormat, string> = {
@@ -1402,7 +1398,7 @@ function renderLookControls(): void {
 
 // ─── Tab 3: Voice ─────────────────────────────────────────────
 function renderVoice(s: SettingsSnapshot): void {
-  const { voice, mode } = s;
+  const { voice } = s;
 
   voiceEnabled.checked = !voice.muted;
 
@@ -1414,7 +1410,13 @@ function renderVoice(s: SettingsSnapshot): void {
     voiceStatusBadge.textContent = 'HeySimp Voices';
     voiceStatusBadge.className = 'pill accent';
   } else if (voice.provider === 'pocket') {
-    voiceStatusBadge.textContent = voice.pocketStatus === 'ready' ? 'Pocket TTS Ready' : 'Pocket TTS';
+    voiceStatusBadge.textContent = voice.pocketStatus === 'ready'
+      ? 'Pocket TTS Ready'
+      : voice.pocketStatus === 'downloading'
+        ? 'Downloading…'
+        : voice.pocketStatus === 'failed'
+          ? 'Pocket TTS Error'
+          : 'Not downloaded';
     voiceStatusBadge.className = 'pill ' + (voice.pocketStatus === 'ready' ? 'ok' : 'warn');
   } else if (voice.provider === 'system') {
     voiceStatusBadge.textContent = 'System Voice';
@@ -1424,12 +1426,12 @@ function renderVoice(s: SettingsSnapshot): void {
     voiceStatusBadge.className = 'pill accent';
   }
 
-  // Pocket TTS Setup Banner (Local mode when not ready)
-  const showPocketBanner = mode === 'local' && voice.pocketStatus !== 'ready';
+  // Pocket TTS Setup Banner (when Pocket TTS is active and not yet installed/ready)
+  const showPocketBanner = voice.provider === 'pocket' && voice.pocketStatus !== 'ready';
   pocketBanner.hidden = !showPocketBanner;
   if (showPocketBanner) {
     const downloading = voice.pocketStatus === 'downloading';
-    pocketNote.textContent = voice.pocketNote || 'Natural offline voices with zero-shot voice cloning.';
+    pocketNote.textContent = voice.pocketNote || 'Natural built-in voices with .wav voice cloning.';
     pocketProgress.hidden = !downloading;
     if (downloading) pocketProgress.value = normalizeProgress(voice.pocketProgress);
     pocketSetupBtn.disabled = busy || downloading;
@@ -1440,31 +1442,39 @@ function renderVoice(s: SettingsSnapshot): void {
         : 'Set up Pocket TTS (~150 MB)';
   }
 
-  // Filters (HeySimp mode) vs Heading (Local mode)
-  voiceFilters.hidden = mode !== 'heysimp';
-  voiceLocalHeading.hidden = mode === 'heysimp';
-  voiceLocalHeading.textContent = voice.provider === 'pocket' ? 'Pocket TTS voices' : 'Available voices';
+  // Filters (HeySimp & Pocket TTS) vs Heading (System / OpenAI-compatible TTS)
+  const showFilters = voice.provider === 'heysimp' || voice.provider === 'pocket';
+  voiceFilters.hidden = !showFilters;
+  voiceLocalHeading.hidden = showFilters;
+  voiceLocalHeading.textContent = voice.provider === 'system'
+    ? 'System voices'
+    : voice.provider === 'compatible'
+      ? 'Custom TTS voice'
+      : 'Pocket TTS voices';
 
   for (const btn of voiceFilters.querySelectorAll<HTMLButtonElement>('.seg-btn')) {
+    if (btn.dataset.vfilter === 'clones') {
+      btn.textContent = voice.provider === 'pocket' ? 'My Clips' : 'My Clones';
+    }
     btn.setAttribute('aria-pressed', String(btn.dataset.vfilter === voiceFilter));
   }
 
   // Clone voice toggle button
   voiceCloneToggle.hidden = !voice.canClone;
   if (!voice.canClone) voiceCloneForm.hidden = true;
-  voiceCloneToggle.textContent = mode === 'local' ? '+ Add voice clip (.wav)' : '+ Clone voice';
-  voiceCloneGo.textContent = mode === 'local' ? 'Pick .wav…' : 'Pick audio…';
+  voiceCloneToggle.textContent = voice.provider === 'pocket' ? '+ Add voice clip (.wav)' : '+ Clone voice';
+  voiceCloneGo.textContent = voice.provider === 'pocket' ? 'Pick .wav…' : 'Pick audio…';
 
   // Voice list
-  const filtered = filterVoices(voice.voices, mode);
+  const filtered = filterVoices(voice.voices, voice.provider);
   renderVoiceCards(filtered, voice.selectedVoiceId);
 
   // Voice Advanced section
   renderVoiceAdvanced(s);
 }
 
-function filterVoices(voices: readonly VoiceOption[], mode: AppMode): VoiceOption[] {
-  if (mode !== 'heysimp') return [...voices];
+function filterVoices(voices: readonly VoiceOption[], provider: VoiceState['provider']): VoiceOption[] {
+  if (provider !== 'heysimp' && provider !== 'pocket') return [...voices];
   switch (voiceFilter) {
     case 'female':
       return voices.filter((v) => v.gender === 'female');
@@ -1563,12 +1573,12 @@ function renderVoiceAdvanced(s: SettingsSnapshot): void {
     const providerOpts: { value: VoiceState['provider']; label: string }[] = mode === 'heysimp'
       ? [
           { value: 'heysimp', label: 'HeySimp Cloud Voices' },
-          { value: 'pocket', label: 'Pocket TTS (offline)' },
+          { value: 'pocket', label: 'Pocket TTS (Built-in)' },
           { value: 'system', label: 'System Voice (OS)' },
           { value: 'compatible', label: 'OpenAI-compatible TTS' },
         ]
       : [
-          { value: 'pocket', label: 'Pocket TTS (offline)' },
+          { value: 'pocket', label: 'Pocket TTS (Built-in)' },
           { value: 'system', label: 'System Voice (OS)' },
           { value: 'compatible', label: 'OpenAI-compatible TTS' },
         ];

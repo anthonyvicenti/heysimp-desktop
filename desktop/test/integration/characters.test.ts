@@ -37,24 +37,24 @@ function desk(overrides: Partial<CompanionDeps> = {}) {
 
 test('sign-in uses the saved avatar, voice and conversation, including a later change of face on the same character', async () => {
   const { store, companion, view, requests } = desk();
-  const tohru = await addPreset(store, 'tohru');
-  await store.updateProfile({ activeCharacterId: tohru.id });
-  await store.addMessage(tohru.id, { role: 'user', content: 'For Tohru' });
+  const hina = await addPreset(store, 'hina');
+  await store.updateProfile({ activeCharacterId: hina.id });
+  await store.addMessage(hina.id, { role: 'user', content: 'For Hina' });
   await companion.chooseCharacter();
-  assert.equal(view().characterId, tohru.id);
-  assert.equal(view().character, 'Tohru');
-  assert.equal(companion.voice, tohru.voice);
+  assert.equal(view().characterId, hina.id);
+  assert.equal(view().character, 'Hina');
+  assert.equal(companion.voice, hina.voice);
   const model = view().model!;
   assert.match(model, /^app:\/\/stage\/avatar\/.+\/model\.json$/);
   companion.push();
   assert.equal(view().model, model);
   await companion.avatars.serve(new Request(model));
-  assert.deepEqual(requests, ['/v1/pro2d/avatars/tohru/versions']);
-  assert.deepEqual((await companion.history()).map((line) => line.text), ['For Tohru']);
-  await store.setCharacterAvatar(tohru.id, 'alya');
-  await companion.chooseCharacter(tohru.id);
+  assert.deepEqual(requests, ['/v1/pro2d/avatars/hina/versions']);
+  assert.deepEqual((await companion.history()).map((line) => line.text), ['For Hina']);
+  await store.setCharacterAvatar(hina.id, 'ayaka');
+  await companion.chooseCharacter(hina.id);
   assert.equal(view().model, null);
-  assert.equal(view().character, 'Tohru');
+  assert.equal(view().character, 'Hina');
   assert.equal((await companion.avatars.serve(new Request(model))).status, 404);
   companion.stop();
 });
@@ -63,25 +63,25 @@ test('the picker lists custom characters, omits archived presets, and saves a ne
   let resets = 0;
   const { store, companion, view } = desk({ onCharacterChanged: () => resets++ });
   const mine = await store.createCharacter({ name: 'Mine', avatar: 'custom', voice: 'noelle', personality: 'Helpful.' });
-  const archived = await addPreset(store, 'riley');
+  const archived = await addPreset(store, 'rei');
   await store.archiveCharacter(archived.id);
   await store.addMessage(mine.id, { role: 'user', content: 'Private' });
   await companion.chooseCharacter();
   const core = companion.core;
   const choices = await companion.characterChoices();
   assert.ok(choices.some((choice) => choice.id === mine.id));
-  assert.ok(!choices.some((choice) => choice.name === 'Riley'));
-  const picked = choices.find((choice) => choice.name === 'Alya')!;
+  assert.ok(!choices.some((choice) => choice.name === 'Rei'));
+  const picked = choices.find((choice) => choice.name === 'Ayaka')!;
   await companion.chooseCharacter(picked.id);
   const id = view().characterId!;
-  assert.equal(view().character, 'Alya');
+  assert.equal(view().character, 'Ayaka');
   assert.equal(view().model, null);
-  assert.equal(companion.voice, 'meredith');
+  assert.equal(companion.voice, 'noelle');
   assert.equal((await store.getProfile()).activeCharacterId, id);
   assert.deepEqual(await companion.history(), []);
   assert.equal(companion.core, core);
   assert.equal(resets, 1);
-  assert.deepEqual((await companion.characterChoices()).filter((c) => c.name === 'Alya'), [{ id, name: 'Alya' }]);
+  assert.deepEqual((await companion.characterChoices()).filter((c) => c.name === 'Ayaka'), [{ id, name: 'Ayaka' }]);
   await companion.chooseCharacter(mine.id);
   assert.equal(companion.voice, 'noelle');
   assert.ok(view().model);
@@ -92,8 +92,8 @@ test('the picker lists custom characters, omits archived presets, and saves a ne
 
 test('a rejected or unconfirmed profile write keeps the current voice, model and chat intact', async () => {
   const { store, companion, view, notices } = desk();
-  const original = await addPreset(store, 'tohru');
-  const next = await addPreset(store, 'alya');
+  const original = await addPreset(store, 'hina');
+  const next = await addPreset(store, 'ayaka');
   await companion.chooseCharacter(original.id);
   const before = view();
   store.updateProfile = async () => store.getProfile();
@@ -110,8 +110,8 @@ test('a rejected or unconfirmed profile write keeps the current voice, model and
 test('calls and in-flight saves prevent conflicting switches, and a late profile answer cannot restore a signed-out character', async () => {
   let onCall = false;
   const { store, companion, view, notices } = desk({ inCall: () => onCall });
-  const first = await addPreset(store, 'alya');
-  const next = await addPreset(store, 'tohru');
+  const first = await addPreset(store, 'ayaka');
+  const next = await addPreset(store, 'hina');
   await companion.chooseCharacter(first.id);
   onCall = true;
   await companion.chooseCharacter(next.id);
@@ -144,14 +144,14 @@ test('switching discards a late history page and screen description from the pre
     captureScreen: async () => 'picture',
     see: async () => { await gate; return 'Old conversation'; },
   });
-  const first = await addPreset(store, 'alya');
+  const first = await addPreset(store, 'ayaka');
   await store.addMessage(first.id, { role: 'user', content: 'Old message' });
   await companion.chooseCharacter(first.id);
   const recent = store.recentMessages.bind(store);
   store.recentMessages = async (...args) => { await gate; return recent(...args); };
   const history = companion.history();
   const look = companion.look('');
-  await companion.chooseCharacter('preset:tohru');
+  await companion.chooseCharacter('preset:hina');
   release();
   assert.deepEqual(await history, []);
   assert.equal(await look, '');
@@ -221,7 +221,7 @@ test('saved private models follow changes on another device, keep the same stage
     catalog: async () => ({ models: [model], imports: [] }),
     detail: async () => ({ ...model }),
   } });
-  const original = await addPreset(store, 'alya');
+  const original = await addPreset(store, 'ayaka');
   await store.setExpressionsOff(original.id, ['blush']);
   await companion.chooseCharacter(original.id);
   const before = view();
@@ -290,7 +290,7 @@ test('a mapping changed during a slow load is reapplied when the rig can accept 
 
 test('an explicit local selection supersedes a delayed refresh without another catalog lookup', async () => {
   const { store, companion, view } = desk();
-  const character = await addPreset(store, 'alya');
+  const character = await addPreset(store, 'ayaka');
   const model: AvatarDetail = {
     slug: 'u_' + 'f'.repeat(32), format: 'vrm', size: 10, name: 'New face', source: 'uploaded',
     actions: ['apply'], mappingRevision: 0, revision: 'rev',

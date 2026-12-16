@@ -37,16 +37,16 @@ test('StarterCache downloads and caches starter Pro2D bundle with auth only on v
     const url = String(input);
     const auth = new Headers(init?.headers).get('Authorization');
     requests.push({ url, auth });
-    if (url.endsWith('/v1/pro2d/avatars/amber/versions')) {
+    if (url.endsWith('/v1/pro2d/avatars/hina/versions')) {
       assert.equal(auth, 'Bearer test-jwt');
       return Response.json({
-        slug: 'amber',
+        slug: 'hina',
         asset_hash: 'h123',
-        model_path: '/v1/pro2d/bundles/amber/h123/model.json',
+        model_path: '/v1/pro2d/bundles/hina/h123/model.json',
       });
     }
     assert.equal(auth, null, 'Bundle files must never receive Authorization header');
-    if (url.endsWith('/v1/pro2d/bundles/amber/h123/model.json')) {
+    if (url.endsWith('/v1/pro2d/bundles/hina/h123/model.json')) {
       return Response.json({
         meshes: [{ texture: 'face.png', multiView: { textures: ['v6_mv/hair.webp'] } }],
       });
@@ -65,29 +65,48 @@ test('StarterCache downloads and caches starter Pro2D bundle with auth only on v
   });
   t.after(() => cache.close());
 
-  assert.equal(cache.hasStarter('amber'), false);
-  const [r1, r2] = await Promise.all([cache.ensureStarter('amber'), cache.ensureStarter('amber')]);
+  assert.equal(cache.hasStarter('hina'), false);
+  const [r1, r2] = await Promise.all([cache.ensureStarter('hina'), cache.ensureStarter('hina')]);
   assert.equal(r1.cached, true);
   assert.equal(r2.cached, true);
-  assert.equal(cache.hasStarter('amber'), true);
-  assert.deepEqual(cachedSlugs, ['amber']);
+  assert.equal(cache.hasStarter('hina'), true);
+  assert.deepEqual(cachedSlugs, ['hina']);
   assert.equal(requests.filter((r) => r.url.endsWith('/versions')).length, 1);
-  assert.equal(existsSync(path.join(dir, 'amber', 'model.json')), true);
-  assert.deepEqual(new Uint8Array(readFileSync(path.join(dir, 'amber', 'layers', 'face.png'))), Uint8Array.of(137, 80, 78, 71));
-  assert.deepEqual(new Uint8Array(readFileSync(path.join(dir, 'amber', 'layers', 'v6_mv', 'hair.webp'))), Uint8Array.of(82, 73, 70, 70));
+  assert.equal(existsSync(path.join(dir, 'hina', 'model.json')), true);
+  assert.deepEqual(new Uint8Array(readFileSync(path.join(dir, 'hina', 'layers', 'face.png'))), Uint8Array.of(137, 80, 78, 71));
+  assert.deepEqual(new Uint8Array(readFileSync(path.join(dir, 'hina', 'layers', 'v6_mv', 'hair.webp'))), Uint8Array.of(82, 73, 70, 70));
 });
 
-test('StarterCache returns auth_required on 401 without leaving partial folders', async (t) => {
+test('StarterCache returns auth_required on 401 for non-builtin starters and falls back to public avatar-stage.html for ayaka', async (t) => {
   const dir = makeTemp(t);
+  const facePng = Uint8Array.of(137, 80, 78, 71);
+  const stageHtml = `<!doctype html><html><body><script type="application/json" id="builtin-character">${JSON.stringify({
+    model: { name: 'ayaka_pro2d', meshes: [{ texture: 'face.png' }] },
+    textures: { 'face.png': `data:image/png;base64,${Buffer.from(facePng).toString('base64')}` },
+  })}</script></body></html>`;
+
   const cache = new StarterCache({
     startersDir: dir,
     workerUrl: 'https://worker.example.test',
+    webUrl: 'https://app.example.test',
     getToken: async () => null,
-    fetchFile: async () => new Response('unauthorized', { status: 401 }),
+    fetchFile: async (input) => {
+      const url = String(input);
+      if (url === 'https://app.example.test/avatar-stage.html') {
+        return new Response(stageHtml, { status: 200, headers: { 'content-type': 'text/html' } });
+      }
+      return new Response('unauthorized', { status: 401 });
+    },
   });
   t.after(() => cache.close());
 
-  const res = await cache.ensureStarter('tohru');
-  assert.deepEqual(res, { cached: false, reason: 'auth_required' });
-  assert.equal(cache.hasStarter('tohru'), false);
+  const hina = await cache.ensureStarter('hina');
+  assert.deepEqual(hina, { cached: false, reason: 'auth_required' });
+  assert.equal(cache.hasStarter('hina'), false);
+
+  const ayaka = await cache.ensureStarter('ayaka');
+  assert.equal(ayaka.cached, true);
+  assert.equal(cache.hasStarter('ayaka'), true);
+  assert.equal(existsSync(path.join(dir, 'ayaka', 'model.json')), true);
+  assert.deepEqual(new Uint8Array(readFileSync(path.join(dir, 'ayaka', 'layers', 'face.png'))), facePng);
 });

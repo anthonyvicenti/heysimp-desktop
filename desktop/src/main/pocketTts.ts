@@ -29,6 +29,7 @@ export interface PocketVoiceInfo {
   id: string;
   name: string;
   kind: 'preset' | 'custom';
+  gender?: 'female' | 'male';
   description: string;
   filePath?: string;
 }
@@ -82,12 +83,18 @@ export interface PocketTtsPorts {
   loadTts?: (config: object) => Promise<PocketTtsEngine>;
   readWave?: (file: string) => { samples: Float32Array; sampleRate: number };
   extractTarBz2?: (archive: string, dest: string) => Promise<void>;
+  /** Override base URL for preset reference WAV downloads (tests / mirrors). */
+  presetVoicesBaseUrl?: string;
+  /** Explicitly enable/disable auto-downloading official Kyutai preset WAVs on demand. */
+  downloadPresets?: boolean;
 }
 
 export interface PocketSpeakOptions {
   voiceId?: string;
   speed?: number;
   signal?: AbortSignal;
+  /** When true, fail with a clear error instead of falling back to another speaker if a preset sample cannot be fetched. */
+  requirePresetSample?: boolean;
   onChunk?: (wavBase64: string, progress: number) => void;
 }
 
@@ -95,6 +102,9 @@ const RELEASE_NAME = 'sherpa-onnx-pocket-tts-int8-2026-01-26';
 const MODEL_FOLDER_NAME = 'pocket-tts-int8';
 export const DEFAULT_POCKET_TTS_URL =
   `https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/${RELEASE_NAME}.tar.bz2`;
+export const DEFAULT_POCKET_VOICES_BASE_URL =
+  'https://huggingface.co/kyutai/tts-voices/resolve/main/';
+export const DEFAULT_POCKET_VOICE_ID = 'alba';
 
 const MAX_DOWNLOAD_BYTES = 300 * 1024 * 1024; // 300 MB safety cap
 const MAX_VOICE_WAV_BYTES = 15 * 1024 * 1024; // 15 MB clip cap
@@ -106,55 +116,128 @@ const DEFAULT_OUTPUT_SAMPLE_RATE = 24_000;
 const MAX_SPEAK_CHARS = 4_000;
 const MAX_VOICE_NAME_CHARS = 40;
 const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+const PRESET_DOWNLOAD_TIMEOUT_MS = 30_000;
 
 const SAFE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
+interface PresetVoiceSpec extends PocketVoiceInfo {
+  readonly sampleRelPath: string;
+}
+
 /**
- * Starter preset voices matching the 5 default girls plus the `'default'`
- * fallback voice (`Nova`).
+ * Official Kyutai Pocket TTS preset voices from `kyutai/tts-voices`
+ * (CC BY 4.0 and CC0 clips only — each voice has its own distinct reference `.wav`
+ * downloaded and cached once under `local/voices/presets/<id>.wav`).
  */
-export const DEFAULT_POCKET_VOICES: readonly PocketVoiceInfo[] = Object.freeze([
-  Object.freeze<PocketVoiceInfo>({
-    id: 'default',
-    name: 'Nova',
+const PRESET_VOICE_SPECS: readonly PresetVoiceSpec[] = Object.freeze([
+  Object.freeze<PresetVoiceSpec>({
+    id: 'alba',
+    name: 'Alba',
     kind: 'preset',
-    description: 'Warm, curious, and natural everyday voice.',
+    gender: 'female',
+    description: 'Warm, natural casual voice (Kyutai default)',
+    sampleRelPath: 'alba-mackenna/casual.wav',
   }),
-  Object.freeze<PocketVoiceInfo>({
-    id: 'alya',
-    name: 'Alya',
+  Object.freeze<PresetVoiceSpec>({
+    id: 'eve',
+    name: 'Eve',
     kind: 'preset',
-    description: 'Poised, crisp, and quietly gentle voice.',
+    gender: 'female',
+    description: 'American woman, bright and clear',
+    sampleRelPath: 'vctk/p361_023_enhanced.wav',
   }),
-  Object.freeze<PocketVoiceInfo>({
-    id: 'amber',
-    name: 'Amber',
+  Object.freeze<PresetVoiceSpec>({
+    id: 'mary',
+    name: 'Mary',
     kind: 'preset',
-    description: 'Bright, upbeat, and enthusiastic voice.',
+    gender: 'female',
+    description: 'American woman, relaxed and friendly',
+    sampleRelPath: 'vctk/p333_023_enhanced.wav',
   }),
-  Object.freeze<PocketVoiceInfo>({
-    id: 'maomao',
-    name: 'Maomao',
+  Object.freeze<PresetVoiceSpec>({
+    id: 'jane',
+    name: 'Jane',
     kind: 'preset',
-    description: 'Calm, dry, and quietly sharp voice.',
+    gender: 'female',
+    description: 'American woman, crisp and expressive',
+    sampleRelPath: 'vctk/p339_023_enhanced.wav',
   }),
-  Object.freeze<PocketVoiceInfo>({
-    id: 'tohru',
-    name: 'Tohru',
+  Object.freeze<PresetVoiceSpec>({
+    id: 'azelma',
+    name: 'Azelma',
     kind: 'preset',
-    description: 'Cheerful, expressive, and warm voice.',
+    gender: 'female',
+    description: 'Canadian woman, warm and steady',
+    sampleRelPath: 'vctk/p303_023_enhanced.wav',
   }),
-  Object.freeze<PocketVoiceInfo>({
-    id: 'ryuko',
-    name: 'Ryuko',
+  Object.freeze<PresetVoiceSpec>({
+    id: 'fantine',
+    name: 'Fantine',
     kind: 'preset',
-    description: 'Direct, bold, and energetic voice.',
+    gender: 'female',
+    description: 'British woman, poised and gentle',
+    sampleRelPath: 'vctk/p244_023_enhanced.wav',
+  }),
+  Object.freeze<PresetVoiceSpec>({
+    id: 'eponine',
+    name: 'Eponine',
+    kind: 'preset',
+    gender: 'female',
+    description: 'Scottish woman, clear and lively',
+    sampleRelPath: 'vctk/p262_023_enhanced.wav',
+  }),
+  Object.freeze<PresetVoiceSpec>({
+    id: 'anna',
+    name: 'Anna',
+    kind: 'preset',
+    gender: 'female',
+    description: 'British woman, soft and calm',
+    sampleRelPath: 'vctk/p228_023_enhanced.wav',
+  }),
+  Object.freeze<PresetVoiceSpec>({
+    id: 'marius',
+    name: 'Marius',
+    kind: 'preset',
+    gender: 'male',
+    description: 'Natural man, warm and conversational',
+    sampleRelPath: 'voice-donations/Selfie.wav',
+  }),
+  Object.freeze<PresetVoiceSpec>({
+    id: 'javert',
+    name: 'Javert',
+    kind: 'preset',
+    gender: 'male',
+    description: 'Deep man, calm and composed',
+    sampleRelPath: 'voice-donations/Butter.wav',
+  }),
+  Object.freeze<PresetVoiceSpec>({
+    id: 'michael',
+    name: 'Michael',
+    kind: 'preset',
+    gender: 'male',
+    description: 'American man, clear and upbeat',
+    sampleRelPath: 'vctk/p360_023_enhanced.wav',
+  }),
+  Object.freeze<PresetVoiceSpec>({
+    id: 'charles',
+    name: 'Charles',
+    kind: 'preset',
+    gender: 'male',
+    description: 'British man, measured and articulate',
+    sampleRelPath: 'vctk/p254_023_enhanced.wav',
   }),
 ]);
 
-const PRESET_VOICE_IDS = new Set<string>(DEFAULT_POCKET_VOICES.map((v) => v.id));
+export const DEFAULT_POCKET_VOICES: readonly PocketVoiceInfo[] = Object.freeze(
+  PRESET_VOICE_SPECS.map(({ id, name, kind, gender, description }) =>
+    Object.freeze<PocketVoiceInfo>({ id, name, kind, gender, description }),
+  ),
+);
+
+const PRESET_VOICE_BY_ID = new Map<string, PresetVoiceSpec>(PRESET_VOICE_SPECS.map((v) => [v.id, v]));
+const PRESET_VOICE_IDS = new Set<string>([...PRESET_VOICE_BY_ID.keys(), 'default']);
 
 interface ResolvedModelFiles {
   lmFlow: string;
@@ -653,6 +736,9 @@ export class PocketTts {
   private speakTail: Promise<void> = Promise.resolve();
   private voiceStoreTail: Promise<void> = Promise.resolve();
   private readonly waveCache = new Map<string, CachedWave>();
+  private readonly presetDownloads = new Map<string, Promise<string | undefined>>();
+  private readonly presetBaseUrl: string;
+  private readonly shouldDownloadPresets: boolean;
 
   constructor(modelsRoot: string, voicesDir: string, bundledDir?: string, ports: PocketTtsPorts = {}) {
     this.modelsRoot = modelsRoot;
@@ -663,6 +749,12 @@ export class PocketTts {
     this.customMetaPath = join(this.customVoicesDir, 'voices.json');
     this.bundledDir = bundledDir;
     this.ports = ports;
+    const base = (ports.presetVoicesBaseUrl ?? DEFAULT_POCKET_VOICES_BASE_URL).trim();
+    this.presetBaseUrl = base ? (base.endsWith('/') ? base : `${base}/`) : '';
+    // Auto-download official Kyutai reference WAVs in production and whenever a
+    // custom `request` port is supplied; stay offline in unit tests that stub
+    // only `loadTts` without mocking network requests.
+    this.shouldDownloadPresets = ports.downloadPresets ?? (Boolean(ports.request) || !ports.loadTts);
   }
 
   get ready(): boolean {
@@ -684,14 +776,6 @@ export class PocketTts {
         modelDir,
       };
     }
-    if (this.statusState === 'failed') {
-      return {
-        status: 'failed',
-        progress: this.statusProgress,
-        note: this.statusNote || 'Pocket TTS preparation failed.',
-        modelDir,
-      };
-    }
     if (this.ready) {
       return {
         status: 'ready',
@@ -701,10 +785,26 @@ export class PocketTts {
       };
     }
     if (this.isInstalled()) {
+      if (this.statusState === 'failed') {
+        return {
+          status: 'failed',
+          progress: 0,
+          note: this.statusNote || 'Pocket TTS failed to load.',
+          modelDir,
+        };
+      }
       return {
         status: 'ready',
         progress: 1,
-        note: 'Pocket TTS installed.',
+        note: 'Pocket TTS ready.',
+        modelDir,
+      };
+    }
+    if (this.statusState === 'failed') {
+      return {
+        status: 'failed',
+        progress: this.statusProgress,
+        note: this.statusNote || 'Pocket TTS preparation failed.',
         modelDir,
       };
     }
@@ -947,7 +1047,11 @@ export class PocketTts {
         throw new Error('Pocket TTS engine is not loaded.');
       }
 
-      const reference = await this.resolveReferenceWave(requestedVoiceId || 'default', active);
+      const reference = await this.resolveReferenceWave(
+        requestedVoiceId || DEFAULT_POCKET_VOICE_ID,
+        active,
+        options.requirePresetSample === true,
+      );
       active.throwIfAborted();
 
       let chunkError: unknown;
@@ -1125,6 +1229,12 @@ export class PocketTts {
       this.statusProgress = 1;
       this.statusNote = 'Pocket TTS ready.';
       this.emitProgress(1, 'Pocket TTS ready.');
+
+      // Best-effort warm-up of the default official voice sample (~936 KB) so
+      // the very first spoken reply already uses Alba's real reference voice.
+      if (this.shouldDownloadPresets && !this.findPresetVoicePath(DEFAULT_POCKET_VOICE_ID)) {
+        void this.ensurePresetVoice(DEFAULT_POCKET_VOICE_ID, signal).catch(() => undefined);
+      }
     } catch (err) {
       if (isAbortError(err, signal)) {
         if (this.statusState === 'downloading') {
@@ -1266,6 +1376,88 @@ export class PocketTts {
     return null;
   }
 
+  /**
+   * Ensures an official Kyutai Pocket TTS preset reference `.wav` is cached on
+   * local disk under `voicesDir/presets/<id>.wav`. Returns the local file path,
+   * or `undefined` if unknown or unreachable while offline.
+   */
+  async ensurePresetVoice(presetId: string, signal?: AbortSignal): Promise<string | undefined> {
+    const normalized = presetId.trim().toLowerCase();
+    const id = !normalized || normalized === 'default' ? DEFAULT_POCKET_VOICE_ID : normalized;
+    const spec = PRESET_VOICE_BY_ID.get(id);
+    if (!spec) return undefined;
+
+    const existing = this.findPresetVoicePath(id);
+    if (existing) return existing;
+    if (!this.shouldDownloadPresets || !this.presetBaseUrl) return undefined;
+
+    const active = this.combineSignal(signal);
+    active.throwIfAborted();
+
+    let inflight = this.presetDownloads.get(id);
+    if (!inflight) {
+      inflight = this.downloadPresetVoice(spec, this.session.signal).finally(() => {
+        if (this.presetDownloads.get(id) === inflight) {
+          this.presetDownloads.delete(id);
+        }
+      });
+      inflight.catch(() => {});
+      this.presetDownloads.set(id, inflight);
+    }
+
+    return raceAbort(inflight, active);
+  }
+
+  private async downloadPresetVoice(spec: PresetVoiceSpec, signal: AbortSignal): Promise<string | undefined> {
+    let parsed: URL;
+    try {
+      parsed = new URL(spec.sampleRelPath, this.presetBaseUrl);
+    } catch {
+      return undefined;
+    }
+    const isHttps = parsed.protocol === 'https:';
+    const isLoopbackHttp =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]');
+    if (!isHttps && !isLoopbackHttp) return undefined;
+
+    const requestFn = this.ports.request ?? fetch;
+    const fetchSignal = AbortSignal.any([signal, AbortSignal.timeout(PRESET_DOWNLOAD_TIMEOUT_MS)]);
+    const response = await raceAbort(
+      requestFn(parsed.toString(), { signal: fetchSignal, credentials: 'omit' }),
+      signal,
+    );
+    if (!response.ok) return undefined;
+
+    const rawLength = response.headers.get('content-length');
+    const expectedLength = rawLength ? Number(rawLength) : 0;
+    if (Number.isFinite(expectedLength) && expectedLength > MAX_VOICE_WAV_BYTES) {
+      await response.body?.cancel().catch(() => {});
+      return undefined;
+    }
+
+    const bytes = Buffer.from(await raceAbort(response.arrayBuffer(), signal));
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_VOICE_WAV_BYTES) return undefined;
+
+    // Validate WAV header, format, sample rate, and clip duration before saving.
+    parseWavMono(bytes);
+
+    await mkdir(this.presetsVoicesDir, { recursive: true, mode: 0o700 });
+    const destPath = ensureInsideDir(this.presetsVoicesDir, join(this.presetsVoicesDir, `${spec.id}.wav`));
+    const tempPath = `${destPath}.tmp-${randomUUID()}`;
+    try {
+      await writeFile(tempPath, bytes, { mode: 0o600 });
+      await chmod(tempPath, 0o600).catch(() => {});
+      await rename(tempPath, destPath);
+    } catch (err) {
+      await unlink(tempPath).catch(() => {});
+      throw err;
+    }
+
+    this.waveCache.delete(destPath);
+    return destPath;
+  }
+
   private findPresetVoicePath(presetId: string): string | undefined {
     const modelDir = this.activeModelDir();
     const candidates: string[] = [
@@ -1287,7 +1479,7 @@ export class PocketTts {
     );
 
     if (presetId === 'default') {
-      const defaultNames = ['nova.wav', 'bria.wav', 'en.wav'];
+      const defaultNames = ['alba.wav', 'bria.wav', 'en.wav'];
       for (const fileName of defaultNames) {
         candidates.push(join(this.presetsVoicesDir, fileName));
         if (this.bundledDir) candidates.push(join(this.bundledDir, fileName));
@@ -1334,28 +1526,54 @@ export class PocketTts {
   private async resolveReferenceWave(
     voiceId: string,
     signal: AbortSignal,
+    requirePresetSample = false,
   ): Promise<{ wave: { samples: Float32Array; sampleRate: number }; syntheticFallback: boolean }> {
+    const requested = voiceId.trim().toLowerCase() || DEFAULT_POCKET_VOICE_ID;
     let wavPath: string | undefined;
 
     // 1. Custom voice lookup (when not a built-in preset).
-    if (!PRESET_VOICE_IDS.has(voiceId)) {
-      const customPath = ensureInsideDir(this.customVoicesDir, join(this.customVoicesDir, `${voiceId}.wav`));
+    if (!PRESET_VOICE_IDS.has(requested)) {
+      const customPath = ensureInsideDir(this.customVoicesDir, join(this.customVoicesDir, `${requested}.wav`));
       if (isRegularFileSync(customPath)) {
         wavPath = customPath;
       }
     }
 
-    // 2. Preset voice lookup.
-    if (!wavPath && PRESET_VOICE_IDS.has(voiceId)) {
-      wavPath = this.findPresetVoicePath(voiceId);
+    // 2. Named official preset voice lookup (check disk first, then cache from Kyutai if missing).
+    const directSpec = PRESET_VOICE_BY_ID.get(requested);
+    if (!wavPath && directSpec) {
+      wavPath = this.findPresetVoicePath(directSpec.id);
+      if (!wavPath && this.shouldDownloadPresets) {
+        try {
+          wavPath = await this.ensurePresetVoice(directSpec.id, signal);
+        } catch (err) {
+          if (isAbortError(err, signal)) throw abortError(signal);
+        }
+      }
+      if (!wavPath && requirePresetSample) {
+        throw new Error(
+          `Could not download the ${directSpec.name} voice sample. Check your internet connection or import a .wav clip.`,
+        );
+      }
     }
 
-    // 3. Fallback to `'default'` preset or bundled model `.wav`.
-    if (!wavPath && voiceId !== 'default') {
-      wavPath = this.findPresetVoicePath('default');
+    // 3. Explicit `'default'` or legacy voice IDs (e.g. saved character voice names).
+    if (!wavPath && !directSpec) {
+      wavPath = this.findPresetVoicePath(requested);
+      if (!wavPath && this.shouldDownloadPresets) {
+        try {
+          wavPath = await this.ensurePresetVoice(DEFAULT_POCKET_VOICE_ID, signal);
+        } catch (err) {
+          if (isAbortError(err, signal)) throw abortError(signal);
+        }
+      }
     }
+
+    // 4. Offline fallback to default Kyutai sample or bundled model `.wav`.
     if (!wavPath) {
-      wavPath = this.findBundledModelFallbackWav();
+      wavPath = this.findPresetVoicePath(DEFAULT_POCKET_VOICE_ID)
+        ?? this.findPresetVoicePath('default')
+        ?? this.findBundledModelFallbackWav();
     }
 
     if (!wavPath) {

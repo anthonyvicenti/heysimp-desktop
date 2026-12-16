@@ -70,41 +70,41 @@ function setup(
   return { folder, open, views, writings, said, spoken, prompts };
 }
 
-test('seeds all 5 starter bodies and 9 presets with Alya active by default', (t) => {
+test('seeds all 5 starter bodies and presets with Ayaka active by default', (t) => {
   assert.deepEqual(
     STARTER_BODIES.map((b) => b.slug),
-    ['alya', 'amber', 'maomao', 'tohru', 'ryuko'],
+    ['ayaka', 'hina', 'rin', 'yui', 'rei'],
   );
   assert.equal(STARTER_BODIES[0]?.builtin, true);
   assert.ok(STARTER_BODIES.slice(1).every((b) => b.builtin === false));
-  for (const slug of ['alya', 'amber', 'maomao', 'tohru', 'ryuko']) {
+  for (const slug of ['ayaka', 'hina', 'rin', 'yui', 'rei']) {
     assert.equal(isStarterBody(slug), true);
   }
-  for (const slug of ['nova', 'luna', 'u_1234', '']) {
+  for (const slug of ['alya', 'amber', 'nova', 'u_1234', '']) {
     assert.equal(isStarterBody(slug), false);
   }
 
   const seeded = defaultLocalCharacters('2026-12-16T00:00:00.000Z');
-  assert.equal(seeded.length, 9);
-  assert.equal(seeded[0]?.id, 'alya');
+  assert.equal(seeded.length, 5);
+  assert.equal(seeded[0]?.id, 'ayaka');
   assert.deepEqual(
     seeded.map((c) => c.id),
-    ['alya', 'amber', 'maomao', 'tohru', 'ryuko', 'nova', 'luna', 'sage', 'riley'],
+    ['ayaka', 'hina', 'rin', 'yui', 'rei'],
   );
 
   const { open } = setup(t);
   const companion = open();
-  assert.equal(companion.characterId, 'alya');
-  assert.equal(companion.characterName, 'Alya');
-  assert.equal(companion.activeCharacter.avatar, 'alya');
+  assert.equal(companion.characterId, 'ayaka');
+  assert.equal(companion.characterName, 'Ayaka');
+  assert.equal(companion.activeCharacter.avatar, 'ayaka');
   assert.equal(companion.view().signedIn, true);
   assert.equal(companion.view().model, null);
   assert.equal(companion.view().busy, false);
 
   // Switching to a starter without an extracted Pro2D folder on disk stays on built-in stage (null).
-  companion.chooseCharacter('amber');
-  assert.equal(companion.characterId, 'amber');
-  assert.equal(companion.activeCharacter.avatar, 'amber');
+  companion.chooseCharacter('hina');
+  assert.equal(companion.characterId, 'hina');
+  assert.equal(companion.activeCharacter.avatar, 'hina');
   assert.equal(companion.view().model, null);
   assert.equal(companion.view().error, '');
 });
@@ -112,11 +112,11 @@ test('seeds all 5 starter bodies and 9 presets with Alya active by default', (t)
 test('serves extracted local starter Pro2D folders safely and blocks path traversal', async (t) => {
   const root = makeTempDir(t, 'heysimp-starters-');
   const startersDir = path.join(root, 'starters');
-  const amberDir = path.join(startersDir, 'amber');
-  const subDir = path.join(amberDir, 'layers', 'v6_mv');
+  const hinaDir = path.join(startersDir, 'hina');
+  const subDir = path.join(hinaDir, 'layers', 'v6_mv');
   mkdirSync(subDir, { recursive: true });
-  writeFileSync(path.join(amberDir, 'model.json'), JSON.stringify({ name: 'Amber', version: 1 }));
-  writeFileSync(path.join(amberDir, 'layers', 'face.png'), Uint8Array.of(137, 80, 78, 71));
+  writeFileSync(path.join(hinaDir, 'model.json'), JSON.stringify({ name: 'Hina', version: 1 }));
+  writeFileSync(path.join(hinaDir, 'layers', 'face.png'), Uint8Array.of(137, 80, 78, 71));
   writeFileSync(path.join(subDir, 'hair.webp'), Uint8Array.of(82, 73, 70, 70));
   writeFileSync(path.join(startersDir, 'secret.txt'), 'private');
 
@@ -124,7 +124,7 @@ test('serves extracted local starter Pro2D folders safely and blocks path traver
   const companion = open();
   assert.equal(companion.view().model, null);
 
-  companion.chooseCharacter('amber');
+  companion.chooseCharacter('hina');
   const modelUrl = companion.view().model;
   assert.ok(modelUrl);
   assert.match(modelUrl, /^app:\/\/stage\/avatar\/[a-f0-9-]+\/model\.json$/);
@@ -136,7 +136,7 @@ test('serves extracted local starter Pro2D folders safely and blocks path traver
   assert.equal(modelRes.status, 200);
   assert.equal(modelRes.headers.get('Content-Type'), 'application/json');
   assert.equal(modelRes.headers.get('Cache-Control'), 'private, no-store');
-  assert.deepEqual(await modelRes.json(), { name: 'Amber', version: 1 });
+  assert.deepEqual(await modelRes.json(), { name: 'Hina', version: 1 });
 
   const pngRes = await companion.avatars.serve(new Request(new URL('layers/face.png?v=abc', modelUrl)));
   assert.equal(pngRes.status, 200);
@@ -178,13 +178,13 @@ test('creates, switches, edits, archives local characters and persists across re
   const created = first.createCharacter({
     name: 'Kira',
     personality: renderPersona(studio),
-    avatar: 'tohru',
-    voice: 'sabrina',
+    avatar: 'yui',
+    voice: 'eve',
     studio,
   });
   assert.equal(created.name, 'Kira');
-  assert.equal(created.avatar, 'tohru');
-  assert.equal(created.voice, 'sabrina');
+  assert.equal(created.avatar, 'yui');
+  assert.equal(created.voice, 'eve');
   assert.deepEqual(created.studio, studio);
 
   first.chooseCharacter(created.id);
@@ -201,9 +201,9 @@ test('creates, switches, edits, archives local characters and persists across re
   assert.equal(first.characterName, 'Kira Noir');
   assert.equal(first.characterPersona.speakingStyle, 'Crisp, dry one-liners.');
 
-  // Archiving the active character switches back to Alya.
+  // Archiving the active character switches back to Ayaka.
   first.archiveCharacter(created.id, true);
-  assert.equal(first.characterId, 'alya');
+  assert.equal(first.characterId, 'ayaka');
   assert.equal(first.listCharacters().some((c) => c.id === created.id), false);
   assert.equal(first.listCharacters(true).find((c) => c.id === created.id)?.archived, true);
   assert.throws(() => first.chooseCharacter(created.id));
@@ -211,24 +211,24 @@ test('creates, switches, edits, archives local characters and persists across re
   // Unarchive and select again, then archive a different preset to verify persistence of both.
   first.archiveCharacter(created.id, false);
   first.chooseCharacter(created.id);
-  first.archiveCharacter('riley', true);
+  first.archiveCharacter('rei', true);
   first.close();
 
   const reopened = open();
   assert.equal(reopened.characterId, created.id);
   assert.equal(reopened.characterName, 'Kira Noir');
   assert.equal(reopened.activeCharacter.tagline, 'Midnight sleuth');
-  assert.equal(reopened.activeCharacter.avatar, 'tohru');
+  assert.equal(reopened.activeCharacter.avatar, 'yui');
   assert.deepEqual(reopened.activeCharacter.studio, studio);
-  assert.equal(reopened.listCharacters().some((c) => c.id === 'riley'), false);
-  assert.equal(reopened.listCharacters(true).find((c) => c.id === 'riley')?.archived, true);
+  assert.equal(reopened.listCharacters().some((c) => c.id === 'rei'), false);
+  assert.equal(reopened.listCharacters(true).find((c) => c.id === 'rei')?.archived, true);
 
   // Refuses to archive the last remaining active character.
   for (const c of reopened.listCharacters()) {
-    if (c.id !== 'alya') reopened.archiveCharacter(c.id, true);
+    if (c.id !== 'ayaka') reopened.archiveCharacter(c.id, true);
   }
   assert.equal(reopened.listCharacters().length, 1);
-  assert.throws(() => reopened.archiveCharacter('alya', true));
+  assert.throws(() => reopened.archiveCharacter('ayaka', true));
 });
 
 test('imports .vrm and .zip local models, serves via selectLocalPackage, renames, and retires wearers on delete', async (t) => {
@@ -262,10 +262,10 @@ test('imports .vrm and .zip local models, serves via selectLocalPackage, renames
   assert.equal(zip.size, zipBytes.byteLength);
   assert.equal(companion.listModels().length, 2);
 
-  // Wear the imported VRM on Alya (active) and on Amber (archived) to test retirement of both.
-  companion.updateCharacter('alya', { avatar: vrm.slug });
-  companion.updateCharacter('amber', { avatar: vrm.slug });
-  companion.archiveCharacter('amber', true);
+  // Wear the imported VRM on Ayaka (active) and on Hina (archived) to test retirement of both.
+  companion.updateCharacter('ayaka', { avatar: vrm.slug });
+  companion.updateCharacter('hina', { avatar: vrm.slug });
+  companion.archiveCharacter('hina', true);
 
   const view = companion.view();
   assert.ok(view.model);
@@ -321,15 +321,15 @@ test('imports .vrm and .zip local models, serves via selectLocalPackage, renames
   assert.equal(reopened.activeCharacter.avatar, vrm.slug);
   assert.match(reopened.view().model ?? '', /^app:\/\/stage\/avatar\/[a-f0-9-]+\/package$/);
 
-  // Deleting retires both active and archived wearers back to Alya and removes file from disk.
+  // Deleting retires both active and archived wearers back to Ayaka and removes file from disk.
   assert.equal(reopened.deleteModel('nonexistent'), false);
   assert.equal(reopened.deleteModel(vrm.slug), true);
   assert.equal(existsSync(storedFile), false);
   assert.equal(reopened.listModels().some((m) => m.slug === vrm.slug), false);
-  assert.equal(reopened.activeCharacter.avatar, 'alya');
+  assert.equal(reopened.activeCharacter.avatar, 'ayaka');
   assert.equal(reopened.view().model, null);
   assert.equal(reopened.view().asset, undefined);
-  assert.equal(reopened.listCharacters(true).find((c) => c.id === 'amber')?.avatar, 'alya');
+  assert.equal(reopened.listCharacters(true).find((c) => c.id === 'hina')?.avatar, 'ayaka');
 
   // Importing .pro2d archives and unpacked Pro2D folders (`model.json` + layers) both work and serve cleanly.
   const pro2dFile = path.join(drop, 'Sakura.pro2d');
@@ -347,7 +347,7 @@ test('imports .vrm and .zip local models, serves via selectLocalPackage, renames
   assert.equal(folderRec.storage, 'folder');
   assert.equal(folderRec.name, 'Mika 2D');
 
-  reopened.updateCharacter('alya', { avatar: folderRec.slug });
+  reopened.updateCharacter('ayaka', { avatar: folderRec.slug });
   const folderUrl = reopened.view().model;
   assert.ok(folderUrl);
   assert.match(folderUrl, /^app:\/\/stage\/avatar\/[a-f0-9-]+\/model\.json$/);
@@ -360,21 +360,21 @@ test('say() streams deltas, saves persistent paginated history, speaks audio, an
   const { open, views, writings, said, spoken, prompts } = setup(t);
   const companion = open();
 
-  await companion.say('Hey Alya!');
+  await companion.say('Hey Ayaka!');
 
   assert.deepEqual(writings, ['Hello ', 'Hello there!']);
   assert.equal(said.length, 1);
   assert.equal(said[0]?.text, 'Hello there!');
   assert.equal(said[0]?.emotion, 'happy');
-  assert.equal(said[0]?.audio, Buffer.from('audio:meredith:Hello there!').toString('base64'));
-  assert.deepEqual(spoken, [{ text: 'Hello there!', voice: 'meredith' }]);
+  assert.equal(said[0]?.audio, Buffer.from('audio:alba:Hello there!').toString('base64'));
+  assert.deepEqual(spoken, [{ text: 'Hello there!', voice: 'alba' }]);
   assert.equal(views.some((v) => v.busy), true);
   assert.equal(views.at(-1)?.busy, false);
 
   const history1 = companion.history();
   assert.equal(history1.length, 2);
   assert.equal(history1[0]?.who, 'you');
-  assert.equal(history1[0]?.text, 'Hey Alya!');
+  assert.equal(history1[0]?.text, 'Hey Ayaka!');
   assert.equal(history1[1]?.who, 'her');
   assert.equal(history1[1]?.text, 'Hello there!');
 
@@ -384,7 +384,7 @@ test('say() streams deltas, saves persistent paginated history, speaks audio, an
   assert.equal(prompts[1]?.[0]?.role, 'system');
   assert.deepEqual(
     prompts[1]?.slice(1).map((m) => `${m.role}:${m.content}`),
-    ['user:Hey Alya!', 'assistant:Hello there!', 'user:How are you?'],
+    ['user:Hey Ayaka!', 'assistant:Hello there!', 'user:How are you?'],
   );
 
   // Pagination: latest 2 lines, then older 2 lines before them.
@@ -393,7 +393,7 @@ test('say() streams deltas, saves persistent paginated history, speaks audio, an
   assert.equal(latest[0]?.text, 'How are you?');
   const older = companion.history(latest[0]?.id, 2);
   assert.equal(older.length, 2);
-  assert.equal(older[0]?.text, 'Hey Alya!');
+  assert.equal(older[0]?.text, 'Hey Ayaka!');
   assert.equal(older[1]?.text, 'Hello there!');
   companion.close();
 

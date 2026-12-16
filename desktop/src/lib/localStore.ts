@@ -8,22 +8,23 @@ import { AVATAR_LIMITS } from '../../../engine/core/contract/avatars.ts';
 import type { Look, StudioDraft } from './studio';
 
 export interface StarterBody {
-  readonly slug: 'alya' | 'amber' | 'maomao' | 'tohru' | 'ryuko';
+  readonly slug: 'ayaka' | 'hina' | 'rin' | 'yui' | 'rei';
   readonly name: string;
   readonly look: Look;
   readonly tagline: string;
   readonly builtin: boolean;
+  readonly pocketVoice: string;
 }
 
 export const STARTER_BODIES: readonly StarterBody[] = [
-  { slug: 'alya', name: 'Alya', look: 'Nova', tagline: 'Poised and proud, silver-haired starter', builtin: true },
-  { slug: 'amber', name: 'Amber', look: 'Riley', tagline: 'Bright, energetic, warm copper palette', builtin: false },
-  { slug: 'maomao', name: 'Maomao', look: 'Sage', tagline: 'Calm, sharp, deep teal palette', builtin: false },
-  { slug: 'tohru', name: 'Tohru', look: 'Riley', tagline: 'Cheerful, devoted, vibrant warm palette', builtin: false },
-  { slug: 'ryuko', name: 'Ryuko', look: 'Luna', tagline: 'Bold, loyal, dark violet palette', builtin: false },
+  { slug: 'ayaka', name: 'Ayaka', look: 'Nova', tagline: 'Warm, unhurried, and quietly looks out for you', builtin: true, pocketVoice: 'alba' },
+  { slug: 'hina', name: 'Hina', look: 'Riley', tagline: 'Full of spark, loud about what she loves', builtin: false, pocketVoice: 'eve' },
+  { slug: 'rin', name: 'Rin', look: 'Sage', tagline: 'Talks tough, acts unfazed, cares more than she admits', builtin: false, pocketVoice: 'jane' },
+  { slug: 'yui', name: 'Yui', look: 'Luna', tagline: 'Sweet, devoted, and watches you a little too closely', builtin: false, pocketVoice: 'fantine' },
+  { slug: 'rei', name: 'Rei', look: 'Sage', tagline: 'Cool, concise, and quietly on your side', builtin: false, pocketVoice: 'anna' },
 ] as const;
 
-export const DEFAULT_LOCAL_CHARACTER_ID = 'alya';
+export const DEFAULT_LOCAL_CHARACTER_ID = 'ayaka';
 export const MAX_LOCAL_HISTORY = 200;
 
 const STARTER_SLUGS: ReadonlySet<string> = new Set(STARTER_BODIES.map((body) => body.slug));
@@ -99,6 +100,7 @@ export function checkLocalModelFile(file: { name: string; size: number }): 'vrm'
 }
 
 function recordFromPreset(preset: Preset, stamp: string): LocalCharacterRecord {
+  const starterVoice = starterBodyBySlug(preset.id)?.pocketVoice;
   return {
     id: preset.id,
     preset: preset.id,
@@ -108,7 +110,7 @@ function recordFromPreset(preset: Preset, stamp: string): LocalCharacterRecord {
     backstory: preset.backstory,
     speakingStyle: preset.speakingStyle,
     avatar: preset.avatar,
-    voice: preset.voice,
+    voice: starterVoice ?? preset.voice,
     traits: [...preset.traits],
     archived: false,
     createdAt: stamp,
@@ -117,8 +119,8 @@ function recordFromPreset(preset: Preset, stamp: string): LocalCharacterRecord {
 }
 
 /**
- * Seed the default Local Mode character roster from the shared presets,
- * placing Alya and the 5 starter bodies first followed by Nova, Luna, Sage, and Riley.
+ * Seed the default Local Mode character roster from the shared presets
+ * (`Ayaka`, `Hina`, `Rin`, `Yui`, `Rei`), placing Ayaka first.
  */
 export function defaultLocalCharacters(now: string = new Date().toISOString()): LocalCharacterRecord[] {
   const byId = new Map<string, Preset>(PRESETS.map((preset) => [preset.id, preset]));

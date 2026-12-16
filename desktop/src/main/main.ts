@@ -50,7 +50,7 @@ import { Account, type Sealer, SignInProblem } from './account';
 import { AppSound } from './appSound';
 import { CallAppSound } from './callAppSound';
 import { Companion, type CompanionView } from './companion';
-import { WORKER_URL } from './config';
+import { WEB_URL, WORKER_URL } from './config';
 import { Connections } from './connections';
 import { FocusSession, parseEmotionPrefix } from './focusMode';
 import { probeHardware } from './hardwareProbe';
@@ -233,7 +233,7 @@ function isReadyToChat(): boolean {
 
 function activeCharacterName(): string {
   if (appMode === 'heysimp') return companion?.characterName || 'HeySimp';
-  return localCompanion?.characterName || 'Alya';
+  return localCompanion?.characterName || 'Ayaka';
 }
 
 function activeCharacterPersona(): { name: string; personality?: string; speakingStyle?: string } | null {
@@ -308,7 +308,7 @@ function pushActiveView(): void {
   } else if (appMode === 'local') {
     localCompanion.push();
   } else {
-    // HeySimp selected while signed out: still show Alya cleanly on stage.
+    // HeySimp selected while signed out: still show Ayaka cleanly on stage.
     send({
       type: 'view',
       signedIn: false,
@@ -1521,12 +1521,12 @@ function openSettings(tab?: SettingsTab): void {
     confirmDeleteModel: async (name, people) => {
       const result = await dialog.showMessageBox(win, {
         type: 'warning',
-        buttons: ['Cancel', people.length ? 'Switch to Alya and delete' : 'Delete'],
+        buttons: ['Cancel', people.length ? 'Switch to Ayaka and delete' : 'Delete'],
         defaultId: 0,
         cancelId: 0,
         message: `Delete ${name}?`,
         detail: people.length
-          ? `Characters using this model will switch to Alya:\n\n${people.join('\n')}`
+          ? `Characters using this model will switch to Ayaka:\n\n${people.join('\n')}`
           : 'Deletion cannot be undone.',
       });
       return result.response === 1;
@@ -1912,6 +1912,7 @@ async function start(): Promise<void> {
   starterCache = new StarterCache({
     startersDir: path.join(folder, 'local', 'starters'),
     workerUrl: WORKER_URL,
+    webUrl: WEB_URL,
     getToken: async () => {
       const current = await account.session().catch(() => null);
       return current?.access_token ?? null;

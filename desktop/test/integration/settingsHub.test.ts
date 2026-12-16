@@ -43,12 +43,16 @@ function setupHub(t: TestContext) {
     folder: path.join(root, 'local'),
     replyStream: async () => 'Hi!',
   });
+  const speechCalls: { text: string; name?: string }[] = [];
   const speech = {
-    speak: async () => '',
+    speak: async (text: string, _signal?: AbortSignal, name?: string) => {
+      speechCalls.push({ text, name });
+      return Buffer.from('RIFFfake').toString('base64');
+    },
     transcribe: async () => '',
     prepare: async () => undefined,
     close: () => undefined,
-    voices: async () => ['Microsoft Zira Desktop'],
+    voices: async () => ['Microsoft Zira Desktop', 'Microsoft David Desktop'],
   };
   const welcome = new Welcome({
     folder: path.join(root, 'local'),
@@ -123,7 +127,7 @@ function setupHub(t: TestContext) {
     getLocalLlmConfig: () => localCfg,
     saveLocalLlmConfig: (patch) => { localCfg = { ...localCfg, ...patch }; },
     connections: () => connections,
-    systemVoices: async () => ['Microsoft Zira Desktop'],
+    systemVoices: async () => ['Microsoft Zira Desktop', 'Microsoft David Desktop'],
     modules: () => ({
       snapshot: () => ({ runningTitle: null, runningMode: null, modules: [], notice: '' }),
       open: () => undefined,
@@ -153,7 +157,7 @@ function setupHub(t: TestContext) {
     pocket.close();
   });
 
-  return { hub, local, pocket, pushed, getMode: () => mode, getStarterCalls: () => starterCalls };
+  return { hub, local, pocket, pushed, speechCalls, getMode: () => mode, getStarterCalls: () => starterCalls };
 }
 
 test('SettingsHub serves 5 starter bodies, local character switching, local VRM import, Pocket TTS voice cloning, and 4-tier hardware detection', async (t) => {
@@ -161,10 +165,10 @@ test('SettingsHub serves 5 starter bodies, local character switching, local VRM 
 
   const initial = await hub.act({ type: 'snapshot' });
   assert.equal(initial.snapshot.mode, 'local');
-  assert.equal(initial.snapshot.activeCharacterId, 'alya');
+  assert.equal(initial.snapshot.activeCharacterId, 'ayaka');
   assert.deepEqual(
     initial.snapshot.look.models.slice(0, 5).map((m) => m.slug),
-    ['alya', 'amber', 'maomao', 'tohru', 'ryuko'],
+    ['ayaka', 'hina', 'rin', 'yui', 'rei'],
   );
   assert.equal(initial.snapshot.engine.local.backend, 'llama_server');
   assert.equal(initial.snapshot.engine.local.hardware?.recommendedTier, 'moderate_gpu');
@@ -224,4 +228,38 @@ test('SettingsHub downloadLocalBundle downloads checked local items and graceful
   assert.equal(startersItem?.status, 'needs_signin');
   assert.equal(getStarterCalls(), 1);
   assert.equal(after.snapshot.engine.local.setupBundle.running, false);
+});
+
+test('SettingsHub adapts local voice list and previews to the active voice provider (Pocket TTS vs System vs Compatible)', async (t) => {
+  const { hub, speechCalls } = setupHub(t);
+
+  // Local Mode defaults straight to built-in Pocket TTS with real Kyutai presets.
+  const initial = await hub.act({ type: 'snapshot' });
+  assert.equal(initial.snapshot.voice.provider, 'pocket');
+  assert.equal(initial.snapshot.voice.selectedVoiceId, 'alba');
+  assert.ok(initial.snapshot.voice.voices.some((v) => v.id === 'alba' && v.gender === 'female'));
+  assert.ok(initial.snapshot.voice.voices.some((v) => v.id === 'marius' && v.gender === 'male'));
+
+  // Switching to System Voice swaps the list to OS voices and previews the clicked voice name.
+  const sys = await hub.act({ type: 'saveVoiceAdvanced', provider: 'system', systemVoice: 'Microsoft Zira Desktop' });
+  assert.equal(sys.snapshot.voice.provider, 'system');
+  assert.deepEqual(
+    sys.snapshot.voice.voices.map((v) => v.id),
+    ['Microsoft Zira Desktop', 'Microsoft David Desktop'],
+  );
+  await hub.act({ type: 'previewVoice', voiceId: 'Microsoft David Desktop' });
+  assert.equal(speechCalls.at(-1)?.name, 'Microsoft David Desktop');
+
+  const selectedSys = await hub.act({ type: 'selectVoice', voiceId: 'Microsoft David Desktop' });
+  assert.equal(selectedSys.snapshot.voice.selectedVoiceId, 'Microsoft David Desktop');
+
+  // Switching to OpenAI-compatible TTS surfaces the configured endpoint voice.
+  const compat = await hub.act({
+    type: 'saveVoiceAdvanced',
+    provider: 'compatible',
+    compatible: { url: 'http://127.0.0.1:8880/v1', model: 'kokoro', voice: 'af_heart' },
+  });
+  assert.equal(compat.snapshot.voice.provider, 'compatible');
+  assert.equal(compat.snapshot.voice.voices.length, 1);
+  assert.equal(compat.snapshot.voice.voices[0]?.id, 'af_heart');
 });

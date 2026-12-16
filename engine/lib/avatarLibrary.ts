@@ -9,10 +9,11 @@ import { abortError, WorkerError } from '../core/worker/errors.ts';
 import { PortraitCache, portraitKey } from './avatarGallery.ts';
 import type { Pro2dAvatarBundle } from './pro2d.ts';
 
-export const BUILTIN_ALYA: AvatarEntry = {
-  name: 'Alya', slug: 'alya', source: 'builtin', format: 'pro2d', revision: 'bundled',
+export const BUILTIN_AVATAR: AvatarEntry = {
+  name: 'Ayaka', slug: 'ayaka', source: 'builtin', format: 'pro2d', revision: 'bundled',
   mappingRevision: 0, actions: ['preview', 'apply'], size: 0,
 };
+export const BUILTIN_ALYA: AvatarEntry = BUILTIN_AVATAR;
 
 export function builderEntry(bundle: Pro2dAvatarBundle): AvatarEntry {
   return {
@@ -135,7 +136,7 @@ export class AvatarLibrary {
 
   private remember(detail: AvatarDetail) {
     const { mapping: _, ...entry } = detail;
-    // The catalog lists uploads newest first after Alya. Keep rename and mapping edits in place.
+    // The catalog lists uploads newest first after Ayaka. Keep rename and mapping edits in place.
     const models = [...this.catalog.models];
     const index = models.findIndex((item) => item.slug === entry.slug);
     if (index >= 0) models[index] = entry;
@@ -199,9 +200,9 @@ export async function replaceRetired(store: Store, slug: string) {
   if (!isUploadSlug(slug)) throw new ModelProblem('Only uploaded models can be removed.');
   const affected = await wearers(store, slug);
   for (const character of affected) {
-    await store.setCharacterAvatar(character.id, 'alya', {
+    await store.setCharacterAvatar(character.id, BUILTIN_AVATAR.slug, {
       avatar: slug, updatedAt: character.updatedAtRaw ?? character.updatedAt.toISOString(), includeArchived: true,
     });
   }
-  if ((await wearers(store, slug)).length) throw new ModelProblem('Some characters still need to switch to Alya. Retry cleanup.');
+  if ((await wearers(store, slug)).length) throw new ModelProblem('Some characters still need to switch to Ayaka. Retry cleanup.');
 }

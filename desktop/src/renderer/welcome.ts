@@ -170,7 +170,7 @@ function renderPresets(current: WelcomeView) {
       const pick = document.createElement('button');
       pick.className = 'secondary';
       pick.textContent = preset.name;
-      pick.title = (styleFor(preset.name)?.palette ?? 'Silver') + ' · Alya style';
+      pick.title = (styleFor(preset.name)?.palette ?? 'Silver') + ' · Ayaka style';
       pick.onclick = () => run(() => api.setCharacter(preset.name, preset.personality));
       choices.append(pick);
     }

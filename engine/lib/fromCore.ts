@@ -80,7 +80,7 @@ export function characterFrom(character: CoreCharacter): Character {
     backstory: character.backstory,
     speakingStyle: character.speakingStyle,
     voice: character.voice,
-    avatar: character.avatar || 'alya',
+    avatar: character.avatar || 'ayaka',
     updatedAtRaw: character.updatedAtRaw ?? character.updatedAt.toISOString(),
     sheet: character.sheet,
     builtIn: character.preset !== null,
@@ -151,7 +151,7 @@ export function draftToCore(draft: CharacterDraft): CoreDraft {
     voice: draft.voice,
     sheet: draft.sheet,
     // The screens that write a character leave their face alone: none named
-    // keeps the one they wear (a new one starts as Alya).
+    // keeps the one they wear (a new one starts as Ayaka).
     ...(draft.avatar ? { avatar: draft.avatar } : {}),
   };
 }

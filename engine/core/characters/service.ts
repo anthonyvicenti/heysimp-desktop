@@ -28,15 +28,15 @@ import * as traits from './traits.ts';
 import { DEFAULT_VOICE, isOwnVoice, isVoiceChoice, PREVIEW_LINE, voiceLike } from './voices.ts';
 
 /**
- * The face a character wears when none is picked: Alya, drawn into the app
+ * The face a character wears when none is picked: Ayaka, drawn into the app
  * (and also a shared starter on the Worker).
  */
-export const DEFAULT_AVATAR = 'alya';
+export const DEFAULT_AVATAR = 'ayaka';
 /**
- * What a character's avatar may be: `alya`, or the slug of an avatar on the
+ * What a character's avatar may be: `ayaka`, or the slug of an avatar on the
  * Worker (a shared starter, or one they made). The database keeps up to 40
  * characters. Whether the slug is still there is the stage's to find out: one
- * that is gone is drawn as Alya.
+ * that is gone is drawn as Ayaka.
  */
 export const AVATAR_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
@@ -140,7 +140,7 @@ export async function updateCharacter(store: Store, id: string, draft: Character
 }
 
 /**
- * Give one of theirs another face: `alya`, or a model's slug. Only the
+ * Give one of theirs another face: `ayaka`, or a model's slug. Only the
  * face changes, so a preset stays the preset it was (it is still offered as
  * theirs, and still told only its own words). Null when there is no such
  * character on their list. Throws CharacterProblem for a slug that cannot be one.

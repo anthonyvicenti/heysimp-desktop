@@ -57,7 +57,7 @@ test('only the active selection can request a model and its layer images', async
     'layers/' + 'a'.repeat(190) + '.png', 'layers/name/.file.png', 'layers/../file.png',
   ]) assert.equal((await read(file)).status, 404);
   assert.equal((await assets.serve(new Request(model, { method: 'POST' }))).status, 404);
-  assert.equal(assets.select(worker, 'alya'), null);
+  assert.equal(assets.select(worker, 'ayaka'), null);
   assert.equal((await read(model)).status, 404);
   assert.equal((await read('layers/Face.png')).status, 404);
   assert.notEqual(assets.select(worker, 'tohru'), model);
@@ -175,7 +175,7 @@ test('private packages reject untrusted content addresses, size mismatches and s
   const local = assets.selectUpload(upload, async () => ({ url: WORKER_URL + '/v1/avatars/content', grant: '' }));
   assert.equal((await assets.serve(new Request(local))).status, 404);
   const pending = assets.serve(new Request(local));
-  assets.select(worker, 'alya');
+  assets.select(worker, 'ayaka');
   assert.equal((await pending).status, 404);
   assert.equal(reads, 1);
   const missing = assets.select({ pro2d: async () => assert.fail('private slug must stay out of the public API') }, upload.slug);

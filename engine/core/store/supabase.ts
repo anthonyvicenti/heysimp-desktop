@@ -153,7 +153,7 @@ function characterOf(row: Row): Character {
     backstory: str(row.backstory),
     speakingStyle: str(row.speaking_style),
     voice: str(row.voice),
-    avatar: str(row.avatar) || 'alya',
+    avatar: str(row.avatar) || 'ayaka',
     traits: Array.isArray(row.traits) ? (row.traits as unknown[]).filter((t): t is string => typeof t === 'string') : [],
     sheet: str(row.sheet),
     archivedAt: maybeDate(row.archived_at),
@@ -324,7 +324,7 @@ export class SupabaseStore implements Store {
     await this.getProfile();
     const made = await oneRow(
       this.table('characters')
-        .insert({ ...characterRow(draft), avatar: draft.avatar ?? 'alya', user_id: this.userId, preset: options.preset ?? null })
+        .insert({ ...characterRow(draft), avatar: draft.avatar ?? 'ayaka', user_id: this.userId, preset: options.preset ?? null })
         .select(CHARACTER),
     );
     if (!made) throw new StoreError('failed', 'the character was not made');

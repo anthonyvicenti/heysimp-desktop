@@ -87,7 +87,7 @@ import type { Connections } from './connections';
 import type { LocalCompanion } from './localCompanion';
 import type { LocalLlm } from './localLlm';
 import type { ModelCleanup } from './modelCleanup';
-import type { PocketTts } from './pocketTts';
+import { DEFAULT_POCKET_VOICE_ID, type PocketTts } from './pocketTts';
 
 export interface ModulesBridgePort {
   snapshot(): Omit<ModulesState, 'available'>;
@@ -353,7 +353,7 @@ export class SettingsHub {
       return {
         id: entry.id,
         name: entry.name,
-        avatar: row?.avatar ?? preset?.avatar ?? 'alya',
+        avatar: row?.avatar ?? preset?.avatar ?? 'ayaka',
         voice: row?.voice ?? preset?.voice ?? STOCK_VOICES[0]!.id,
         preset: row?.preset ?? presetSlug ?? null,
         tagline: row?.tagline ?? preset?.tagline ?? '',
@@ -425,7 +425,7 @@ export class SettingsHub {
   private buildLook(): SettingsSnapshot['look'] {
     const mode = this.deps.getMode();
     if (mode === 'heysimp') {
-      const wearing = this.accountActiveRow?.avatar ?? 'alya';
+      const wearing = this.accountActiveRow?.avatar ?? 'ayaka';
       const models: LookModelItem[] = this.accountCatalog.map((m) => ({
         slug: m.slug,
         name: m.name,
@@ -493,8 +493,11 @@ export class SettingsHub {
     const profileView = this.deps.connections().profile.view(false);
     const pocket = this.deps.pocketTts();
     const pocketStatus = pocket.statusView();
+    const effectiveProvider = mode === 'heysimp'
+      ? profileView.voice
+      : (profileView.voice === 'heysimp' ? 'pocket' : profileView.voice);
 
-    if (mode === 'heysimp') {
+    if (effectiveProvider === 'heysimp') {
       const stock: VoiceOption[] = STOCK_VOICES.map((v) => ({
         id: v.id,
         name: v.name,
@@ -512,7 +515,7 @@ export class SettingsHub {
       }));
       return {
         muted,
-        provider: profileView.voice,
+        provider: 'heysimp',
         selectedVoiceId: this.accountActiveRow?.voice ?? STOCK_VOICES[0]!.id,
         voices: [...cloned, ...stock],
         pocketStatus: pocketStatus.status,
@@ -525,22 +528,81 @@ export class SettingsHub {
       };
     }
 
+    if (effectiveProvider === 'system') {
+      const sysVoices: VoiceOption[] = this.cachedSystemVoices.length > 0
+        ? this.cachedSystemVoices.map((name) => ({
+            id: name,
+            name,
+            detail: 'Installed OS speech voice',
+            kind: 'system',
+          }))
+        : [{
+            id: '',
+            name: 'Automatic (OS default)',
+            detail: 'Your operating system’s default speech voice',
+            kind: 'system',
+          }];
+      const selectedSystem = profileView.systemVoice && sysVoices.some((v) => v.id === profileView.systemVoice)
+        ? profileView.systemVoice
+        : sysVoices[0]!.id;
+      return {
+        muted,
+        provider: 'system',
+        selectedVoiceId: selectedSystem,
+        voices: sysVoices,
+        pocketStatus: pocketStatus.status,
+        pocketProgress: pocketStatus.progress,
+        pocketNote: pocketStatus.note,
+        canClone: false,
+        compatible: { ...profileView.tts },
+        systemVoice: profileView.systemVoice,
+        systemVoices: [...this.cachedSystemVoices],
+      };
+    }
+
+    if (effectiveProvider === 'compatible') {
+      const compatVoiceId = profileView.tts.voice || 'default';
+      const compatModel = profileView.tts.model || 'OpenAI-compatible TTS';
+      const compatVoices: VoiceOption[] = [{
+        id: compatVoiceId,
+        name: compatVoiceId,
+        detail: `${compatModel} · ${profileView.tts.url}`,
+        kind: 'compatible',
+      }];
+      return {
+        muted,
+        provider: 'compatible',
+        selectedVoiceId: compatVoiceId,
+        voices: compatVoices,
+        pocketStatus: pocketStatus.status,
+        pocketProgress: pocketStatus.progress,
+        pocketNote: pocketStatus.note,
+        canClone: false,
+        compatible: { ...profileView.tts },
+        systemVoice: profileView.systemVoice,
+        systemVoices: [...this.cachedSystemVoices],
+      };
+    }
+
     const pocketVoices: VoiceOption[] = pocket.listVoices().map((v) => ({
       id: v.id,
       name: v.name,
       detail: v.description,
+      ...(v.gender ? { gender: v.gender } : {}),
       kind: v.kind === 'custom' ? 'pocket_custom' : 'pocket_preset',
       removable: v.kind === 'custom',
     }));
-    const localVoiceProvider = profileView.voice === 'heysimp' ? 'pocket' : profileView.voice;
-    const localCharVoice = this.deps.localCompanion().characterVoice;
+    const localCharVoice = mode === 'local' ? this.deps.localCompanion().characterVoice : '';
+    const savedPocket = profileView.pocketVoice ?? '';
     const selectedPocket = pocketVoices.some((v) => v.id === localCharVoice)
       ? localCharVoice
-      : (profileView.pocketVoice || 'alya');
+      : pocketVoices.some((v) => v.id === savedPocket)
+        ? savedPocket
+        : DEFAULT_POCKET_VOICE_ID;
 
     return {
       muted,
-      provider: localVoiceProvider,
+      provider: 'pocket',
       selectedVoiceId: selectedPocket,
       voices: pocketVoices,
       pocketStatus: pocketStatus.status,
@@ -572,7 +634,8 @@ export class SettingsHub {
     const llmInstalled = localCfg.backend === 'ollama'
       ? llmStatus.ollamaRunning && llmStatus.ollamaModels.some((m) => m === opt.ollamaTag || m.startsWith(`${opt.ollamaTag}:`))
       : llmStatus.llamaServerInstalled && llmStatus.installedGgufs.includes(opt.ggufFilename);
-    const pocketInstalled = pocket.ready || pocket.isInstalled();
+    const pocketStatus = pocket.statusView();
+    const pocketInstalled = pocketStatus.status === 'ready';
     const whisperInstalled = this.deps.whisperInstalled?.() ?? false;
     const cachedStarters = STARTER_BODIES
       .filter((body) => Boolean(local.starterFolderPath(body.slug)))
@@ -628,7 +691,7 @@ export class SettingsHub {
         }),
         mergeState('pocket_tts', pocketInstalled, {
           label: 'Text to speech',
-          detail: 'Pocket TTS · natural offline voices',
+          detail: 'Pocket TTS · built-in local voices',
           sizeLabel: '~150 MB',
           sizeGb: 0.15,
         }),
@@ -916,7 +979,7 @@ export class SettingsHub {
                   name: action.name.trim(),
                   personality: action.personality.trim() || 'Warm, friendly and curious.',
                   voice: STOCK_VOICES[0]!.id,
-                  avatar: action.avatar || 'alya',
+                  avatar: action.avatar || 'ayaka',
                 });
             await this.deps.accountChooseCharacter(row.id);
             await this.refreshAll();
@@ -932,7 +995,7 @@ export class SettingsHub {
                   name: preset.name,
                   personality: preset.personality,
                   avatar: preset.avatar,
-                  voice: preset.id,
+                  voice: STARTER_BODIES.find((b) => b.slug === preset.id)?.pocketVoice ?? DEFAULT_POCKET_VOICE_ID,
                   preset: preset.id,
                   tagline: preset.tagline,
                   traits: [...preset.traits],
@@ -943,8 +1006,8 @@ export class SettingsHub {
               const created = local.createCharacter({
                 name: action.name.trim(),
                 personality: action.personality.trim() || 'Warm, curious and friendly.',
-                avatar: action.avatar || 'alya',
-                voice: 'alya',
+                avatar: action.avatar || 'ayaka',
+                voice: DEFAULT_POCKET_VOICE_ID,
               });
               local.chooseCharacter(created.id);
             }
@@ -1095,7 +1158,7 @@ export class SettingsHub {
           this.formats = AVATAR_FORMATS.filter((f) => action.formats.includes(f));
           await this.refreshAll();
           const wearing = this.deps.getMode() === 'heysimp'
-            ? (this.accountActiveRow?.avatar ?? 'alya')
+            ? (this.accountActiveRow?.avatar ?? 'ayaka')
             : this.deps.localCompanion().activeCharacter.avatar;
           if (!this.preview) {
             try {
@@ -1352,51 +1415,47 @@ export class SettingsHub {
           return { snapshot: this.buildSnapshot() };
         }
         case 'selectVoice': {
-          if (this.deps.getMode() === 'heysimp') {
+          const cur = this.deps.connections().profile.view(false);
+          const mode = this.deps.getMode();
+          const effectiveProvider = action.provider ?? (mode === 'heysimp'
+            ? cur.voice
+            : (cur.voice === 'heysimp' ? 'pocket' : cur.voice));
+
+          if (effectiveProvider === 'heysimp' && mode === 'heysimp') {
             const core = this.deps.accountCore();
             const row = this.accountActiveRow;
             if (!core || !row) throw new Error('Choose a character first.');
-            if (action.provider && action.provider !== this.deps.connections().profile.voice) {
-              const cur = this.deps.connections().profile.view(false);
-              this.deps.connections().profile.save({ ...cur, voice: action.provider });
+            if (cur.voice !== 'heysimp') {
+              this.deps.connections().profile.save({ ...cur, voice: 'heysimp' });
             }
-            if (row.preset !== null) {
-              // Presets can update voice by creating a copy OR if voice is changed on custom chars.
-              // If user picks a voice for a preset, save directly via updateCharacter if allowed; otherwise clone.
-              const updated = await updateAccountCharacter(core.store, row.id, {
-                name: row.name,
-                personality: row.personality,
-                backstory: row.backstory,
-                speakingStyle: row.speakingStyle,
-                traits: row.traits,
-                sheet: row.sheet,
-                voice: action.voiceId,
-              });
-              if (updated) {
-                this.accountActiveRow = updated;
-                this.deps.accountEditedCharacter(updated);
-              }
-            } else {
-              const updated = await updateAccountCharacter(core.store, row.id, {
-                name: row.name,
-                personality: row.personality,
-                backstory: row.backstory,
-                speakingStyle: row.speakingStyle,
-                traits: row.traits,
-                sheet: row.sheet,
-                voice: action.voiceId,
-              });
-              if (updated) {
-                this.accountActiveRow = updated;
-                this.deps.accountEditedCharacter(updated);
-              }
+            const updated = await updateAccountCharacter(core.store, row.id, {
+              name: row.name,
+              personality: row.personality,
+              backstory: row.backstory,
+              speakingStyle: row.speakingStyle,
+              traits: row.traits,
+              sheet: row.sheet,
+              voice: action.voiceId,
+            });
+            if (updated) {
+              this.accountActiveRow = updated;
+              this.deps.accountEditedCharacter(updated);
             }
+          } else if (effectiveProvider === 'system') {
+            this.deps.connections().profile.save({ ...cur, voice: 'system', systemVoice: action.voiceId });
+          } else if (effectiveProvider === 'compatible') {
+            this.deps.connections().profile.save({
+              ...cur,
+              voice: 'compatible',
+              tts: { ...cur.tts, voice: action.voiceId || cur.tts.voice },
+            });
           } else {
-            const local = this.deps.localCompanion();
-            local.updateCharacter(local.characterId, { voice: action.voiceId });
-            const cur = this.deps.connections().profile.view(false);
-            const nextProvider = action.provider ?? (cur.voice === 'heysimp' ? 'pocket' : cur.voice);
-            this.deps.connections().profile.save({ ...cur, voice: nextProvider, pocketVoice: action.voiceId });
+            if (mode === 'local') {
+              const local = this.deps.localCompanion();
+              local.updateCharacter(local.characterId, { voice: action.voiceId });
+            }
+            this.deps.connections().profile.save({ ...cur, voice: 'pocket', pocketVoice: action.voiceId });
+            void this.deps.pocketTts().ensurePresetVoice(action.voiceId, this.abort.signal).catch(() => undefined);
           }
           this.notice = 'Voice updated.';
           this.emit();
@@ -1405,26 +1464,42 @@ export class SettingsHub {
         case 'previewVoice': {
           let audioBase64 = '';
           const sampleLine = "Hi, it's me. This is how I sound when we talk.";
-          if (this.deps.getMode() === 'heysimp') {
+          const cur = this.deps.connections().profile.view(false);
+          const mode = this.deps.getMode();
+          const voiceMode = mode === 'heysimp'
+            ? cur.voice
+            : (cur.voice === 'heysimp' ? 'pocket' : cur.voice);
+
+          if (voiceMode === 'heysimp' && mode === 'heysimp') {
             const core = this.deps.accountCore();
             if (!core) throw new Error('Sign in to preview HeySimp voices.');
             const clip = await previewAccountVoice(core.worker, action.voiceId, this.abort.signal);
             audioBase64 = toBase64(clip.audio);
-          } else {
-            const cur = this.deps.connections().profile.view(false);
-            const voiceMode = cur.voice === 'heysimp' ? 'pocket' : cur.voice;
-            if (voiceMode === 'pocket') {
-              const pocket = this.deps.pocketTts();
-              if (!pocket.ready) {
-                await pocket.prepare((f) => {
-                  this.emit();
-                  void f;
-                }, this.abort.signal);
-              }
-              audioBase64 = await pocket.speak(sampleLine, { voiceId: action.voiceId, signal: this.abort.signal });
-            } else {
-              audioBase64 = await this.deps.connections().profile.speak(sampleLine, this.abort.signal);
+          } else if (voiceMode === 'pocket') {
+            const pocket = this.deps.pocketTts();
+            if (!pocket.ready) {
+              await pocket.prepare((f) => {
+                this.emit();
+                void f;
+              }, this.abort.signal);
             }
+            audioBase64 = await pocket.speak(sampleLine, {
+              voiceId: action.voiceId,
+              requirePresetSample: true,
+              signal: this.abort.signal,
+            });
+          } else if (voiceMode === 'system') {
+            audioBase64 = await this.deps.connections().profile.speak(sampleLine, this.abort.signal, {
+              ...cur,
+              voice: 'system',
+              systemVoice: action.voiceId,
+            });
+          } else {
+            audioBase64 = await this.deps.connections().profile.speak(sampleLine, this.abort.signal, {
+              ...cur,
+              voice: 'compatible',
+              tts: { ...cur.tts, voice: action.voiceId || cur.tts.voice },
+            });
           }
           return { snapshot: this.buildSnapshot(), audioBase64 };
         }
@@ -1432,7 +1507,9 @@ export class SettingsHub {
           const file = await this.deps.pickAudioFile();
           if (!file) return { snapshot: this.buildSnapshot() };
           const name = action.name.trim() || path.basename(file, path.extname(file)).slice(0, 40);
-          if (this.deps.getMode() === 'heysimp') {
+          const cur = this.deps.connections().profile.view(false);
+          const useHeySimpClone = this.deps.getMode() === 'heysimp' && cur.voice === 'heysimp';
+          if (useHeySimpClone) {
             const core = this.deps.accountCore();
             if (!core) throw new Error('Sign in to clone a voice on HeySimp.');
             const bytes = await readFile(file);
@@ -1443,8 +1520,9 @@ export class SettingsHub {
             this.notice = `Voice "${name}" submitted for cloning.`;
           } else {
             const added = await this.deps.pocketTts().importVoice(name, file);
-            this.deps.localCompanion().updateCharacter(this.deps.localCompanion().characterId, { voice: added.id });
-            const cur = this.deps.connections().profile.view(false);
+            if (this.deps.getMode() === 'local') {
+              this.deps.localCompanion().updateCharacter(this.deps.localCompanion().characterId, { voice: added.id });
+            }
             this.deps.connections().profile.save({ ...cur, voice: 'pocket', pocketVoice: added.id });
             this.notice = `Added local voice "${added.name}".`;
           }
@@ -1452,7 +1530,8 @@ export class SettingsHub {
           return { snapshot: this.buildSnapshot() };
         }
         case 'deleteVoice': {
-          if (this.deps.getMode() === 'heysimp') {
+          const cur = this.deps.connections().profile.view(false);
+          if (this.deps.getMode() === 'heysimp' && cur.voice === 'heysimp') {
             const core = this.deps.accountCore();
             if (!core) throw new Error('Sign in first.');
             const rawId = action.voiceId.startsWith('own:') ? action.voiceId.slice(4) : action.voiceId;
@@ -1495,6 +1574,9 @@ export class SettingsHub {
               : {}),
           };
           this.deps.connections().profile.save(next);
+          if (action.provider === 'system' && this.cachedSystemVoices.length === 0) {
+            this.cachedSystemVoices = await this.deps.systemVoices().catch(() => []);
+          }
           this.notice = 'Voice settings saved.';
           this.emit();
           return { snapshot: this.buildSnapshot() };
@@ -1676,10 +1758,19 @@ export class SettingsHub {
               }
             }
 
-            // 2. Pocket TTS offline voices (~150 MB — fast)
+            // 2. Pocket TTS local voices (~150 MB — fast)
             if (requested.has('pocket_tts') && !signal.aborted) {
               const pocket = this.deps.pocketTts();
-              if (pocket.ready || pocket.isInstalled()) {
+              const ensurePocketActive = () => {
+                if (this.deps.getMode() === 'local') {
+                  const cur = this.deps.connections().profile.view(false);
+                  if (cur.voice !== 'pocket' && cur.voice !== 'compatible') {
+                    this.deps.connections().profile.save({ ...cur, voice: 'pocket' });
+                  }
+                }
+              };
+              if (pocket.statusView().status === 'ready') {
+                ensurePocketActive();
                 this.bundleProgress.pocket_tts = { status: 'ready', progress: 1, note: 'Ready' };
               } else {
                 this.bundleProgress.pocket_tts = { status: 'downloading', progress: 0.02, note: 'Downloading Pocket TTS…' };
@@ -1693,6 +1784,7 @@ export class SettingsHub {
                     };
                     this.emit();
                   }, signal);
+                  ensurePocketActive();
                   this.bundleProgress.pocket_tts = { status: 'ready', progress: 1, note: 'Ready' };
                   finished.push('Pocket TTS');
                 } catch (err) {

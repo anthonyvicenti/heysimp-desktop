@@ -13,7 +13,7 @@ import { AVATAR_LIMITS, isUploadSlug, type AvatarEntry } from '../../../engine/c
 import { PRO2D_TIMEOUT_MS, withTimeout } from '../../../engine/lib/pro2dTimeout.ts';
 import { STAGE_ORIGIN } from '../lib/appPages';
 
-const DEFAULT_AVATAR = 'alya';
+const DEFAULT_AVATAR = 'ayaka';
 const AVATAR_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const DEFAULT_WORKER_URL = 'https://heysimp-worker.anthony-6be.workers.dev';
 
@@ -146,7 +146,7 @@ export class AvatarAssets {
     return local + 'model.json';
   }
 
-  /** Serve a public starter bundle via unauthenticated GETs (null for built-in Alya). */
+  /** Serve a public starter bundle via unauthenticated GETs (null for built-in Ayaka). */
   selectPublicStarter(slug: string): string | null {
     this.clear();
     if (slug === DEFAULT_AVATAR) return null;

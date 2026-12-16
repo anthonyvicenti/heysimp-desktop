@@ -17,7 +17,7 @@ async function panel(t: TestContext) {
   const file = path.join(folder, 'local.vrm');
   await writeFile(file, Uint8Array.of(1, 2, 3));
   const store = new MemoryStore();
-  const character = await addPreset(store, 'alya');
+  const character = await addPreset(store, 'ayaka');
   const model: AvatarDetail = {
     slug: 'u_' + 'c'.repeat(32), revision: 'rev', size: 3, source: 'uploaded', format: 'vrm',
     name: 'local', actions: ['preview', 'apply', 'map', 'rename', 'delete'], mappingRevision: 1,
@@ -55,7 +55,7 @@ test('private file paths stay in main, draft preview is cancelable and retrying 
   assert.ok(!JSON.stringify(pick).includes(folder));
   const first = await models.act({ type: 'upload', permitted: true });
   assert.equal(first?.preview?.draft, true);
-  assert.equal(first?.wearing, 'alya');
+  assert.equal(first?.wearing, 'ayaka');
   await models.act({ type: 'cancel' });
   assert.equal(models.assets.owns(first!.preview!.url!), false);
   await models.act({ type: 'pick' });
@@ -78,20 +78,20 @@ test('confirmed deletion lists archived users and retries cleanup without replac
   await models.act({ type: 'pick' });
   await models.act({ type: 'upload', permitted: true });
   await models.act({ type: 'use' });
-  const archived = await addPreset(store, 'tohru');
+  const archived = await addPreset(store, 'hina');
   await store.setCharacterAvatar(archived.id, model.slug);
   await store.archiveCharacter(archived.id);
   const set = store.setCharacterAvatar.bind(store);
   store.setCharacterAvatar = async () => { throw new Error('offline'); };
   const failed = await models.act({ type: 'delete' });
   assert.match(failed?.error ?? '', /incomplete/);
-  assert.deepEqual(notices, [['Alya', 'Tohru (archived)']]);
+  assert.deepEqual(notices, [['Ayaka', 'Hina (archived)']]);
   store.setCharacterAvatar = set;
   await set(character.id, 'changed');
   assert.equal(await new ModelCleanup(folder, 'another').resume(core, library), false);
   assert.equal(await cleanup.resume(core, library), true);
   assert.equal((await store.getCharacter(character.id))?.avatar, 'changed');
-  assert.equal((await store.getCharacter(archived.id, { includeArchived: true }))?.avatar, 'alya');
+  assert.equal((await store.getCharacter(archived.id, { includeArchived: true }))?.avatar, 'ayaka');
   assert.equal(await cleanup.resume(core, library), false);
   models.close();
 });
@@ -106,7 +106,7 @@ test('an older Worker still serves public models and only their tuning can be re
   };
   const catalog = await desktopCatalog(core, library);
   assert.deepEqual(catalog.imports, []);
-  assert.deepEqual(catalog.models.map((m) => m.slug), ['alya', 'public']);
+  assert.deepEqual(catalog.models.map((m) => m.slug), ['ayaka', 'public']);
   await desktopTuning(core, { ...model, actions: ['tune'], format: 'pro2d' });
   await desktopTuning(core, catalog.models[0]);
   await desktopTuning(core, catalog.models[1]);

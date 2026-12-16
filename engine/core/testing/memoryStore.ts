@@ -260,7 +260,7 @@ export class MemoryStore implements Store {
       backstory: draft.backstory ?? '',
       speakingStyle: draft.speakingStyle ?? '',
       voice: draft.voice,
-      avatar: draft.avatar ?? 'alya',
+      avatar: draft.avatar ?? 'ayaka',
       traits: [...(draft.traits ?? [])],
       sheet: draft.sheet ?? '',
       archivedAt: null,

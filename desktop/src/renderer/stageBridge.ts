@@ -19,10 +19,10 @@ async function styleHair(look: string | null) {
     luna: [98, 73, 178],
     sage: [27, 103, 106],
     riley: [200, 75, 42],
-    amber: [216, 118, 52],
-    maomao: [38, 128, 92],
-    tohru: [219, 168, 56],
-    ryuko: [54, 46, 84],
+    hina: [222, 134, 62],
+    rin: [54, 46, 84],
+    yui: [188, 92, 132],
+    rei: [52, 108, 132],
   };
   const color = look ? (palette[look.toLowerCase()] ?? null) : null;
   if (!color) return;

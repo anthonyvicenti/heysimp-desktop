@@ -326,7 +326,7 @@ export function sheetFrom(
     backstory: paragraphs(fields.backstory, MAX_BACKSTORY_CHARS),
     speakingStyle: paragraphs(fields.speaking_style, MAX_SPEAKING_STYLE_CHARS),
     voice,
-    avatar: soFar?.avatar ?? 'alya',
+    avatar: soFar?.avatar ?? 'ayaka',
     traits: picked,
   };
 }

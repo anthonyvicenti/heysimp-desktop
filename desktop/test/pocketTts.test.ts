@@ -238,24 +238,30 @@ test('PocketTts manages starter presets, custom voice import/list/delete, and bl
   const voicesDir = join(root, 'voices');
   const bundledDir = join(root, 'bundled');
 
-  // Verify DEFAULT_POCKET_VOICES includes the 5 default girls plus default (Nova).
+  // Verify DEFAULT_POCKET_VOICES exposes official Kyutai Pocket TTS voices (female + male).
   const presetIds = DEFAULT_POCKET_VOICES.map((v) => v.id);
-  assert.deepEqual(presetIds, ['default', 'alya', 'amber', 'maomao', 'tohru', 'ryuko']);
-  assert.equal(DEFAULT_POCKET_VOICES[0]?.name, 'Nova');
+  assert.equal(presetIds[0], 'alba');
+  assert.ok(presetIds.includes('eve'));
+  assert.ok(presetIds.includes('fantine'));
+  assert.ok(presetIds.includes('marius'));
+  assert.ok(presetIds.includes('javert'));
+  assert.equal(DEFAULT_POCKET_VOICES[0]?.name, 'Alba');
+  assert.equal(DEFAULT_POCKET_VOICES[0]?.gender, 'female');
+  assert.equal(DEFAULT_POCKET_VOICES.find((v) => v.id === 'marius')?.gender, 'male');
 
   // Place one preset WAV in voicesDir/presets and another in bundledDir.
   const validWav = encodeWavPcm16(sineWave(1.2, 24_000), 24_000);
   mkdirSync(join(voicesDir, 'presets'), { recursive: true });
-  writeFileSync(join(voicesDir, 'presets', 'alya.wav'), validWav);
+  writeFileSync(join(voicesDir, 'presets', 'alba.wav'), validWav);
   mkdirSync(bundledDir, { recursive: true });
-  writeFileSync(join(bundledDir, 'tohru.wav'), validWav);
+  writeFileSync(join(bundledDir, 'fantine.wav'), validWav);
 
   const tts = new PocketTts(modelsRoot, voicesDir, bundledDir);
   const initialVoices = tts.listVoices();
   assert.equal(initialVoices.length, DEFAULT_POCKET_VOICES.length);
-  assert.equal(initialVoices.find((v) => v.id === 'alya')?.filePath, join(voicesDir, 'presets', 'alya.wav'));
-  assert.equal(initialVoices.find((v) => v.id === 'tohru')?.filePath, join(bundledDir, 'tohru.wav'));
-  assert.equal(initialVoices.find((v) => v.id === 'ryuko')?.filePath, undefined);
+  assert.equal(initialVoices.find((v) => v.id === 'alba')?.filePath, join(voicesDir, 'presets', 'alba.wav'));
+  assert.equal(initialVoices.find((v) => v.id === 'fantine')?.filePath, join(bundledDir, 'fantine.wav'));
+  assert.equal(initialVoices.find((v) => v.id === 'marius')?.filePath, undefined);
 
   // Import a custom voice from an external valid WAV file.
   const sourceWav = join(root, 'sample-clip.wav');
@@ -289,9 +295,9 @@ test('PocketTts manages starter presets, custom voice import/list/delete, and bl
   const outsideFile = join(voicesDir, 'outside.wav');
   writeFileSync(outsideFile, validWav);
 
-  await assert.rejects(tts.deleteVoice('alya'), /built-in preset/i);
+  await assert.rejects(tts.deleteVoice('alba'), /built-in preset/i);
   await assert.rejects(tts.deleteVoice('default'), /built-in preset/i);
-  await assert.rejects(tts.deleteVoice('Alya'), /built-in preset/i);
+  await assert.rejects(tts.deleteVoice('Alba'), /built-in preset/i);
   await assert.rejects(tts.deleteVoice('../outside'), /Invalid voice ID/i);
   await assert.rejects(tts.deleteVoice('../../etc/passwd'), /Invalid voice ID/i);
   await assert.rejects(tts.deleteVoice('nested/voice'), /Invalid voice ID/i);
@@ -332,6 +338,7 @@ test('PocketTts.prepare() deduplicates concurrent downloads, tracks status trans
   };
 
   const tts = new PocketTts(modelsRoot, voicesDir, undefined, {
+    downloadPresets: false,
     request: async (url, init) => {
       fetchCalls += 1;
       assert.match(String(url), /sherpa-onnx-pocket-tts-int8-2026-01-26\.tar\.bz2$/);
@@ -487,6 +494,7 @@ test('PocketTts.prepare() enforces URL security, download size limit, and isolat
   const gate = deferred<void>();
   const sharedRoot = tempDir(t);
   const shared = new PocketTts(join(sharedRoot, 'models'), join(sharedRoot, 'voices'), undefined, {
+    downloadPresets: false,
     request: async () => {
       started.resolve();
       await gate.promise;
@@ -525,11 +533,11 @@ test('PocketTts.speak() queues serially, passes reference audio into generationC
   const bundledDir = join(root, 'bundled');
   writeStubModelFiles(bundledDir);
 
-  // Put a preset WAV for Alya and import a custom voice.
-  const alyaSamples = sineWave(1.0, 24_000, 350, 0.4);
+  // Put a preset WAV for Alba and import a custom voice.
+  const albaSamples = sineWave(1.0, 24_000, 350, 0.4);
   const customSamples = sineWave(0.8, 16_000, 500, 0.5);
   mkdirSync(join(voicesDir, 'presets'), { recursive: true });
-  writeFileSync(join(voicesDir, 'presets', 'alya.wav'), encodeWavPcm16(alyaSamples, 24_000));
+  writeFileSync(join(voicesDir, 'presets', 'alba.wav'), encodeWavPcm16(albaSamples, 24_000));
 
   const customSource = join(root, 'custom.wav');
   writeFileSync(customSource, encodeWavPcm16(customSamples, 16_000));
@@ -573,7 +581,7 @@ test('PocketTts.speak() queues serially, passes reference audio into generationC
 
   const streamedChunks: { base64: string; progress: number }[] = [];
   const firstPromise = tts.speak('first', {
-    voiceId: 'alya',
+    voiceId: 'alba',
     speed: 1.1,
     onChunk: (wavBase64, progress) => streamedChunks.push({ base64: wavBase64, progress }),
   });
@@ -596,16 +604,16 @@ test('PocketTts.speak() queues serially, passes reference audio into generationC
   const req3 = requests[2];
   assert.ok(req1 && req2 && req3);
   assert.equal(req1.generationConfig?.referenceSampleRate, 24_000);
-  assert.equal(req1.generationConfig?.referenceAudio?.length, alyaSamples.length);
+  assert.equal(req1.generationConfig?.referenceAudio?.length, albaSamples.length);
   assert.equal(req1.generationConfig?.speed, 1.1);
 
   assert.equal(req2.generationConfig?.referenceSampleRate, 16_000);
   assert.equal(req2.generationConfig?.referenceAudio?.length, customSamples.length);
   assert.equal(req2.generationConfig?.speed, 0.9);
 
-  // Third call had no explicit voiceId and fell back to available WAV in voices/presets (alya.wav).
+  // Third call had no explicit voiceId and used the default Alba preset WAV.
   assert.equal(req3.generationConfig?.referenceSampleRate, 24_000);
-  assert.equal(req3.generationConfig?.referenceAudio?.length, alyaSamples.length);
+  assert.equal(req3.generationConfig?.referenceAudio?.length, albaSamples.length);
 
   // Verify streamed chunks are valid RIFF/WAVE base64 with progress values.
   assert.equal(streamedChunks.length, 2);
@@ -710,4 +718,55 @@ test('PocketTts.speak() gives a clear error when no reference WAV exists and eng
   });
 
   await assert.rejects(tts.speak('Hello there'), /requires a reference voice WAV/i);
+});
+
+test('PocketTts downloads and caches distinct reference WAV samples per official preset voice', async (t) => {
+  const root = tempDir(t);
+  const bundledDir = join(root, 'bundled');
+  const voicesDir = join(root, 'voices');
+  writeStubModelFiles(bundledDir);
+
+  const albaWav = encodeWavPcm16(sineWave(0.8, 24_000, 300, 0.4), 24_000);
+  const javertWav = encodeWavPcm16(sineWave(1.1, 24_000, 140, 0.5), 24_000);
+  const fetchedUrls: string[] = [];
+  const seenLengths: number[] = [];
+
+  const tts = new PocketTts(join(root, 'models'), voicesDir, bundledDir, {
+    presetVoicesBaseUrl: 'http://127.0.0.1:9997/voices/',
+    request: async (url) => {
+      const href = String(url);
+      fetchedUrls.push(href);
+      if (href.endsWith('alba-mackenna/casual.wav')) {
+        return new Response(albaWav, { status: 200, headers: { 'content-length': String(albaWav.byteLength) } });
+      }
+      if (href.endsWith('voice-donations/Butter.wav')) {
+        return new Response(javertWav, { status: 200, headers: { 'content-length': String(javertWav.byteLength) } });
+      }
+      return new Response('missing', { status: 404 });
+    },
+    loadTts: async () => ({
+      sampleRate: 24_000,
+      async generateAsync(req) {
+        seenLengths.push(req.generationConfig?.referenceAudio?.length ?? 0);
+        return { samples: sineWave(0.5, 24_000), sampleRate: 24_000 };
+      },
+    }),
+  });
+
+  await tts.speak('Hi from Alba', { voiceId: 'alba', requirePresetSample: true });
+  await tts.speak('Hi from Javert', { voiceId: 'javert', requirePresetSample: true });
+  // Second call for Alba must reuse the local cache with zero extra network fetches.
+  await tts.speak('Alba again', { voiceId: 'alba', requirePresetSample: true });
+
+  assert.equal(fetchedUrls.length, 2);
+  assert.equal(existsSync(join(voicesDir, 'presets', 'alba.wav')), true);
+  assert.equal(existsSync(join(voicesDir, 'presets', 'javert.wav')), true);
+  assert.notEqual(seenLengths[0], seenLengths[1]);
+  assert.equal(seenLengths[0], seenLengths[2]);
+
+  // Previewing an unreachable preset with requirePresetSample must fail clearly instead of playing another speaker.
+  await assert.rejects(
+    tts.speak('Hi from Eve', { voiceId: 'eve', requirePresetSample: true }),
+    /Could not download the Eve voice sample/i,
+  );
 });
