@@ -36,25 +36,33 @@ export function selectLlamaCppAsset(
 
   if (platform === 'win32') {
     if (arch === 'arm64') {
-      patterns.push(/-bin-win-cpu-arm64\.zip$/i, /-bin-win-.*arm64\.zip$/i);
+      patterns.push(
+        ...(preferGpu
+          ? [/^llama-.*-bin-win-vulkan-arm64\.zip$/i, /^llama-.*-bin-win-cpu-arm64\.zip$/i]
+          : [/^llama-.*-bin-win-cpu-arm64\.zip$/i, /^llama-.*-bin-win-vulkan-arm64\.zip$/i]),
+      );
     } else if (preferGpu) {
-      patterns.push(/-bin-win-vulkan-x64\.zip$/i, /-bin-win-cpu-x64\.zip$/i);
+      patterns.push(/^llama-.*-bin-win-vulkan-x64\.zip$/i, /^llama-.*-bin-win-cpu-x64\.zip$/i);
     } else {
-      patterns.push(/-bin-win-cpu-x64\.zip$/i, /-bin-win-vulkan-x64\.zip$/i);
+      patterns.push(/^llama-.*-bin-win-cpu-x64\.zip$/i, /^llama-.*-bin-win-vulkan-x64\.zip$/i);
     }
   } else if (platform === 'darwin') {
     if (arch === 'arm64') {
-      patterns.push(/-bin-macos-arm64\.(tar\.gz|zip)$/i);
+      patterns.push(/^llama-.*-bin-macos-arm64\.(tar\.gz|zip)$/i);
     } else {
-      patterns.push(/-bin-macos-x64\.(tar\.gz|zip)$/i);
+      patterns.push(/^llama-.*-bin-macos-x64\.(tar\.gz|zip)$/i);
     }
   } else if (platform === 'linux') {
     if (arch === 'arm64') {
-      patterns.push(/-bin-ubuntu-.*arm64\.(tar\.gz|zip)$/i);
+      patterns.push(
+        ...(preferGpu
+          ? [/^llama-.*-bin-ubuntu-vulkan-arm64\.(tar\.gz|zip)$/i, /^llama-.*-bin-ubuntu-arm64\.(tar\.gz|zip)$/i]
+          : [/^llama-.*-bin-ubuntu-arm64\.(tar\.gz|zip)$/i, /^llama-.*-bin-ubuntu-vulkan-arm64\.(tar\.gz|zip)$/i]),
+      );
     } else if (preferGpu) {
-      patterns.push(/-bin-ubuntu-vulkan-x64\.(tar\.gz|zip)$/i, /-bin-ubuntu-x64\.(tar\.gz|zip)$/i);
+      patterns.push(/^llama-.*-bin-ubuntu-vulkan-x64\.(tar\.gz|zip)$/i, /^llama-.*-bin-ubuntu-x64\.(tar\.gz|zip)$/i);
     } else {
-      patterns.push(/-bin-ubuntu-x64\.(tar\.gz|zip)$/i, /-bin-ubuntu-vulkan-x64\.(tar\.gz|zip)$/i);
+      patterns.push(/^llama-.*-bin-ubuntu-x64\.(tar\.gz|zip)$/i, /^llama-.*-bin-ubuntu-vulkan-x64\.(tar\.gz|zip)$/i);
     }
   }
 

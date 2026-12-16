@@ -255,3 +255,56 @@ test('LocalLlm.ensureLlamaServer auto-downloads, extracts, deduplicates, and blo
   t.after(() => llmBad.close());
   await assert.rejects(() => llmBad.ensureLlamaServer({ preferGpu: true }), /untrusted/i);
 });
+
+test('LocalLlm.ensureLlamaServer scans releases array and skips assetless stable tags and drafts', async (t) => {
+  const dir = makeTemp(t);
+  const zipBytes = makeZip([
+    { name: 'llama-server.exe', content: Buffer.from('MZ-B13385'), deflate: true },
+    { name: 'ggml-vulkan.dll', content: Buffer.from('MZ-VK'), deflate: true },
+  ]);
+
+  const request: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes('/releases?per_page=')) {
+      return Response.json([
+        {
+          tag_name: 'v1.2.0',
+          prerelease: false,
+          draft: false,
+          assets: [{ name: 'nightly-tag.txt', browser_download_url: 'http://127.0.0.1:9998/nightly-tag.txt' }],
+        },
+        {
+          tag_name: 'b13399-draft',
+          prerelease: true,
+          draft: true,
+          assets: [{ name: 'llama-b13399-bin-win-vulkan-x64.zip', browser_download_url: 'http://127.0.0.1:9998/draft.zip' }],
+        },
+        {
+          tag_name: 'b13385',
+          prerelease: true,
+          draft: false,
+          assets: [
+            { name: 'cudart-llama-bin-win-cuda-13.5-x64.zip', browser_download_url: 'http://127.0.0.1:9998/cudart.zip' },
+            { name: 'llama-b13385-bin-win-vulkan-x64.zip', browser_download_url: 'http://127.0.0.1:9998/b13385-vulkan.zip' },
+          ],
+        },
+      ]);
+    }
+    if (url.endsWith('/b13385-vulkan.zip')) {
+      return new Response(zipBytes, { status: 200, headers: { 'content-length': String(zipBytes.length) } });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const llm = new LocalLlm(dir, {
+    request,
+    llamaReleaseApiUrl: 'http://127.0.0.1:9998/releases?per_page=15',
+    platform: 'win32',
+    arch: 'x64',
+  });
+  t.after(() => llm.close());
+
+  const bin = await llm.ensureLlamaServer({ preferGpu: true });
+  assert.equal(readFileSync(bin, 'utf8'), 'MZ-B13385');
+  assert.equal(existsSync(path.join(path.dirname(bin), 'ggml-vulkan.dll')), true);
+});

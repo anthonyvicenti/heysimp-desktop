@@ -23,18 +23,29 @@ test('hardware catalog exposes all 4 GPU tiers and llama_server default backend 
 
 test('selectLlamaCppAsset picks matching Windows, macOS, and Linux prebuilt release archives', () => {
   const assets = [
-    { name: 'llama-b5500-bin-win-cpu-x64.zip', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b5500/llama-b5500-bin-win-cpu-x64.zip' },
-    { name: 'llama-b5500-bin-win-vulkan-x64.zip', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b5500/llama-b5500-bin-win-vulkan-x64.zip' },
-    { name: 'llama-b5500-bin-macos-arm64.tar.gz', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b5500/llama-b5500-bin-macos-arm64.tar.gz' },
-    { name: 'llama-b5500-bin-ubuntu-x64.tar.gz', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b5500/llama-b5500-bin-ubuntu-x64.tar.gz' },
-    { name: 'llama-b5500-bin-ubuntu-vulkan-x64.tar.gz', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b5500/llama-b5500-bin-ubuntu-vulkan-x64.tar.gz' },
+    { name: 'cudart-llama-bin-win-cuda-13.5-arm64.zip', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13385/cudart-llama-bin-win-cuda-13.5-arm64.zip' },
+    { name: 'llama-b13385-bin-win-cpu-x64.zip', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13385/llama-b13385-bin-win-cpu-x64.zip' },
+    { name: 'llama-b13385-bin-win-vulkan-x64.zip', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13385/llama-b13385-bin-win-vulkan-x64.zip' },
+    { name: 'llama-b13385-bin-win-cpu-arm64.zip', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13385/llama-b13385-bin-win-cpu-arm64.zip' },
+    { name: 'llama-b13385-bin-win-vulkan-arm64.zip', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13385/llama-b13385-bin-win-vulkan-arm64.zip' },
+    { name: 'llama-b13385-bin-macos-arm64.tar.gz', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13385/llama-b13385-bin-macos-arm64.tar.gz' },
+    { name: 'llama-b13385-bin-ubuntu-x64.tar.gz', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13385/llama-b13385-bin-ubuntu-x64.tar.gz' },
+    { name: 'llama-b13385-bin-ubuntu-vulkan-x64.tar.gz', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13385/llama-b13385-bin-ubuntu-vulkan-x64.tar.gz' },
+    { name: 'llama-b13385-bin-ubuntu-arm64.tar.gz', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13385/llama-b13385-bin-ubuntu-arm64.tar.gz' },
+    { name: 'llama-b13385-bin-ubuntu-vulkan-arm64.tar.gz', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13385/llama-b13385-bin-ubuntu-vulkan-arm64.tar.gz' },
   ];
 
-  assert.equal(selectLlamaCppAsset(assets, { platform: 'win32', arch: 'x64', preferGpu: true })?.name, 'llama-b5500-bin-win-vulkan-x64.zip');
-  assert.equal(selectLlamaCppAsset(assets, { platform: 'win32', arch: 'x64', preferGpu: false })?.name, 'llama-b5500-bin-win-cpu-x64.zip');
-  assert.equal(selectLlamaCppAsset(assets, { platform: 'darwin', arch: 'arm64', preferGpu: true })?.name, 'llama-b5500-bin-macos-arm64.tar.gz');
-  assert.equal(selectLlamaCppAsset(assets, { platform: 'linux', arch: 'x64', preferGpu: true })?.name, 'llama-b5500-bin-ubuntu-vulkan-x64.tar.gz');
-  assert.equal(selectLlamaCppAsset(assets, { platform: 'linux', arch: 'x64', preferGpu: false })?.name, 'llama-b5500-bin-ubuntu-x64.tar.gz');
+  assert.equal(selectLlamaCppAsset(assets, { platform: 'win32', arch: 'x64', preferGpu: true })?.name, 'llama-b13385-bin-win-vulkan-x64.zip');
+  assert.equal(selectLlamaCppAsset(assets, { platform: 'win32', arch: 'x64', preferGpu: false })?.name, 'llama-b13385-bin-win-cpu-x64.zip');
+  assert.equal(selectLlamaCppAsset(assets, { platform: 'win32', arch: 'arm64', preferGpu: true })?.name, 'llama-b13385-bin-win-vulkan-arm64.zip');
+  assert.equal(selectLlamaCppAsset(assets, { platform: 'win32', arch: 'arm64', preferGpu: false })?.name, 'llama-b13385-bin-win-cpu-arm64.zip');
+  assert.equal(selectLlamaCppAsset(assets, { platform: 'darwin', arch: 'arm64', preferGpu: true })?.name, 'llama-b13385-bin-macos-arm64.tar.gz');
+  assert.equal(selectLlamaCppAsset(assets, { platform: 'linux', arch: 'x64', preferGpu: true })?.name, 'llama-b13385-bin-ubuntu-vulkan-x64.tar.gz');
+  assert.equal(selectLlamaCppAsset(assets, { platform: 'linux', arch: 'x64', preferGpu: false })?.name, 'llama-b13385-bin-ubuntu-x64.tar.gz');
+  assert.equal(selectLlamaCppAsset(assets, { platform: 'linux', arch: 'arm64', preferGpu: true })?.name, 'llama-b13385-bin-ubuntu-vulkan-arm64.tar.gz');
+
+  // Must never match CUDA runtime helper zips (`cudart-llama-...`).
+  assert.equal(selectLlamaCppAsset([assets[0]!], { platform: 'win32', arch: 'arm64', preferGpu: true }), null);
 });
 
 test('classifyHardware routes CPU-only, weak GPU, moderate GPU, strong GPU, and Apple Silicon accurately', () => {

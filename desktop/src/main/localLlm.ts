@@ -53,7 +53,10 @@ export interface LocalLlmPorts {
 }
 
 const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
-const DEFAULT_LLAMA_RELEASE_API = 'https://api.github.com/repos/ggml-org/llama.cpp/releases/latest';
+// Use the releases list (not `/releases/latest`) because ggml-org/llama.cpp tags
+// stable releases like `v1.2.0` with only `nightly-tag.txt` and publishes the
+// prebuilt `bNNNN` binary releases as GitHub prereleases.
+const DEFAULT_LLAMA_RELEASE_API = 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15';
 const DEFAULT_IDLE_MS = 5 * 60_000;
 const MAX_GGUF_BYTES = 24 * 1024 ** 3; // 24 GB safety cap
 const MAX_RUNTIME_ARCHIVE_BYTES = 250 * 1024 ** 2; // 250 MB safety cap
@@ -563,24 +566,34 @@ export class LocalLlm {
         credentials: 'omit',
       });
       if (!metaRes.ok) {
-        throw new Error(`Could not look up local AI engine release (HTTP ${metaRes.status}).`);
+        const hint = metaRes.status === 403 || metaRes.status === 429
+          ? ' (GitHub rate limit — wait a few minutes and retry)'
+          : '';
+        throw new Error(`Could not look up local AI engine release (HTTP ${metaRes.status})${hint}.`);
       }
-      const meta = (await metaRes.json()) as { assets?: unknown };
-      const rawAssets = Array.isArray(meta.assets) ? meta.assets : [];
-      const assets: ReleaseAssetRef[] = rawAssets
-        .filter((a): a is ReleaseAssetRef => (
-          Boolean(a) &&
-          typeof a === 'object' &&
-          typeof (a as ReleaseAssetRef).name === 'string' &&
-          typeof (a as ReleaseAssetRef).browser_download_url === 'string'
-        ))
-        .map((a) => ({ name: a.name, browser_download_url: a.browser_download_url }));
-
-      const chosen = selectLlamaCppAsset(assets, {
-        platform: this.platform,
-        arch: this.arch,
-        preferGpu: opts.preferGpu !== false,
-      });
+      const payload = (await metaRes.json()) as unknown;
+      const releases = Array.isArray(payload) ? payload : [payload];
+      let chosen: ReleaseAssetRef | null = null;
+      for (const entry of releases) {
+        if (!entry || typeof entry !== 'object') continue;
+        const rec = entry as { draft?: unknown; assets?: unknown };
+        if (rec.draft === true) continue;
+        const rawAssets = Array.isArray(rec.assets) ? rec.assets : [];
+        const assets: ReleaseAssetRef[] = rawAssets
+          .filter((a): a is ReleaseAssetRef => (
+            Boolean(a) &&
+            typeof a === 'object' &&
+            typeof (a as ReleaseAssetRef).name === 'string' &&
+            typeof (a as ReleaseAssetRef).browser_download_url === 'string'
+          ))
+          .map((a) => ({ name: a.name, browser_download_url: a.browser_download_url }));
+        chosen = selectLlamaCppAsset(assets, {
+          platform: this.platform,
+          arch: this.arch,
+          preferGpu: opts.preferGpu !== false,
+        });
+        if (chosen) break;
+      }
       if (!chosen) {
         throw new Error(`No prebuilt llama-server release found for ${this.platform}/${this.arch}.`);
       }
@@ -608,6 +621,7 @@ export class LocalLlm {
 
       const chunks: Buffer[] = [];
       let received = 0;
+      let lastPct = -1;
       const reader = res.body.getReader();
       try {
         for (;;) {
@@ -620,8 +634,12 @@ export class LocalLlm {
           }
           chunks.push(Buffer.from(value));
           const frac = contentLength > 0 ? 0.05 + 0.85 * Math.min(1, received / contentLength) : 0.45;
-          this.setState('downloading', `Downloading local AI engine (${Math.round(frac * 100)}%)…`, frac);
-          opts.progress?.(frac, 'Downloading local AI engine…');
+          const pct = Math.round(frac * 100);
+          if (pct !== lastPct) {
+            lastPct = pct;
+            this.setState('downloading', `Downloading local AI engine (${pct}%)…`, frac);
+            opts.progress?.(frac, 'Downloading local AI engine…');
+          }
         }
       } finally {
         reader.releaseLock();
@@ -722,6 +740,7 @@ export class LocalLlm {
 
       const reader = response.body.getReader();
       const fh = await open(temp, received > 0 ? 'a' : 'w', 0o600);
+      let lastPct = -1;
       try {
         for (;;) {
           const { done, value } = await reader.read();
@@ -731,8 +750,12 @@ export class LocalLlm {
           await fh.writeFile(value);
           received += value.byteLength;
           const frac = total > 0 ? Math.min(0.99, received / total) : 0.5;
-          this.setState('downloading', `Downloading ${option.name} (${Math.round(frac * 100)}%)…`, frac);
-          progress?.(frac, `Downloading ${option.name}…`);
+          const pct = Math.round(frac * 100);
+          if (pct !== lastPct) {
+            lastPct = pct;
+            this.setState('downloading', `Downloading ${option.name} (${pct}%)…`, frac);
+            progress?.(frac, `Downloading ${option.name}…`);
+          }
         }
       } finally {
         await fh.close();
@@ -794,12 +817,18 @@ export class LocalLlm {
     const child = this.spawnFn(
       binary,
       ['--host', '127.0.0.1', '--port', String(port), '--model', modelPath, '--ctx-size', ctxSize, '-ngl', gpuLayers],
-      { cwd: this.llmDir, shell: false, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] },
+      { cwd: this.binDir, shell: false, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] },
     );
     this.serverProcess = child;
     this.serverPort = port;
     this.serverModel = ggufFilename;
     this.activeModel = ggufFilename;
+
+    // Drain stderr continuously so the child never deadlocks on a full OS pipe buffer.
+    let stderrTail = '';
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      stderrTail = (stderrTail + String(chunk)).slice(-1500);
+    });
 
     child.once('exit', () => {
       if (this.serverProcess === child) {
@@ -813,11 +842,14 @@ export class LocalLlm {
       }
     });
 
-    // Wait for /health to report 200 OK.
-    const deadline = Date.now() + 30_000;
+    // Wait for /health to report 200 OK (up to 90s for slower drives / larger models).
+    const deadline = Date.now() + 90_000;
     while (Date.now() < deadline) {
       active.throwIfAborted();
-      if (this.serverProcess !== child) throw new Error('llama-server exited before becoming ready.');
+      if (this.serverProcess !== child) {
+        const lastLine = stderrTail.trim().split(/\r?\n/).at(-1)?.trim();
+        throw new Error(lastLine ? `llama-server exited before becoming ready (${lastLine}).` : 'llama-server exited before becoming ready.');
+      }
       try {
         const res = await this.request(`http://127.0.0.1:${port}/health`, { signal: active, credentials: 'omit' });
         if (res.ok) {
