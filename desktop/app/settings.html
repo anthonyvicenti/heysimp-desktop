@@ -567,14 +567,22 @@
           <div class="card stack-sm">
             <div class="row-between wrap gap-sm">
               <div class="stack-2xs">
-                <strong id="local-selected-model-title"></strong>
-                <label id="local-alt-wrap" class="check-row muted-xs" hidden>
-                  <input id="local-alt-check" type="checkbox">
-                  <span id="local-alt-label"></span>
-                </label>
+                <strong>Choose what to download</strong>
+                <span id="local-selected-model-title" class="muted-xs"></span>
               </div>
-              <button type="button" id="local-setup-btn" class="btn primary">Set up &amp; Download</button>
+              <div class="row gap-xs">
+                <button type="button" id="local-cancel-btn" class="btn ghost sm" hidden>Cancel</button>
+                <button type="button" id="local-setup-btn" class="btn primary">Download selected</button>
+              </div>
             </div>
+
+            <div id="local-bundle-list" class="bundle-list" role="group" aria-label="Local components to download"></div>
+
+            <label id="local-alt-wrap" class="check-row muted-xs" hidden>
+              <input id="local-alt-check" type="checkbox">
+              <span id="local-alt-label"></span>
+            </label>
+
             <progress id="local-setup-progress" class="bar" max="100" value="0" hidden></progress>
             <p id="local-setup-note" class="muted-xs" hidden></p>
 

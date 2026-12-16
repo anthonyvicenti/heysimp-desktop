@@ -55,4 +55,18 @@ test('ZIP resolution stays inside one exported folder, including multi-view laye
     async () => {}), /missing/);
   assert.throws(() => unpack(zipSync({ ...files, 'cat/../nested.zip': file }).buffer, 'pro2d'));
   assert.throws(() => unpack(zipSync({ ...files, 'cat/cat.model3.json': file }).buffer, 'pro2d'));
+
+  // macOS Finder metadata (`__MACOSX`, `._*`, `.DS_Store`), flat textures, and JPEG layers unpack cleanly.
+  const macModel = strToU8(JSON.stringify({ meshes: [{ texture: 'face.jpg' }] }));
+  const macZip = zipSync({
+    '__MACOSX/cat/._model.json': strToU8('junk'),
+    'cat/.DS_Store': strToU8('junk'),
+    'cat/model.json': macModel,
+    'cat/face.jpg': file,
+  });
+  let seenFlat = '';
+  await withPro2dPackage(macZip.buffer, async ({ textures }) => {
+    seenFlat = textures['face.jpg'] ?? '';
+  });
+  assert.match(seenFlat, /^blob:/);
 });

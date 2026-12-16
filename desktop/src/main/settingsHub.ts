@@ -66,6 +66,8 @@ import type { ProviderUpdate } from '../lib/providers';
 import type {
   AppMode,
   CharacterSummary,
+  LocalDownloadItemId,
+  LocalDownloadItemState,
   LookModelItem,
   ModulesState,
   PersonalityState,
@@ -122,6 +124,9 @@ export interface SettingsHubDeps {
   accountCleanup(): ModelCleanup | null;
   // Local mode hooks
   localCompanion(): LocalCompanion;
+  ensureStarterBundle?(slug: string, signal?: AbortSignal): Promise<{ cached: boolean; reason?: 'auth_required' | 'unavailable' }>;
+  whisperInstalled?(): boolean;
+  prepareWhisper?(progress: (fraction: number) => void, signal?: AbortSignal): Promise<void>;
   pocketTts(): PocketTts;
   localLlm(): LocalLlm;
   probeHardware(): Promise<HardwareProfile>;
@@ -219,11 +224,15 @@ export class SettingsHub {
   private pro2dJobs: Pro2dJob[] = [];
   private pro2dPoll: ReturnType<typeof setInterval> | null = null;
   private preview: SelectionView | null = null;
+  private lookNote = '';
   private pickedUpload?: AvatarFile & { requestId: string };
   private uploadDraftId = '';
   private uploadPhase = '';
   private hardware: HardwareProfile | null = null;
   private cachedSystemVoices: string[] = [];
+  private bundleRunning = false;
+  private bundleAbort: AbortController | null = null;
+  private bundleProgress: Partial<Record<LocalDownloadItemId, { status: LocalDownloadItemState['status']; progress: number; note: string }>> = {};
   private closed = false;
   private readonly abort = new AbortController();
 
@@ -473,7 +482,7 @@ export class SettingsHub {
       preview: this.preview,
       activeJob: null,
       recentJobs: [],
-      note: '',
+      note: this.lookNote,
       error: '',
     };
   }
@@ -552,6 +561,89 @@ export class SettingsHub {
     return { available: true, ...mod.snapshot() };
   }
 
+  private buildSetupBundle(): SettingsSnapshot['engine']['local']['setupBundle'] {
+    const localCfg = this.deps.getLocalLlmConfig();
+    const llmStatus = this.deps.localLlm().status();
+    const pocket = this.deps.pocketTts();
+    const local = this.deps.localCompanion();
+    const spec = tierSpec(localCfg.tier);
+    const opt = spec.primary;
+
+    const llmInstalled = localCfg.backend === 'ollama'
+      ? llmStatus.ollamaRunning && llmStatus.ollamaModels.some((m) => m === opt.ollamaTag || m.startsWith(`${opt.ollamaTag}:`))
+      : llmStatus.llamaServerInstalled && llmStatus.installedGgufs.includes(opt.ggufFilename);
+    const pocketInstalled = pocket.ready || pocket.isInstalled();
+    const whisperInstalled = this.deps.whisperInstalled?.() ?? false;
+    const cachedStarters = STARTER_BODIES
+      .filter((body) => Boolean(local.starterFolderPath(body.slug)))
+      .map((body) => body.slug);
+    const startersInstalled = cachedStarters.length === STARTER_BODIES.length;
+
+    const mergeState = (
+      id: LocalDownloadItemId,
+      installed: boolean,
+      base: Omit<LocalDownloadItemState, 'id' | 'installed' | 'status' | 'progress' | 'note'>,
+    ): LocalDownloadItemState => {
+      const live = this.bundleProgress[id];
+      if (live && (live.status === 'downloading' || live.status === 'needs_signin' || live.status === 'error')) {
+        if (installed && live.status !== 'downloading') {
+          return { id, ...base, installed: true, status: 'ready', progress: 1, note: 'Installed' };
+        }
+        return { id, ...base, installed, ...live };
+      }
+      if (id === 'llm' && (llmStatus.state === 'downloading' || llmStatus.state === 'starting')) {
+        return { id, ...base, installed, status: 'downloading', progress: llmStatus.progress, note: llmStatus.note };
+      }
+      if (id === 'pocket_tts' && pocket.statusView().status === 'downloading') {
+        const pv = pocket.statusView();
+        return { id, ...base, installed, status: 'downloading', progress: pv.progress, note: pv.note };
+      }
+      return {
+        id,
+        ...base,
+        installed,
+        status: installed ? 'ready' : 'idle',
+        progress: installed ? 1 : 0,
+        note: installed ? 'Ready' : '',
+      };
+    };
+
+    return {
+      running: this.bundleRunning,
+      cachedStarters,
+      items: [
+        mergeState('llm', llmInstalled, {
+          label: `AI Brain (${opt.name})`,
+          detail: localCfg.backend === 'ollama'
+            ? 'Pulled via Ollama for local chat'
+            : 'Built-in llama-server engine + local chat model',
+          sizeLabel: `~${opt.downloadGb.toFixed(1)} GB`,
+          sizeGb: opt.downloadGb,
+        }),
+        mergeState('pocket_tts', pocketInstalled, {
+          label: 'Offline Voice (Pocket TTS)',
+          detail: 'Natural local voices + instant WAV voice cloning',
+          sizeLabel: '~150 MB',
+          sizeGb: 0.15,
+        }),
+        mergeState('whisper', whisperInstalled, {
+          label: 'Voice Listening (Whisper)',
+          detail: 'Hands-free local speech recognition for Live Talk',
+          sizeLabel: '~103 MB',
+          sizeGb: 0.1,
+        }),
+        mergeState('starters', startersInstalled, {
+          label: 'Starter 2D Avatars',
+          detail: cachedStarters.length
+            ? `${cachedStarters.length}/${STARTER_BODIES.length} downloaded (Alya, Amber, Maomao, Tohru, Ryuko)`
+            : 'Alya, Amber, Maomao, Tohru, and Ryuko (Pro2D)',
+          sizeLabel: '~40 MB',
+          sizeGb: 0.04,
+        }),
+      ],
+    };
+  }
+
   private buildEngine(): SettingsSnapshot['engine'] {
     const connView = this.deps.connections().profile.view(false);
     const llmStatus = this.deps.localLlm().status();
@@ -583,6 +675,7 @@ export class SettingsHub {
         setupState: llmStatus.state,
         setupProgress: llmStatus.progress,
         setupNote: llmStatus.note,
+        setupBundle: this.buildSetupBundle(),
         gameFriendlySleep: localCfg.gameFriendlySleep,
         compatible: { ...connView.llm },
         agentPaired: connView.paired,
@@ -639,13 +732,26 @@ export class SettingsHub {
     };
   }
 
+  /** Called when background starter caching completes for a slug; upgrades active fallback preview live. */
+  async onStarterCached(slug: string): Promise<void> {
+    if (this.closed || this.deps.getMode() !== 'local') return;
+    if (this.preview && this.preview.model.slug === slug && this.preview.url === null) {
+      await this.selectLocalPreview(slug).catch(() => undefined);
+      this.emit();
+    }
+  }
+
   private async selectLocalPreview(slug: string): Promise<void> {
+    this.lookNote = '';
     const local = this.deps.localCompanion();
     const localModel = local.listModels().find((m) => m.slug === slug);
     if (localModel) {
       const file = local.modelFilePath(slug);
       if (!file) throw new Error('Model file missing on disk.');
-      const url = this.previewAssets.selectLocalPackage(file, localModel.format);
+      const isFolder = localModel.storage === 'folder';
+      const url = isFolder
+        ? this.previewAssets.selectLocalFolder(file)
+        : this.previewAssets.selectLocalPackage(file, localModel.format);
       this.preview = {
         model: {
           slug: localModel.slug,
@@ -659,30 +765,44 @@ export class SettingsHub {
         },
         url,
         draft: false,
-        asset: { format: localModel.format, revision: localModel.revision, mappingRevision: 0, packaged: true, mapping: null },
+        asset: { format: localModel.format, revision: localModel.revision, mappingRevision: 0, packaged: !isFolder, mapping: null },
       };
       return;
     }
 
     const starter = STARTER_BODIES.find((b) => b.slug === slug);
     if (!starter) throw new Error('Model not found.');
-    const folder = local.starterFolderPath(slug);
+    let folder = local.starterFolderPath(slug);
+    let cacheReason: 'auth_required' | 'unavailable' | undefined;
+    if (!folder && this.deps.ensureStarterBundle) {
+      const fetched = await this.deps.ensureStarterBundle(slug, this.abort.signal).catch(() => ({ cached: false, reason: 'unavailable' as const }));
+      cacheReason = fetched.reason;
+      if (fetched.cached) {
+        folder = local.starterFolderPath(slug);
+        if (local.activeCharacter.avatar === slug) local.refreshModel();
+      }
+    }
     const url = folder ? this.previewAssets.selectLocalFolder(folder) : null;
-    if (!folder) this.previewAssets.clear();
+    if (!folder) {
+      this.previewAssets.clear();
+      this.lookNote = cacheReason === 'auth_required'
+        ? 'Sign in to HeySimp once to cache the 5 starter 2D bodies for offline Local Mode, or click Import model to load any .vrm, .pro2d, .zip, or Pro2D model.json from your PC.'
+        : 'Starter 2D files are not cached locally yet. Sign in to HeySimp once to download them for offline use, or import any .vrm, .pro2d, .zip, or Pro2D model.json.';
+    }
     this.preview = {
       model: {
         slug: starter.slug,
         name: starter.name,
         source: starter.builtin ? 'builtin' : 'starter',
         format: 'pro2d',
-        revision: folder ? 'local-starter' : 'bundled',
+        revision: folder ? `local-starter-${slug}` : 'bundled',
         mappingRevision: 0,
         size: 0,
         actions: ['preview', 'apply'],
       },
       url,
       draft: false,
-      asset: { format: 'pro2d', revision: folder ? 'local-starter' : 'bundled', mappingRevision: 0, packaged: false, mapping: null },
+      asset: { format: 'pro2d', revision: folder ? `local-starter-${slug}` : 'bundled', mappingRevision: 0, packaged: false, mapping: null },
     };
   }
 
@@ -1018,7 +1138,11 @@ export class SettingsHub {
             }
           } else {
             const local = this.deps.localCompanion();
+            if (!local.starterFolderPath(slug) && this.deps.ensureStarterBundle) {
+              await this.deps.ensureStarterBundle(slug, this.abort.signal).catch(() => undefined);
+            }
             local.updateCharacter(local.characterId, { avatar: slug });
+            local.refreshModel();
           }
           this.notice = 'Look updated.';
           this.emit();
@@ -1503,6 +1627,227 @@ export class SettingsHub {
           this.emit();
           return { snapshot: this.buildSnapshot() };
         }
+        case 'downloadLocalBundle': {
+          if (this.bundleRunning) return { snapshot: this.buildSnapshot() };
+          const requested = new Set<LocalDownloadItemId>(action.items);
+          if (!requested.size) throw new Error('Check at least one item to download.');
+          if (!isHardwareTierId(action.tier)) throw new Error('Unknown hardware tier.');
+
+          const controller = new AbortController();
+          this.bundleAbort = controller;
+          this.bundleRunning = true;
+          const signal = AbortSignal.any([this.abort.signal, controller.signal]);
+          this.deps.saveLocalLlmConfig({ tier: action.tier });
+          for (const id of requested) {
+            this.bundleProgress[id] = { status: 'idle', progress: 0, note: 'Queued…' };
+          }
+          this.emit();
+
+          const finished: string[] = [];
+          const issues: string[] = [];
+
+          try {
+            // 1. Whisper speech recognition (~103 MB — fast)
+            if (requested.has('whisper') && !signal.aborted) {
+              if (this.deps.whisperInstalled?.()) {
+                this.bundleProgress.whisper = { status: 'ready', progress: 1, note: 'Ready' };
+              } else if (this.deps.prepareWhisper) {
+                this.bundleProgress.whisper = { status: 'downloading', progress: 0.02, note: 'Downloading Whisper…' };
+                this.emit();
+                try {
+                  await this.deps.prepareWhisper((frac) => {
+                    this.bundleProgress.whisper = {
+                      status: 'downloading',
+                      progress: frac,
+                      note: `Downloading Whisper (${Math.round(frac * 100)}%)…`,
+                    };
+                    this.emit();
+                  }, signal);
+                  this.bundleProgress.whisper = { status: 'ready', progress: 1, note: 'Ready' };
+                  finished.push('Whisper');
+                } catch (err) {
+                  if (!signal.aborted) {
+                    const msg = errorMessage(err, 'Whisper download failed.');
+                    this.bundleProgress.whisper = { status: 'error', progress: 0, note: msg };
+                    issues.push(`Whisper: ${msg}`);
+                  }
+                }
+                this.emit();
+              }
+            }
+
+            // 2. Pocket TTS offline voices (~150 MB — fast)
+            if (requested.has('pocket_tts') && !signal.aborted) {
+              const pocket = this.deps.pocketTts();
+              if (pocket.ready || pocket.isInstalled()) {
+                this.bundleProgress.pocket_tts = { status: 'ready', progress: 1, note: 'Ready' };
+              } else {
+                this.bundleProgress.pocket_tts = { status: 'downloading', progress: 0.02, note: 'Downloading Pocket TTS…' };
+                this.emit();
+                try {
+                  await pocket.prepare((frac) => {
+                    this.bundleProgress.pocket_tts = {
+                      status: 'downloading',
+                      progress: frac,
+                      note: pocket.statusView().note || `Downloading Pocket TTS (${Math.round(frac * 100)}%)…`,
+                    };
+                    this.emit();
+                  }, signal);
+                  this.bundleProgress.pocket_tts = { status: 'ready', progress: 1, note: 'Ready' };
+                  finished.push('Pocket TTS');
+                } catch (err) {
+                  if (!signal.aborted) {
+                    const msg = errorMessage(err, 'Pocket TTS download failed.');
+                    this.bundleProgress.pocket_tts = { status: 'error', progress: 0, note: msg };
+                    issues.push(`Pocket TTS: ${msg}`);
+                  }
+                }
+                this.emit();
+              }
+            }
+
+            // 3. Starter 2D Pro2D avatars (~40 MB total)
+            if (requested.has('starters') && !signal.aborted) {
+              const local = this.deps.localCompanion();
+              const wantedSlugs = action.starters?.length
+                ? STARTER_BODIES.map((b) => b.slug).filter((slug) => action.starters!.includes(slug))
+                : STARTER_BODIES.map((b) => b.slug);
+              const missing = wantedSlugs.filter((slug) => !local.starterFolderPath(slug));
+              if (!missing.length) {
+                this.bundleProgress.starters = { status: 'ready', progress: 1, note: 'All selected avatars ready' };
+              } else if (!this.deps.ensureStarterBundle) {
+                this.bundleProgress.starters = {
+                  status: 'needs_signin',
+                  progress: 0,
+                  note: 'Sign in to HeySimp once to download starter 2D avatars.',
+                };
+              } else {
+                let authBlocked = false;
+                let doneCount = 0;
+                for (let i = 0; i < missing.length; i++) {
+                  if (signal.aborted) break;
+                  const slug = missing[i]!;
+                  const label = STARTER_BODIES.find((b) => b.slug === slug)?.name ?? slug;
+                  this.bundleProgress.starters = {
+                    status: 'downloading',
+                    progress: i / missing.length,
+                    note: `Downloading ${label} (${i + 1}/${missing.length})…`,
+                  };
+                  this.emit();
+                  const res = await this.deps.ensureStarterBundle(slug, signal).catch(() => ({ cached: false, reason: 'unavailable' as const }));
+                  if (res.cached) {
+                    doneCount += 1;
+                    if (local.activeCharacter.avatar === slug) local.refreshModel();
+                  } else if (res.reason === 'auth_required') {
+                    authBlocked = true;
+                    break;
+                  }
+                }
+                if (!signal.aborted) {
+                  if (authBlocked) {
+                    this.bundleProgress.starters = {
+                      status: 'needs_signin',
+                      progress: 0,
+                      note: 'Sign in to HeySimp once to download starter 2D avatars, or import any 2D/3D file in Look & Models.',
+                    };
+                  } else if (doneCount === missing.length) {
+                    this.bundleProgress.starters = { status: 'ready', progress: 1, note: 'All starter 2D avatars ready' };
+                    finished.push('Starter 2D Avatars');
+                  } else {
+                    this.bundleProgress.starters = {
+                      status: 'error',
+                      progress: doneCount / missing.length,
+                      note: `Downloaded ${doneCount}/${missing.length} starter avatars. Retry when online.`,
+                    };
+                    issues.push('Some starter 2D avatars could not download');
+                  }
+                }
+                this.emit();
+              }
+            }
+
+            // 4. Local AI Brain (`llama-server` default, or Ollama if user swapped in Advanced)
+            if (requested.has('llm') && !signal.aborted) {
+              const cfg = this.deps.getLocalLlmConfig();
+              const backend: LocalLlmBackend = cfg.backend === 'ollama' ? 'ollama' : 'llama_server';
+              const spec = tierSpec(action.tier);
+              const opt = action.useAlternative ? spec.alternative : spec.primary;
+              const llm = this.deps.localLlm();
+              llm.setBackend(backend);
+              this.deps.saveLocalLlmConfig({ backend, tier: action.tier });
+              this.bundleProgress.llm = { status: 'downloading', progress: 0.02, note: `Setting up ${opt.name}…` };
+              this.emit();
+              try {
+                if (backend === 'ollama') {
+                  const check = await llm.checkOllama(cfg.ollamaUrl, signal);
+                  if (!check.running) {
+                    throw new Error('Ollama is not running. Start Ollama or reset to Built-in in Advanced.');
+                  }
+                  if (!check.models.includes(opt.ollamaTag)) {
+                    await llm.pullOllamaModel(opt.ollamaTag, cfg.ollamaUrl, (frac, note) => {
+                      this.bundleProgress.llm = { status: 'downloading', progress: frac, note };
+                      this.emit();
+                    }, signal);
+                  }
+                  this.deps.saveLocalLlmConfig({ model: opt.ollamaTag });
+                  const cur = this.deps.connections().profile.view(false);
+                  this.deps.connections().profile.save({ ...cur, chat: 'ollama', ollama: { url: cfg.ollamaUrl, model: opt.ollamaTag } });
+                } else {
+                  await llm.ensureLlamaServer({
+                    preferGpu: action.tier !== 'no_gpu',
+                    progress: (frac, note) => {
+                      this.bundleProgress.llm = { status: 'downloading', progress: frac * 0.12, note };
+                      this.emit();
+                    },
+                    signal,
+                  });
+                  await llm.downloadGguf(opt, (frac, note) => {
+                    this.bundleProgress.llm = { status: 'downloading', progress: 0.12 + frac * 0.88, note };
+                    this.emit();
+                  }, signal);
+                  this.deps.saveLocalLlmConfig({ model: opt.ggufFilename });
+                  const cur = this.deps.connections().profile.view(false);
+                  this.deps.connections().profile.save({ ...cur, chat: 'llama_server' });
+                }
+                this.bundleProgress.llm = { status: 'ready', progress: 1, note: `${opt.name} ready` };
+                finished.push(opt.name);
+              } catch (err) {
+                if (!signal.aborted) {
+                  const msg = errorMessage(err, 'AI model download failed.');
+                  this.bundleProgress.llm = { status: 'error', progress: 0, note: msg };
+                  issues.push(`AI Brain: ${msg}`);
+                }
+              }
+              this.emit();
+            }
+
+            if (signal.aborted) {
+              for (const id of requested) {
+                if (this.bundleProgress[id]?.status === 'downloading' || this.bundleProgress[id]?.note === 'Queued…') {
+                  this.bundleProgress[id] = { status: 'idle', progress: 0, note: 'Cancelled' };
+                }
+              }
+              this.notice = 'Local setup cancelled.';
+            } else if (issues.length) {
+              this.error = issues[0]!;
+            } else if (finished.length) {
+              this.notice = `Ready: ${finished.join(', ')}.`;
+            } else {
+              this.notice = 'Everything selected is already set up.';
+            }
+          } finally {
+            if (this.bundleAbort === controller) this.bundleAbort = null;
+            this.bundleRunning = false;
+            this.emit();
+          }
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'cancelLocalBundle': {
+          this.bundleAbort?.abort();
+          this.notice = 'Cancelling downloads…';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
         case 'selectLocalModel': {
           const url = action.ollamaUrl?.trim() || this.deps.getLocalLlmConfig().ollamaUrl;
           this.deps.saveLocalLlmConfig({ model: action.model.trim(), ollamaUrl: url });
@@ -1573,6 +1918,7 @@ export class SettingsHub {
   close(): void {
     this.closed = true;
     this.stopPro2dPolling();
+    this.bundleAbort?.abort();
     this.abort.abort();
     this.previewAssets.clear();
   }

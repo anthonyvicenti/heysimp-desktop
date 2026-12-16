@@ -1289,6 +1289,65 @@ details[open] > .details-summary .chev { transform: rotate(180deg); }
 }
 .tier-hint { font-size: 11.5px; color: var(--muted); }
 
+.bundle-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.bundle-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.bundle-row.ready {
+  border-color: color-mix(in srgb, var(--ok) 35%, var(--border));
+}
+.bundle-row-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+.bundle-row-main input[type="checkbox"] {
+  margin-top: 2px;
+  flex: none;
+}
+.bundle-row-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bundle-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bundle-row-title {
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--ink);
+}
+.bundle-row-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.bundle-row-note {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.bundle-row-note.warn { color: var(--warn); }
+.bundle-row-note.error { color: var(--danger); }
+
 /* ─── Toast ─────────────────────────────────────────────────── */
 .toast {
   position: fixed;

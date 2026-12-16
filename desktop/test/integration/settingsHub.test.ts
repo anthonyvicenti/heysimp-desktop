@@ -80,6 +80,9 @@ function setupHub(t: TestContext) {
   const vrmSamplePath = path.join(root, 'custom.vrm');
   writeFileSync(vrmSamplePath, Buffer.from('glTF\x02\x00\x00\x00'));
 
+  let whisperReady = false;
+  let starterCalls = 0;
+
   const hub = new SettingsHub({
     getMode: () => mode,
     isFirstRun: () => false,
@@ -101,6 +104,16 @@ function setupHub(t: TestContext) {
     accountRefreshModel: async () => undefined,
     accountCleanup: () => null,
     localCompanion: () => local,
+    ensureStarterBundle: async () => {
+      starterCalls += 1;
+      return { cached: false, reason: 'auth_required' };
+    },
+    whisperInstalled: () => whisperReady,
+    prepareWhisper: async (progress) => {
+      progress(0.5);
+      whisperReady = true;
+      progress(1);
+    },
     pocketTts: () => pocket,
     localLlm: () => llm,
     probeHardware: async () => classifyHardware({
@@ -140,7 +153,7 @@ function setupHub(t: TestContext) {
     pocket.close();
   });
 
-  return { hub, local, pocket, pushed, getMode: () => mode };
+  return { hub, local, pocket, pushed, getMode: () => mode, getStarterCalls: () => starterCalls };
 }
 
 test('SettingsHub serves 5 starter bodies, local character switching, local VRM import, Pocket TTS voice cloning, and 4-tier hardware detection', async (t) => {
@@ -185,4 +198,26 @@ test('SettingsHub serves 5 starter bodies, local character switching, local VRM 
   assert.equal(getMode(), 'heysimp');
   assert.equal(cloud.snapshot.mode, 'heysimp');
   assert.equal(cloud.snapshot.signIn.signedIn, false);
+});
+
+test('SettingsHub downloadLocalBundle downloads checked local items and gracefully marks auth-gated starters without blocking', async (t) => {
+  const { hub, getStarterCalls } = setupHub(t);
+
+  const before = await hub.act({ type: 'snapshot' });
+  const ids = before.snapshot.engine.local.setupBundle.items.map((i) => i.id);
+  assert.deepEqual(ids, ['llm', 'pocket_tts', 'whisper', 'starters']);
+  assert.equal(before.snapshot.engine.local.setupBundle.items.find((i) => i.id === 'whisper')?.installed, false);
+
+  const after = await hub.act({
+    type: 'downloadLocalBundle',
+    items: ['whisper', 'starters'],
+    tier: 'moderate_gpu',
+  });
+  const whisperItem = after.snapshot.engine.local.setupBundle.items.find((i) => i.id === 'whisper');
+  const startersItem = after.snapshot.engine.local.setupBundle.items.find((i) => i.id === 'starters');
+  assert.equal(whisperItem?.installed, true);
+  assert.equal(whisperItem?.status, 'ready');
+  assert.equal(startersItem?.status, 'needs_signin');
+  assert.equal(getStarterCalls(), 1);
+  assert.equal(after.snapshot.engine.local.setupBundle.running, false);
 });

@@ -50,6 +50,7 @@ import { Account, type Sealer, SignInProblem } from './account';
 import { AppSound } from './appSound';
 import { CallAppSound } from './callAppSound';
 import { Companion, type CompanionView } from './companion';
+import { WORKER_URL } from './config';
 import { Connections } from './connections';
 import { FocusSession, parseEmotionPrefix } from './focusMode';
 import { probeHardware } from './hardwareProbe';
@@ -68,6 +69,7 @@ import { PocketTts } from './pocketTts';
 import { captureForWatch, captureScreen as captureScreenForOverlay } from './screenCapture';
 import { SettingsHub, type ModulesBridgePort } from './settingsHub';
 import { createMainLogger, type Settings, SettingsStore } from './settingsStore';
+import { StarterCache } from './starterCache';
 import { LiveTalk, type TalkView } from './talk';
 import { characterMenu, lookMenu, simpleTrayMenu } from './tray';
 import { MAX_NAME_CHARS, SpeakerModel, VoiceBook, VoiceStore } from './voices';
@@ -156,6 +158,7 @@ let voiceTailUntil = 0;
 let speech: LocalSpeech;
 let pocketTts: PocketTts;
 let localLlm: LocalLlm;
+let starterCache: StarterCache;
 let liveHearing: WhisperTalk;
 let localCompanion: LocalCompanion;
 let welcomeStub: Welcome;
@@ -1336,6 +1339,7 @@ async function runSignIn(action: () => Promise<void>): Promise<void> {
       settings.mode = 'heysimp';
       saveSettings();
       await startHeySimpSession(kept.user.id, firstName(kept.user.user_metadata), kept.user.email ?? '');
+      void starterCache?.warmAll();
     }
   } catch (failure) {
     signInNote = failure instanceof SignInProblem || failure instanceof Error ? failure.message : 'Sign-in failed. Try again.';
@@ -1456,6 +1460,9 @@ function openSettings(tab?: SettingsTab): void {
     },
     accountCleanup: () => cleanupForAccount(),
     localCompanion: () => localCompanion,
+    ensureStarterBundle: (slug, signal) => starterCache.ensureStarter(slug, signal),
+    whisperInstalled: () => speech.isInstalled(),
+    prepareWhisper: (progress, signal) => speech.prepare(progress, signal),
     pocketTts: () => pocketTts,
     localLlm: () => localLlm,
     probeHardware: () => probeHardware(path.join(app.getPath('userData'), 'models'), {
@@ -1468,9 +1475,12 @@ function openSettings(tab?: SettingsTab): void {
     modules: () => ensureEmbeddedModules(),
     pickModelFile: async () => {
       const picked = await dialog.showOpenDialog(win, {
-        title: 'Import VRM or Pro2D ZIP model',
+        title: 'Import 2D or 3D model (VRM, Pro2D, ZIP, or model.json)',
         properties: ['openFile'],
-        filters: [{ name: 'VRM or Pro2D ZIP', extensions: ['vrm', 'zip'] }, { name: 'All files', extensions: ['*'] }],
+        filters: [
+          { name: '2D & 3D Models (VRM, Pro2D, ZIP, model.json)', extensions: ['vrm', 'pro2d', 'zip', 'json'] },
+          { name: 'All files', extensions: ['*'] },
+        ],
       });
       return picked.canceled ? null : (picked.filePaths[0] ?? null);
     },
@@ -1899,6 +1909,23 @@ async function start(): Promise<void> {
     notice,
   });
 
+  starterCache = new StarterCache({
+    startersDir: path.join(folder, 'local', 'starters'),
+    workerUrl: WORKER_URL,
+    getToken: async () => {
+      const current = await account.session().catch(() => null);
+      return current?.access_token ?? null;
+    },
+    onCached: (slug) => {
+      if (localCompanion?.activeCharacter.avatar === slug) {
+        localCompanion.refreshModel();
+      }
+      void settingsHub?.onStarterCached(slug);
+      pushSettingsSnapshot();
+    },
+    log,
+  });
+
   // Minimal stub kept only for Connections' legacy `welcome()` port.
   welcomeStub = new Welcome({
     folder: path.join(folder, 'local'),
@@ -1916,6 +1943,10 @@ async function start(): Promise<void> {
 
   // Determine startup mode: restore saved choice or existing account session; on first run open Settings cleanly.
   const kept = await account.session().catch(() => null);
+  if (kept) {
+    // Background-cache the 5 starter 2D bundles into local/starters/ so Local Mode renders them offline.
+    void starterCache.warmAll();
+  }
   if (settings.mode === 'heysimp' || (!settings.mode && kept)) {
     appMode = 'heysimp';
     if (kept) {
@@ -1973,6 +2004,7 @@ if (!app.requestSingleInstanceLock()) {
     if (hearingRest) clearTimeout(hearingRest);
     liveHearing?.close();
     localCompanion?.close();
+    starterCache?.close();
     localLlm?.close();
     pocketTts?.close();
     welcomeStub?.close();

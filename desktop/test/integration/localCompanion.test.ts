@@ -330,6 +330,30 @@ test('imports .vrm and .zip local models, serves via selectLocalPackage, renames
   assert.equal(reopened.view().model, null);
   assert.equal(reopened.view().asset, undefined);
   assert.equal(reopened.listCharacters(true).find((c) => c.id === 'amber')?.avatar, 'alya');
+
+  // Importing .pro2d archives and unpacked Pro2D folders (`model.json` + layers) both work and serve cleanly.
+  const pro2dFile = path.join(drop, 'Sakura.pro2d');
+  writeFileSync(pro2dFile, zipBytes);
+  const pro2dRec = await reopened.importModel(pro2dFile);
+  assert.equal(pro2dRec.format, 'pro2d');
+  assert.equal(pro2dRec.name, 'Sakura');
+
+  const unpackedDir = path.join(drop, 'Mika 2D');
+  mkdirSync(path.join(unpackedDir, 'layers'), { recursive: true });
+  writeFileSync(path.join(unpackedDir, 'model.json'), JSON.stringify({ meshes: [{ texture: 'face.png' }] }));
+  writeFileSync(path.join(unpackedDir, 'layers', 'face.png'), Uint8Array.of(137, 80, 78, 71));
+  const folderRec = await reopened.importModel(path.join(unpackedDir, 'model.json'));
+  assert.equal(folderRec.format, 'pro2d');
+  assert.equal(folderRec.storage, 'folder');
+  assert.equal(folderRec.name, 'Mika 2D');
+
+  reopened.updateCharacter('alya', { avatar: folderRec.slug });
+  const folderUrl = reopened.view().model;
+  assert.ok(folderUrl);
+  assert.match(folderUrl, /^app:\/\/stage\/avatar\/[a-f0-9-]+\/model\.json$/);
+  assert.equal(reopened.view().asset?.packaged, false);
+  assert.equal((await reopened.avatars.serve(new Request(new URL('layers/face.png', folderUrl)))).status, 200);
+  assert.equal(reopened.deleteModel(folderRec.slug), true);
 });
 
 test('say() streams deltas, saves persistent paginated history, speaks audio, and hush() aborts mid-reply', async (t) => {

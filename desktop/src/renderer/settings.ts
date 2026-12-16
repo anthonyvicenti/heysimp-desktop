@@ -11,6 +11,7 @@ import { FRAMES, type Appearance } from '../lib/appearance';
 import type { HardwareTierId, HardwareTierSpec, LocalLlmBackend } from '../lib/hardware';
 import type {
   AppMode,
+  LocalDownloadItemId,
   LookModelItem,
   ModuleCard,
   SettingsAction,
@@ -273,6 +274,8 @@ const localRuntimeBadge = el('local-runtime-badge');
 const localRuntimeHint = el('local-runtime-hint');
 const localTiers = el('local-tiers');
 const localSelectedModelTitle = el('local-selected-model-title');
+const localBundleList = el('local-bundle-list');
+const localCancelBtn = el<HTMLButtonElement>('local-cancel-btn');
 const localAltWrap = el('local-alt-wrap');
 const localAltCheck = el<HTMLInputElement>('local-alt-check');
 const localAltLabel = el('local-alt-label');
@@ -347,6 +350,7 @@ let localAdvDirty = false;
 let localAdvSyncedKey = '';
 let useAlternativeModel = false;
 let lastTierId: HardwareTierId | null = null;
+const checkedBundleItems = new Set<LocalDownloadItemId>(['llm', 'pocket_tts', 'whisper', 'starters']);
 
 // Inline 2-click delete/archive confirmation
 let pendingConfirmKey: string | null = null;
@@ -551,7 +555,7 @@ function renderStageStatus(): void {
       sendToStage({ type: 'portrait', loadId: stageLoadId });
     }
   } else if (status.phase === 'fallback') {
-    stageStatus.textContent = 'Preview could not load. Your current look is unchanged.';
+    stageStatus.textContent = status.message || 'Preview could not load. Your current look is unchanged.';
   } else if (status.phase === 'loading') {
     stageStatus.textContent = `Loading ${Math.round(status.fraction * 100)}%…`;
   } else {
@@ -1031,7 +1035,9 @@ function renderLook(s: SettingsSnapshot): void {
   lookPhotoBtn.hidden = !look.canMakeFromPhoto;
   if (!look.canMakeFromPhoto) lookPhotoForm.hidden = true;
   lookImportBtn.disabled = busy || !look.canUploadFile || Boolean(look.pickedUpload);
-  lookImportBtn.title = look.canUploadFile ? 'Import a VRM, Pro2D ZIP, or Live2D file' : 'File import unavailable';
+  lookImportBtn.title = look.canUploadFile
+    ? 'Import a .vrm, .pro2d / .zip Pro2D bundle, or unpacked Pro2D model.json'
+    : 'File import unavailable';
 
   // Active Pro2D Job Banner
   const job = look.activeJob;
@@ -1104,18 +1110,20 @@ function renderLook(s: SettingsSnapshot): void {
     }
   }
 
-  // Sync preview stage
+  // Sync preview stage (only load when the Look tab is visible so WebGL never initializes at 0x0)
   const preview = look.preview;
-  const nextPreviewKey = preview
+  const lookVisible = isLookTabVisible();
+  const nextPreviewKey = `${lookVisible ? 'v' : 'h'}|${preview
     ? `${preview.model.slug}|${preview.url ?? 'builtin'}|${preview.asset.revision}|${preview.asset.mappingRevision}`
-    : 'none';
+    : 'none'}`;
   if (nextPreviewKey !== currentPreviewKey) {
     currentPreviewKey = nextPreviewKey;
     pendingPortrait = undefined;
     stageLoadId = undefined;
     idleStage();
     lookRenameForm.hidden = true;
-    sendToStage({ type: 'active', active: isLookTabVisible() && Boolean(preview) && !document.hidden });
+    sendToStage({ type: 'zoom', level: look.appearance.frame });
+    sendToStage({ type: 'active', active: lookVisible && Boolean(preview) && !document.hidden });
     stage.set({
       wanted: !preview || preview.model.unavailable
         ? { kind: 'unknown' }
@@ -1123,7 +1131,7 @@ function renderLook(s: SettingsSnapshot): void {
           ? { kind: 'builtIn' }
           : { kind: 'model', url: preview.url, ...preview.asset },
       list: null,
-      inView: true,
+      inView: lookVisible,
     });
   }
 
@@ -1819,52 +1827,151 @@ function renderLocalEngine(s: SettingsSnapshot): void {
   }
   localTiers.replaceChildren(tierFrag);
 
-  // Setup & Download action bar
+  // Setup & Download Checklist
   const selectedSpec = local.tiers.find((t) => t.id === local.selectedTier) ?? local.tiers[0];
   const runtimeBackend: LocalLlmBackend = local.backend === 'ollama' ? 'ollama' : 'llama_server';
+  const bundle = local.setupBundle;
+  const working = bundle.running || local.setupState === 'downloading' || local.setupState === 'starting';
 
   if (selectedSpec) {
     const hasAlt = selectedSpec.alternative.id !== selectedSpec.primary.id;
     localAltWrap.hidden = !hasAlt;
     if (hasAlt) {
-      localAltLabel.textContent = `Use alternative: ${selectedSpec.alternative.name} (${selectedSpec.alternative.downloadGb.toFixed(1)} GB)`;
+      localAltLabel.textContent = `Use alternative AI brain: ${selectedSpec.alternative.name} (${selectedSpec.alternative.downloadGb.toFixed(1)} GB)`;
     }
     const chosen = hasAlt && useAlternativeModel ? selectedSpec.alternative : selectedSpec.primary;
-    localSelectedModelTitle.textContent = `${chosen.name} · ${chosen.downloadGb.toFixed(1)} GB download`;
+    const llmInstalledNow = isTierModelInstalled(local, selectedSpec, runtimeBackend, hasAlt && useAlternativeModel);
 
-    const installed = isTierModelInstalled(local, selectedSpec, runtimeBackend, hasAlt && useAlternativeModel);
-    const working = local.setupState === 'downloading' || local.setupState === 'starting';
-    const readyNow = local.setupState === 'ready' && installed && (isOllama || isLlama);
+    // Render the 4 checkable local components
+    const listFrag = document.createDocumentFragment();
+    let pendingGb = 0;
+    let pendingCount = 0;
 
-    localSetupBtn.disabled = busy || working;
-    if (local.setupState === 'downloading') {
-      localSetupBtn.textContent = `Downloading ${normalizeProgress(local.setupProgress)}%…`;
+    for (const item of bundle.items) {
+      const isLlm = item.id === 'llm';
+      const effectiveInstalled = isLlm ? llmInstalledNow : item.installed;
+      const effectiveLabel = isLlm ? `AI Brain (${chosen.name})` : item.label;
+      const effectiveSizeGb = isLlm ? chosen.downloadGb : item.sizeGb;
+      const effectiveSizeLabel = isLlm ? `~${chosen.downloadGb.toFixed(1)} GB` : item.sizeLabel;
+      const checked = checkedBundleItems.has(item.id);
+      if (checked && !effectiveInstalled) {
+        pendingGb += effectiveSizeGb;
+        pendingCount += 1;
+      }
+
+      const row = document.createElement('div');
+      row.className = 'bundle-row' + (effectiveInstalled ? ' ready' : '');
+
+      const mainLabel = document.createElement('label');
+      mainLabel.className = 'bundle-row-main';
+
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = checked;
+      cb.disabled = working;
+      cb.addEventListener('change', () => {
+        if (cb.checked) checkedBundleItems.add(item.id);
+        else checkedBundleItems.delete(item.id);
+        if (snap) renderLocalEngine(snap);
+      });
+
+      const copy = document.createElement('div');
+      copy.className = 'bundle-row-copy';
+
+      const head = document.createElement('div');
+      head.className = 'bundle-row-head';
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'bundle-row-title';
+      titleSpan.textContent = effectiveLabel;
+
+      const badges = document.createElement('span');
+      badges.className = 'bundle-row-badges';
+      const sizePill = document.createElement('span');
+      sizePill.className = 'pill';
+      sizePill.textContent = effectiveSizeLabel;
+      badges.append(sizePill);
+
+      const statusPill = document.createElement('span');
+      if (item.status === 'downloading') {
+        statusPill.className = 'pill accent';
+        statusPill.textContent = `${normalizeProgress(item.progress)}%`;
+      } else if (effectiveInstalled || item.status === 'ready') {
+        statusPill.className = 'pill ok';
+        statusPill.textContent = 'Ready';
+      } else if (item.status === 'needs_signin') {
+        statusPill.className = 'pill warn';
+        statusPill.textContent = 'Sign in once';
+      } else if (item.status === 'error') {
+        statusPill.className = 'pill danger';
+        statusPill.textContent = 'Retry';
+      } else {
+        statusPill.className = 'pill';
+        statusPill.textContent = 'Not installed';
+      }
+      badges.append(statusPill);
+      head.append(titleSpan, badges);
+
+      const detail = document.createElement('small');
+      detail.className = 'muted-xs';
+      detail.textContent = item.detail;
+      copy.append(head, detail);
+
+      mainLabel.append(cb, copy);
+      row.append(mainLabel);
+
+      if (item.status === 'downloading') {
+        const bar = document.createElement('progress');
+        bar.className = 'bar';
+        bar.max = 100;
+        bar.value = normalizeProgress(item.progress);
+        row.append(bar);
+      }
+
+      if (item.note && (item.status === 'downloading' || item.status === 'needs_signin' || item.status === 'error')) {
+        const noteEl = document.createElement('small');
+        noteEl.className = 'bundle-row-note' + (item.status === 'needs_signin' ? ' warn' : item.status === 'error' ? ' error' : '');
+        noteEl.textContent = item.note;
+        row.append(noteEl);
+      }
+
+      listFrag.append(row);
+    }
+    localBundleList.replaceChildren(listFrag);
+
+    const formatSize = (gb: number) => (gb >= 1 ? `~${gb.toFixed(1)} GB` : `~${Math.max(10, Math.round(gb * 1000))} MB`);
+    localSelectedModelTitle.textContent = pendingCount > 0
+      ? `${pendingCount} selected to download (${formatSize(pendingGb)} total)`
+      : checkedBundleItems.size > 0
+        ? 'All selected local components are ready.'
+        : 'Check the components you want to download.';
+
+    localCancelBtn.hidden = !bundle.running;
+    localCancelBtn.disabled = !bundle.running;
+
+    localSetupBtn.disabled = busy || working || checkedBundleItems.size === 0;
+    if (working) {
+      localSetupBtn.textContent = 'Downloading…';
       localSetupBtn.className = 'btn primary';
-    } else if (local.setupState === 'starting') {
-      localSetupBtn.textContent = 'Starting…';
-      localSetupBtn.className = 'btn primary';
-    } else if (readyNow) {
-      localSetupBtn.textContent = '✓ Ready';
+    } else if (pendingCount === 0 && checkedBundleItems.size > 0) {
+      localSetupBtn.textContent = '✓ All selected ready';
       localSetupBtn.className = 'btn soft';
-    } else if (installed) {
-      localSetupBtn.textContent = 'Activate model';
-      localSetupBtn.className = 'btn primary';
     } else {
-      localSetupBtn.textContent = 'Set up & Download';
+      localSetupBtn.textContent = `Download selected (${formatSize(pendingGb)})`;
       localSetupBtn.className = 'btn primary';
     }
   } else {
     localSelectedModelTitle.textContent = 'Choose a hardware tier above';
     localAltWrap.hidden = true;
+    localCancelBtn.hidden = true;
     localSetupBtn.disabled = true;
   }
 
-  const showProgress = local.setupState === 'downloading' || local.setupState === 'starting';
+  const showProgress = !bundle.running && (local.setupState === 'downloading' || local.setupState === 'starting');
   localSetupProgress.hidden = !showProgress;
   if (showProgress) {
     localSetupProgress.value = normalizeProgress(local.setupProgress);
   }
-  localSetupNote.hidden = !local.setupNote;
+  localSetupNote.hidden = bundle.running || !local.setupNote;
   localSetupNote.textContent = local.setupNote;
 
   // Installed Ollama model picker
@@ -2375,15 +2482,17 @@ function bindEvents(): void {
     if (snap) renderLocalEngine(snap);
   });
   localSetupBtn.addEventListener('click', () => {
-    if (!snap) return;
+    if (!snap || checkedBundleItems.size === 0) return;
     const local = snap.engine.local;
-    const backend: LocalLlmBackend = local.backend === 'ollama' ? 'ollama' : 'llama_server';
     void dispatch({
-      type: 'setupLocalTier',
+      type: 'downloadLocalBundle',
+      items: [...checkedBundleItems],
       tier: local.selectedTier,
-      backend,
       ...(useAlternativeModel ? { useAlternative: true } : {}),
     });
+  });
+  localCancelBtn.addEventListener('click', () => {
+    void dispatch({ type: 'cancelLocalBundle' }, { quiet: true });
   });
   localOllamaSelect.addEventListener('change', () => {
     const model = localOllamaSelect.value;

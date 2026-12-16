@@ -66,6 +66,10 @@ export function unpack(bytes: ArrayBuffer, format: 'pro2d' | 'live2d'): { files:
   const zip = new Unzip((file) => {
     const folder = file.name.endsWith('/');
     const path = folder ? file.name.slice(0, -1) : file.name;
+    // Ignore macOS Finder metadata entries (`__MACOSX/...`, `._*`, `.DS_Store`) in user-created ZIPs.
+    const segments = path.split('/');
+    const leaf = segments.at(-1) ?? '';
+    if (segments[0] === '__MACOSX' || leaf.startsWith('._') || leaf === '.DS_Store') return;
     if (!safePath(path) || names.has(path) || ++count > AVATAR_LIMITS.files ||
         (file.originalSize ?? 0) > AVATAR_LIMITS.expanded - total) {
       throw new Error('Invalid or oversized model archive.');
@@ -122,17 +126,22 @@ export async function withPro2dPackage<T>(bytes: ArrayBuffer, draw: (assets: Pro
       const views = mesh.multiView?.textures ?? [];
       if (!Array.isArray(views)) throw new Error('Invalid model views.');
       for (const texture of [mesh.texture, ...views]) {
-        if (typeof texture !== 'string' || !safePath(texture) || !/\.(png|webp)$/i.test(texture)) {
+        if (typeof texture !== 'string' || !safePath(texture) || !/\.(png|webp|jpe?g)$/i.test(texture)) {
           throw new Error('This model references an invalid texture.');
         }
-        const path = texture.startsWith('layers/') ? texture : 'layers/' + texture;
-        const data = files.get(path);
+        const preferred = texture.startsWith('layers/') ? texture : 'layers/' + texture;
+        const resolvedPath = files.has(preferred) ? preferred : files.has(texture) ? texture : '';
+        const data = resolvedPath ? files.get(resolvedPath) : undefined;
         if (!data) throw new Error('A layer is missing from this model.');
-        if (!urls.has(path)) {
-          const type = /\.png$/i.test(path) ? 'image/png' : 'image/webp';
-          urls.set(path, URL.createObjectURL(new Blob([data], { type })));
+        if (!urls.has(resolvedPath)) {
+          const type = /\.png$/i.test(resolvedPath)
+            ? 'image/png'
+            : /\.webp$/i.test(resolvedPath)
+              ? 'image/webp'
+              : 'image/jpeg';
+          urls.set(resolvedPath, URL.createObjectURL(new Blob([data], { type })));
         }
-        textures[texture] = urls.get(path)!;
+        textures[texture] = urls.get(resolvedPath)!;
       }
     }
     return await draw({ model, textures });

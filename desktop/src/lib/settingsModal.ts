@@ -144,6 +144,26 @@ export interface HeySimpEngineState {
   workBridgeAvailable: boolean;
 }
 
+export type LocalDownloadItemId = 'llm' | 'pocket_tts' | 'whisper' | 'starters';
+
+export interface LocalDownloadItemState {
+  id: LocalDownloadItemId;
+  label: string;
+  detail: string;
+  sizeLabel: string;
+  sizeGb: number;
+  installed: boolean;
+  status: 'idle' | 'downloading' | 'ready' | 'needs_signin' | 'error';
+  progress: number;
+  note: string;
+}
+
+export interface LocalSetupBundleState {
+  running: boolean;
+  items: LocalDownloadItemState[];
+  cachedStarters: string[];
+}
+
 export interface LocalEngineState {
   backend: LocalLlmBackend | 'compatible' | 'agent';
   hardware: HardwareProfile | null;
@@ -158,6 +178,7 @@ export interface LocalEngineState {
   setupState: 'idle' | 'downloading' | 'starting' | 'ready' | 'error';
   setupProgress: number;
   setupNote: string;
+  setupBundle: LocalSetupBundleState;
   gameFriendlySleep: boolean;
   compatible: { url: string; model: string; hasKey: boolean };
   agentPaired: boolean;
@@ -239,6 +260,8 @@ export type SettingsAction =
   | { type: 'setLocalBackend'; backend: LocalEngineState['backend'] }
   | { type: 'setLocalTier'; tier: HardwareTierId }
   | { type: 'setupLocalTier'; tier: HardwareTierId; backend: LocalLlmBackend; useAlternative?: boolean }
+  | { type: 'downloadLocalBundle'; items: LocalDownloadItemId[]; tier: HardwareTierId; useAlternative?: boolean; starters?: string[] }
+  | { type: 'cancelLocalBundle' }
   | { type: 'selectLocalModel'; model: string; ollamaUrl?: string }
   | { type: 'refreshLocalEngine' }
   | { type: 'setGameFriendlySleep'; enabled: boolean }

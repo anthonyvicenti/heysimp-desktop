@@ -176,10 +176,10 @@ export class AvatarAssets {
     return local;
   }
 
-  /** Serve a single local `.vrm` or `.zip` file from disk under an opaque stage package URL. */
+  /** Serve a single local `.vrm`, `.pro2d`, or `.zip` file from disk under an opaque stage package URL. */
   selectLocalPackage(filePath: string, _format?: 'vrm' | 'pro2d' | 'zip'): string {
     this.clear();
-    if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0') || !/\.(vrm|zip)$/i.test(filePath)) {
+    if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0') || !/\.(vrm|zip|pro2d)$/i.test(filePath)) {
       throw new Error('Invalid local package path');
     }
     const local = STAGE_ORIGIN + '/avatar/' + randomUUID() + '/package';
@@ -269,7 +269,7 @@ export class AvatarAssets {
         }
         const model = file === 'model.json';
         const last = parts.at(-1) ?? '';
-        const image = parts[0] === 'layers' ? /\.(png|webp)$/i.exec(last) : null;
+        const image = parts[0] === 'layers' ? /\.(png|webp|jpe?g)$/i.exec(last) : null;
         if (!model && !image) return missing();
         const candidate = path.resolve(localFolder.dirPath, ...parts);
         if (!isInsideRoot(localFolder.dirPath, candidate)) return missing();
@@ -279,7 +279,7 @@ export class AvatarAssets {
         const bytes = await readLocalBoundedFile(candidate, signal);
         if (!bytes || signal.aborted || this.localFolder !== localFolder) return missing();
         const ext = image?.[1]?.toLowerCase();
-        const type = ext ? 'image/' + ext : 'application/json';
+        const type = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext ? 'image/' + ext : 'application/json';
         return new Response(bytes, { headers: {
           'Content-Type': type,
           'Content-Length': String(bytes.byteLength),

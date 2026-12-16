@@ -58,6 +58,7 @@ export interface LocalModelRecord {
   slug: string;
   name: string;
   format: 'vrm' | 'pro2d';
+  storage?: 'package' | 'folder';
   filename: string;
   size: number;
   revision: string;
@@ -81,19 +82,20 @@ export class LocalModelProblem extends Error {
 }
 
 /** Validate a local avatar file against the shared size and format contract. */
-export function checkLocalModelFile(file: { name: string; size: number }): 'vrm' | 'zip' {
+export function checkLocalModelFile(file: { name: string; size: number }): 'vrm' | 'zip' | 'folder' {
   if (!Number.isSafeInteger(file.size) || file.size < 1 || file.size > AVATAR_LIMITS.bytes) {
     throw new LocalModelProblem('Choose a nonempty file up to 32 MiB.');
   }
   if (/\.vrm$/i.test(file.name)) return 'vrm';
-  if (/\.zip$/i.test(file.name)) return 'zip';
+  if (/\.(zip|pro2d)$/i.test(file.name)) return 'zip';
+  if (/^model\.json$/i.test(file.name)) return 'folder';
   if (/\.(png|webp|jpe?g)$/i.test(file.name)) {
     throw new LocalModelProblem('Choose From photo to make an avatar from a picture.');
   }
   if (/\.(gltf|glb)$/i.test(file.name)) {
     throw new LocalModelProblem('Export a self-contained VRM with a humanoid rig and embedded textures.');
   }
-  throw new LocalModelProblem('Export the runtime model and ZIP the folder with its manifest and all referenced files.');
+  throw new LocalModelProblem('Choose a .vrm, .pro2d / .zip Pro2D bundle, or an unpacked Pro2D model.json.');
 }
 
 function recordFromPreset(preset: Preset, stamp: string): LocalCharacterRecord {

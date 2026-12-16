@@ -6,7 +6,7 @@
  */
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { join, win32 } from 'node:path';
 import { SAMPLE_RATE, tidy } from './audioMath';
@@ -222,6 +222,15 @@ export class LocalSpeech {
   }
 
   get ready(): boolean { return !!this.recognizer; }
+
+  /** Synchronous check for whether all Whisper model files are present on disk. */
+  isInstalled(): boolean {
+    if (this.ready) return true;
+    const directory = this.bundled ?? this.cache;
+    if (!directory) return false;
+    const parts = this.ports.parts ?? model;
+    return parts.every((part) => existsSync(join(directory, part.name)));
+  }
 
   async prepare(progress: Progress = noProgress, signal?: AbortSignal): Promise<void> {
     const active = this.signal(signal);

@@ -7,7 +7,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { lstat, open, rename, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { AVATAR_LIMITS } from '../../../engine/core/contract/avatars.ts';
@@ -31,6 +31,7 @@ import {
 } from '../lib/localStore';
 import { LIMITS, LOCAL_BUDGET, readDraft, renderPersona, type StudioDraft } from '../lib/studio';
 import { AvatarAssets } from './avatarAssets';
+import { collectModelTextures } from './starterCache';
 
 /** Messages returned per history page (matches `companion.ts` `HISTORY_PAGE`). */
 export const LOCAL_HISTORY_PAGE = 30;
@@ -44,7 +45,7 @@ const MAX_TRAITS = 16;
 
 const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/;
 const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const SAFE_MODEL_FILE_RE = /^[a-z0-9][a-z0-9_-]{0,63}\.(vrm|zip)$/i;
+const SAFE_MODEL_FILE_RE = /^[a-z0-9][a-z0-9_-]{0,63}\.(vrm|zip|pro2d)$/i;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 // eslint-disable-next-line no-control-regex
@@ -256,16 +257,26 @@ function sanitizeStoredCharacter(raw: unknown, fallbackStamp: string): LocalChar
 function sanitizeStoredModel(raw: unknown, modelsDir: string, fallbackStamp: string): LocalModelRecord | null {
   if (!isObject(raw)) return null;
   const slug = typeof raw.slug === 'string' && SAFE_SLUG_RE.test(raw.slug) ? raw.slug : '';
-  const filename = typeof raw.filename === 'string' && SAFE_MODEL_FILE_RE.test(raw.filename) ? raw.filename : '';
+  const storage = raw.storage === 'folder' ? 'folder' : 'package';
+  const filename = typeof raw.filename === 'string'
+    && (storage === 'folder' ? SAFE_SLUG_RE.test(raw.filename) : SAFE_MODEL_FILE_RE.test(raw.filename))
+    ? raw.filename
+    : '';
   const format = raw.format === 'vrm' || raw.format === 'pro2d' ? raw.format : null;
   if (!slug || !filename || !format) return null;
   const fullPath = path.resolve(modelsDir, filename);
   if (!isInside(modelsDir, fullPath) || !existsSync(fullPath)) return null;
-  let actualSize = 0;
+  let actualSize = typeof raw.size === 'number' && Number.isFinite(raw.size) && raw.size > 0 ? Math.round(raw.size) : 0;
   try {
     const info = statSync(fullPath);
-    if (!info.isFile() || info.size < 1 || info.size > AVATAR_LIMITS.bytes) return null;
-    actualSize = info.size;
+    if (storage === 'folder') {
+      const manifest = path.join(fullPath, 'model.json');
+      if (!info.isDirectory() || !existsSync(manifest) || !statSync(manifest).isFile()) return null;
+      if (!actualSize) actualSize = statSync(manifest).size;
+    } else {
+      if (!info.isFile() || info.size < 1 || info.size > AVATAR_LIMITS.bytes) return null;
+      actualSize = info.size;
+    }
   } catch {
     return null;
   }
@@ -278,7 +289,7 @@ function sanitizeStoredModel(raw: unknown, modelsDir: string, fallbackStamp: str
   const createdAt = typeof raw.createdAt === 'string' && !Number.isNaN(Date.parse(raw.createdAt))
     ? raw.createdAt
     : fallbackStamp;
-  return { slug, name, format, filename, size: actualSize, revision, createdAt };
+  return { slug, name, format, ...(storage === 'folder' ? { storage } : {}), filename, size: actualSize, revision, createdAt };
 }
 
 function sanitizeStoredChat(raw: unknown, characterId: string): LocalChatRecord | null {
@@ -489,18 +500,21 @@ export class LocalCompanion {
     const active = this.activeRecord();
     const slug = active.avatar;
 
-    // 1. Locally imported `.vrm` or `.zip` package
+    // 1. Locally imported `.vrm`, `.pro2d`/`.zip`, or unpacked Pro2D folder
     const localModel = this.models.find((m) => m.slug === slug);
     if (localModel) {
       const filePath = this.modelFilePath(slug);
       if (filePath) {
-        const key = `pkg:${localModel.slug}:${localModel.revision}`;
+        const isFolder = localModel.storage === 'folder';
+        const key = `${isFolder ? 'lfolder' : 'pkg'}:${localModel.slug}:${localModel.revision}`;
         if (!force && this.wornKey === key && this.modelUrl) return;
-        this.modelUrl = this.avatars.selectLocalPackage(filePath, localModel.format);
+        this.modelUrl = isFolder
+          ? this.avatars.selectLocalFolder(filePath)
+          : this.avatars.selectLocalPackage(filePath, localModel.format);
         this.modelAsset = {
           format: localModel.format,
           revision: localModel.revision,
-          packaged: true,
+          packaged: !isFolder,
           mappingRevision: 0,
           mapping: null,
         };
@@ -796,14 +810,99 @@ export class LocalCompanion {
     }
     const resolved = path.resolve(filePath);
     const linkInfo = await lstat(resolved).catch(() => null);
-    if (!linkInfo || !linkInfo.isFile()) {
+    if (!linkInfo || (!linkInfo.isFile() && !linkInfo.isDirectory())) {
       throw new LocalModelProblem('Choose a valid local model file.');
+    }
+
+    // Unpacked Pro2D folder (selected directory or `model.json` inside it)
+    if (linkInfo.isDirectory() || /^model\.json$/i.test(path.basename(resolved))) {
+      const srcDir = linkInfo.isDirectory() ? resolved : path.dirname(resolved);
+      const manifestPath = path.join(srcDir, 'model.json');
+      const manifestInfo = await lstat(manifestPath).catch(() => null);
+      if (!manifestInfo?.isFile() || manifestInfo.size < 2 || manifestInfo.size > AVATAR_LIMITS.bytes) {
+        throw new LocalModelProblem('Choose a Pro2D folder containing a valid model.json.');
+      }
+      const manifestBytes = await readFile(manifestPath);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(manifestBytes.toString('utf8'));
+      } catch {
+        throw new LocalModelProblem('model.json is not valid JSON.');
+      }
+      const textures = collectModelTextures(parsed);
+      if (!textures.length) {
+        throw new LocalModelProblem('This model.json has no valid 2D image layers.');
+      }
+
+      const slug = `u_${randomUUID().replace(/-/g, '')}`;
+      const destDir = path.resolve(this.modelsDir, slug);
+      if (!isInside(this.modelsDir, destDir)) throw new LocalModelProblem('Invalid model destination.');
+      const staging = `${destDir}.next`;
+      await mkdir(staging, { recursive: true, mode: 0o700 });
+
+      const hash = createHash('sha256').update(manifestBytes);
+      let totalSize = manifestBytes.byteLength;
+      try {
+        await writeFile(path.join(staging, 'model.json'), manifestBytes, { mode: 0o600 });
+        for (const rel of textures) {
+          const bare = rel.replace(/^layers\//, '');
+          const candidateA = path.resolve(srcDir, ...rel.split('/'));
+          const candidateB = path.resolve(srcDir, ...bare.split('/'));
+          const srcFile = isInside(srcDir, candidateA) && existsSync(candidateA)
+            ? candidateA
+            : isInside(srcDir, candidateB) && existsSync(candidateB)
+              ? candidateB
+              : null;
+          if (!srcFile) throw new LocalModelProblem(`Missing layer image: ${bare}`);
+          const srcStat = await lstat(srcFile);
+          if (!srcStat.isFile() || srcStat.size < 1 || totalSize + srcStat.size > AVATAR_LIMITS.expanded) {
+            throw new LocalModelProblem('Model layers exceed the maximum allowed size.');
+          }
+          const bytes = await readFile(srcFile);
+          totalSize += bytes.byteLength;
+          hash.update(bytes);
+          const outFile = path.resolve(staging, ...rel.split('/'));
+          if (!isInside(staging, outFile)) throw new LocalModelProblem('Invalid layer path.');
+          await mkdir(path.dirname(outFile), { recursive: true, mode: 0o700 });
+          await writeFile(outFile, bytes, { mode: 0o600 });
+        }
+        await mkdir(this.modelsDir, { recursive: true, mode: 0o700 });
+        await rename(staging, destDir);
+      } catch (err) {
+        await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+        throw err;
+      }
+
+      const folderLabel = path.basename(srcDir)
+        .replace(SINGLE_LINE_CONTROL, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, AVATAR_LIMITS.name) || 'Pro2D Model';
+      const record: LocalModelRecord = {
+        slug,
+        name: folderLabel,
+        format: 'pro2d',
+        storage: 'folder',
+        filename: slug,
+        size: totalSize,
+        revision: hash.digest('hex').slice(0, 16),
+        createdAt: this.nowIso(),
+      };
+      try {
+        this.models.unshift(record);
+        this.saveModels();
+      } catch (failure) {
+        this.models = this.models.filter((m) => m.slug !== slug);
+        rmSync(destDir, { recursive: true, force: true });
+        throw failure;
+      }
+      return structuredClone(record);
     }
 
     const baseName = path.basename(resolved);
     const handle = await open(resolved, 'r');
     let bytes: Buffer;
-    let kind: 'vrm' | 'zip';
+    let kind: 'vrm' | 'zip' | 'folder';
     try {
       const info = await handle.stat();
       if (!info.isFile()) throw new LocalModelProblem('Choose a valid local model file.');
@@ -816,10 +915,15 @@ export class LocalCompanion {
       await handle.close();
     }
 
+    if (kind === 'zip' && (bytes.byteLength < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b)) {
+      throw new LocalModelProblem('Choose a valid .zip or .pro2d archive.');
+    }
+
     this.assertOpen();
     const format: LocalModelRecord['format'] = kind === 'vrm' ? 'vrm' : 'pro2d';
     const slug = `u_${randomUUID().replace(/-/g, '')}`;
-    const filename = `${slug}.${kind}`;
+    const ext = kind === 'vrm' ? 'vrm' : 'zip';
+    const filename = `${slug}.${ext}`;
     const dest = path.resolve(this.modelsDir, filename);
     if (!isInside(this.modelsDir, dest)) throw new LocalModelProblem('Invalid model destination.');
 
@@ -882,7 +986,7 @@ export class LocalCompanion {
 
     const filePath = path.resolve(this.modelsDir, removed.filename);
     if (isInside(this.modelsDir, filePath)) {
-      rmSync(filePath, { force: true });
+      rmSync(filePath, { recursive: true, force: true });
     }
     this.saveModels();
 
