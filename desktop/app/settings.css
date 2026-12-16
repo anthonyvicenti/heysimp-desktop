@@ -357,15 +357,25 @@ summary:focus-visible {
   max-width: none;
   height: 100%;
 }
-.panel-signin {
+.panel-signin,
+.panel-center {
   min-height: 100%;
   display: grid;
   place-items: center;
 }
 
-/* ─── Sign-In Card ──────────────────────────────────────────── */
+/* ─── Sign-In & Local Setup Cards ───────────────────────────── */
 .signin-card {
   width: min(370px, 100%);
+  padding: 26px 24px 22px;
+  border-radius: 20px;
+  background: var(--panel);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+}
+.local-setup-card {
+  width: min(460px, 100%);
   padding: 26px 24px 22px;
   border-radius: 20px;
   background: var(--panel);

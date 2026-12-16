@@ -612,31 +612,31 @@ export class SettingsHub {
       running: this.bundleRunning,
       cachedStarters,
       items: [
+        mergeState('whisper', whisperInstalled, {
+          label: 'Speech to text',
+          detail: 'Whisper · listens to your mic locally',
+          sizeLabel: '~103 MB',
+          sizeGb: 0.1,
+        }),
         mergeState('llm', llmInstalled, {
-          label: `AI Brain (${opt.name})`,
+          label: 'LLM',
           detail: localCfg.backend === 'ollama'
-            ? 'Pulled via Ollama for local chat'
-            : 'Built-in llama-server engine + local chat model',
+            ? `${opt.name} via Ollama`
+            : `${opt.name} · built-in local AI`,
           sizeLabel: `~${opt.downloadGb.toFixed(1)} GB`,
           sizeGb: opt.downloadGb,
         }),
         mergeState('pocket_tts', pocketInstalled, {
-          label: 'Offline Voice (Pocket TTS)',
-          detail: 'Natural local voices + instant WAV voice cloning',
+          label: 'Text to speech',
+          detail: 'Pocket TTS · natural offline voices',
           sizeLabel: '~150 MB',
           sizeGb: 0.15,
         }),
-        mergeState('whisper', whisperInstalled, {
-          label: 'Voice Listening (Whisper)',
-          detail: 'Hands-free local speech recognition for Live Talk',
-          sizeLabel: '~103 MB',
-          sizeGb: 0.1,
-        }),
         mergeState('starters', startersInstalled, {
-          label: 'Starter 2D Avatars',
+          label: 'Starter 2D avatars',
           detail: cachedStarters.length
-            ? `${cachedStarters.length}/${STARTER_BODIES.length} downloaded (Alya, Amber, Maomao, Tohru, Ryuko)`
-            : 'Alya, Amber, Maomao, Tohru, and Ryuko (Pro2D)',
+            ? `${cachedStarters.length}/${STARTER_BODIES.length} downloaded`
+            : 'Default 2D character bodies',
           sizeLabel: '~40 MB',
           sizeGb: 0.04,
         }),

@@ -1961,7 +1961,14 @@ async function start(): Promise<void> {
     firstRun = !settings.mode;
     pushStatus();
     pushActiveView();
-    if (firstRun) openSettings('engine');
+    const cfg = localLlmConfig();
+    const llmReady = cfg.backend === 'llama_server'
+      ? (localLlm.hasLlamaServer() && localLlm.listInstalledGgufs().length > 0)
+      : cfg.backend === 'ollama'
+        ? Boolean(cfg.model)
+        : true;
+    const localSoftwareReady = speech.isInstalled() && (pocketTts.isInstalled() || pocketTts.ready) && llmReady;
+    if (firstRun || !localSoftwareReady) openSettings('engine');
   }
 }
 

@@ -205,7 +205,11 @@ test('SettingsHub downloadLocalBundle downloads checked local items and graceful
 
   const before = await hub.act({ type: 'snapshot' });
   const ids = before.snapshot.engine.local.setupBundle.items.map((i) => i.id);
-  assert.deepEqual(ids, ['llm', 'pocket_tts', 'whisper', 'starters']);
+  assert.deepEqual(ids, ['whisper', 'llm', 'pocket_tts', 'starters']);
+  assert.deepEqual(
+    before.snapshot.engine.local.setupBundle.items.slice(0, 3).map((i) => i.label),
+    ['Speech to text', 'LLM', 'Text to speech'],
+  );
   assert.equal(before.snapshot.engine.local.setupBundle.items.find((i) => i.id === 'whisper')?.installed, false);
 
   const after = await hub.act({

@@ -109,11 +109,18 @@ const railStatusLabel = el('rail-status-label');
 const doneBtn = el<HTMLButtonElement>('done-btn');
 
 const panelSignIn = el('panel-signin');
+const panelLocalSetup = el('panel-local-setup');
 const panelPersonality = el('panel-personality');
 const panelLook = el('panel-look');
 const panelVoice = el('panel-voice');
 const panelModules = el('panel-modules');
 const panelEngine = el('panel-engine');
+
+const localQuickSub = el('local-quick-sub');
+const localQuickList = el('local-quick-list');
+const localQuickGoBtn = el<HTMLButtonElement>('local-quick-go');
+const localQuickCancelBtn = el<HTMLButtonElement>('local-quick-cancel');
+const localQuickMoreBtn = el<HTMLButtonElement>('local-quick-more');
 
 const signInGoogleBtn = el<HTMLButtonElement>('signin-google');
 const signInForm = el<HTMLFormElement>('signin-form');
@@ -350,7 +357,9 @@ let localAdvDirty = false;
 let localAdvSyncedKey = '';
 let useAlternativeModel = false;
 let lastTierId: HardwareTierId | null = null;
-const checkedBundleItems = new Set<LocalDownloadItemId>(['llm', 'pocket_tts', 'whisper', 'starters']);
+let localSetupDismissed = false;
+const CORE_LOCAL_ITEMS: readonly LocalDownloadItemId[] = ['whisper', 'llm', 'pocket_tts'];
+const checkedBundleItems = new Set<LocalDownloadItemId>(['whisper', 'llm', 'pocket_tts', 'starters']);
 
 // Inline 2-click delete/archive confirmation
 let pendingConfirmKey: string | null = null;
@@ -499,8 +508,16 @@ function isSignInRequired(s: SettingsSnapshot | null): boolean {
   return Boolean(s && s.mode === 'heysimp' && !s.signIn.signedIn);
 }
 
+function isLocalSetupRequired(s: SettingsSnapshot | null): boolean {
+  if (!s || s.mode !== 'local' || localSetupDismissed) return false;
+  const bundle = s.engine.local.setupBundle;
+  if (bundle.running) return true;
+  if (s.engine.local.backend === 'compatible' || s.engine.local.backend === 'agent') return false;
+  return CORE_LOCAL_ITEMS.some((id) => !bundle.items.find((item) => item.id === id)?.installed);
+}
+
 function isLookTabVisible(): boolean {
-  return Boolean(snap && !isSignInRequired(snap) && activeTab === 'look');
+  return Boolean(snap && !isSignInRequired(snap) && !isLocalSetupRequired(snap) && activeTab === 'look');
 }
 
 function idleStage(): void {
@@ -772,6 +789,7 @@ function applySnapshot(next: SettingsSnapshot): void {
     voiceAdvSyncedKey = '';
     hsAdvDirty = false;
     localAdvDirty = false;
+    localSetupDismissed = false;
     autoPreviewedSlug = null;
     stopVoicePreview();
     clearPendingConfirm();
@@ -798,6 +816,8 @@ function applySnapshot(next: SettingsSnapshot): void {
 
   if (isSignInRequired(next)) {
     renderSignIn(next);
+  } else if (isLocalSetupRequired(next)) {
+    renderLocalQuickSetup(next);
   } else {
     renderPersonality(next);
     renderLook(next);
@@ -849,7 +869,7 @@ function renderHeader(s: SettingsSnapshot): void {
 }
 
 function renderRail(s: SettingsSnapshot): void {
-  const locked = isSignInRequired(s);
+  const locked = isSignInRequired(s) || isLocalSetupRequired(s);
   for (const btn of document.querySelectorAll<HTMLButtonElement>('.nav-tab')) {
     const tab = btn.dataset.tab as SettingsTab | undefined;
     btn.setAttribute('aria-selected', String(!locked && tab === activeTab));
@@ -861,14 +881,17 @@ function renderRail(s: SettingsSnapshot): void {
 
 function renderVisiblePanel(s: SettingsSnapshot, tabChanged: boolean): void {
   const needSignIn = isSignInRequired(s);
+  const needLocalSetup = !needSignIn && isLocalSetupRequired(s);
+  const gated = needSignIn || needLocalSetup;
   panelSignIn.hidden = !needSignIn;
-  panelPersonality.hidden = needSignIn || activeTab !== 'personality';
-  panelLook.hidden = needSignIn || activeTab !== 'look';
-  panelVoice.hidden = needSignIn || activeTab !== 'voice';
-  panelModules.hidden = needSignIn || activeTab !== 'modules';
-  panelEngine.hidden = needSignIn || activeTab !== 'engine';
+  panelLocalSetup.hidden = !needLocalSetup;
+  panelPersonality.hidden = gated || activeTab !== 'personality';
+  panelLook.hidden = gated || activeTab !== 'look';
+  panelVoice.hidden = gated || activeTab !== 'voice';
+  panelModules.hidden = gated || activeTab !== 'modules';
+  panelEngine.hidden = gated || activeTab !== 'engine';
 
-  const lookVisible = !needSignIn && activeTab === 'look';
+  const lookVisible = !gated && activeTab === 'look';
   if (tabChanged) {
     if (!lookVisible) {
       idleStage();
@@ -897,6 +920,121 @@ function renderSignIn(s: SettingsSnapshot): void {
   signInNote.textContent = s.signIn.note;
   signInCancelBtn.hidden = !busyNow;
   signInStatusRow.hidden = !s.signIn.note && !busyNow;
+}
+
+// ─── First-Screen Local Setup ─────────────────────────────────
+function renderLocalQuickSetup(s: SettingsSnapshot): void {
+  const local = s.engine.local;
+  const bundle = local.setupBundle;
+  const working = bundle.running || local.setupState === 'downloading' || local.setupState === 'starting';
+
+  localQuickSub.textContent = local.hardware?.summary
+    ? `Auto-picked for ${local.hardware.summary}.`
+    : 'Check what you want to download on this PC.';
+
+  const frag = document.createDocumentFragment();
+  let pendingGb = 0;
+  let pendingCount = 0;
+  let checkedCoreCount = 0;
+
+  for (const id of CORE_LOCAL_ITEMS) {
+    const item = bundle.items.find((entry) => entry.id === id);
+    if (!item) continue;
+    const checked = checkedBundleItems.has(id);
+    if (checked) {
+      checkedCoreCount += 1;
+      if (!item.installed) {
+        pendingGb += item.sizeGb;
+        pendingCount += 1;
+      }
+    }
+
+    const row = document.createElement('div');
+    row.className = 'bundle-row' + (item.installed ? ' ready' : '');
+
+    const label = document.createElement('label');
+    label.className = 'bundle-row-main';
+
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = checked;
+    cb.disabled = working;
+    cb.addEventListener('change', () => {
+      if (cb.checked) checkedBundleItems.add(id);
+      else checkedBundleItems.delete(id);
+      if (snap) renderLocalQuickSetup(snap);
+    });
+
+    const copy = document.createElement('div');
+    copy.className = 'bundle-row-copy';
+
+    const head = document.createElement('div');
+    head.className = 'bundle-row-head';
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'bundle-row-title';
+    titleSpan.textContent = item.label;
+
+    const badges = document.createElement('span');
+    badges.className = 'bundle-row-badges';
+    const sizePill = document.createElement('span');
+    sizePill.className = 'pill';
+    sizePill.textContent = item.sizeLabel;
+    badges.append(sizePill);
+
+    const statusPill = document.createElement('span');
+    if (item.status === 'downloading') {
+      statusPill.className = 'pill accent';
+      statusPill.textContent = `${normalizeProgress(item.progress)}%`;
+    } else if (item.installed || item.status === 'ready') {
+      statusPill.className = 'pill ok';
+      statusPill.textContent = 'Ready';
+    } else if (item.status === 'error') {
+      statusPill.className = 'pill danger';
+      statusPill.textContent = 'Retry';
+    } else {
+      statusPill.className = 'pill';
+      statusPill.textContent = 'Not installed';
+    }
+    badges.append(statusPill);
+    head.append(titleSpan, badges);
+
+    const detail = document.createElement('small');
+    detail.className = 'muted-xs';
+    detail.textContent = item.detail;
+    copy.append(head, detail);
+
+    label.append(cb, copy);
+    row.append(label);
+
+    if (item.status === 'downloading') {
+      const bar = document.createElement('progress');
+      bar.className = 'bar';
+      bar.max = 100;
+      bar.value = normalizeProgress(item.progress);
+      row.append(bar);
+    }
+
+    if (item.note && (item.status === 'downloading' || item.status === 'error')) {
+      const noteEl = document.createElement('small');
+      noteEl.className = 'bundle-row-note' + (item.status === 'error' ? ' error' : '');
+      noteEl.textContent = item.note;
+      row.append(noteEl);
+    }
+
+    frag.append(row);
+  }
+  localQuickList.replaceChildren(frag);
+
+  const formatSize = (gb: number) => (gb >= 1 ? `~${gb.toFixed(1)} GB` : `~${Math.max(10, Math.round(gb * 1000))} MB`);
+  localQuickGoBtn.disabled = busy || working || checkedCoreCount === 0;
+  localQuickGoBtn.textContent = working
+    ? 'Downloading…'
+    : pendingCount > 0
+      ? `Download & set up (${formatSize(pendingGb)})`
+      : 'Continue';
+  localQuickCancelBtn.hidden = !bundle.running;
+  localQuickCancelBtn.disabled = !bundle.running;
+  localQuickMoreBtn.disabled = working;
 }
 
 // ─── Tab 1: Personality ───────────────────────────────────────
@@ -2049,17 +2187,55 @@ function bindEvents(): void {
   for (const btn of document.querySelectorAll<HTMLButtonElement>('.nav-tab')) {
     btn.addEventListener('click', () => {
       const tab = btn.dataset.tab as SettingsTab | undefined;
-      if (!tab || tab === activeTab) return;
+      if (!tab) return;
+      const leavingQuickSetup = isLocalSetupRequired(snap);
+      if (leavingQuickSetup) localSetupDismissed = true;
+      if (tab === activeTab && !leavingQuickSetup) return;
       activeTab = tab;
       if (snap) {
         renderRail(snap);
         renderVisiblePanel(snap, true);
-        if (tab === 'look') renderLook(snap);
+        renderPersonality(snap);
+        renderLook(snap);
+        renderVoice(snap);
+        renderModules(snap);
+        renderEngine(snap);
         syncJobPolling(snap);
       }
       void dispatch({ type: 'setTab', tab }, { quiet: true });
     });
   }
+
+  // First-screen Local Setup controls
+  localQuickGoBtn.addEventListener('click', () => {
+    if (!snap) return;
+    const selected = CORE_LOCAL_ITEMS.filter((id) => checkedBundleItems.has(id));
+    if (!selected.length) return;
+    const anyMissing = selected.some((id) => !snap!.engine.local.setupBundle.items.find((i) => i.id === id)?.installed);
+    if (!anyMissing) {
+      localSetupDismissed = true;
+      applySnapshot(snap);
+      return;
+    }
+    void dispatch({
+      type: 'downloadLocalBundle',
+      items: selected,
+      tier: snap.engine.local.selectedTier,
+    });
+  });
+  localQuickCancelBtn.addEventListener('click', () => {
+    void dispatch({ type: 'cancelLocalBundle' }, { quiet: true });
+  });
+  localQuickMoreBtn.addEventListener('click', () => {
+    localSetupDismissed = true;
+    activeTab = 'engine';
+    if (snap) {
+      renderRail(snap);
+      renderVisiblePanel(snap, true);
+      renderEngine(snap);
+    }
+    void dispatch({ type: 'setTab', tab: 'engine' }, { quiet: true });
+  });
 
   doneBtn.addEventListener('click', () => void dispatch({ type: 'close' }, { quiet: true }));
   toastCloseBtn.addEventListener('click', hideToast);
