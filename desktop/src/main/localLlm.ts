@@ -1,0 +1,944 @@
+/**
+ * Unified local LLM runtime supporting BOTH:
+ * - Ollama (loopback HTTP API: auto-detect, 1-click streaming pull, streaming chat + vision)
+ * - Built-in `llama-server` sidecar (self-contained llama.cpp binary + GGUF downloads,
+ *   ephemeral loopback port, SSE streaming, automatic idle & game-friendly VRAM sleep)
+ */
+import { type ChildProcess, spawn as nodeSpawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { chmod, lstat, mkdir, open, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import net from 'node:net';
+import path from 'node:path';
+import { gunzipSync, inflateRawSync } from 'node:zlib';
+
+import {
+  DEFAULT_LOCAL_LLM_BACKEND,
+  type HardwareModelOption,
+  type LocalLlmBackend,
+  type ReleaseAssetRef,
+  selectLlamaCppAsset,
+  splitSpeakableSentences,
+} from '../lib/hardware';
+import { listOllama, validateUrl } from './customProvider';
+
+export interface LocalLlmMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+  images?: string[];
+}
+
+export interface LocalLlmStatus {
+  backend: LocalLlmBackend;
+  state: 'idle' | 'downloading' | 'starting' | 'ready' | 'error';
+  progress: number;
+  note: string;
+  activeModel: string;
+  ollamaRunning: boolean;
+  ollamaUrl: string;
+  ollamaModels: string[];
+  llamaServerInstalled: boolean;
+  installedGgufs: string[];
+  gameFriendlySleep: boolean;
+}
+
+export interface LocalLlmPorts {
+  request?: typeof fetch;
+  spawn?: typeof nodeSpawn;
+  idleMs?: number;
+  onStatus?: (status: LocalLlmStatus) => void;
+  llamaReleaseApiUrl?: string;
+  platform?: string;
+  arch?: string;
+}
+
+const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
+const DEFAULT_LLAMA_RELEASE_API = 'https://api.github.com/repos/ggml-org/llama.cpp/releases/latest';
+const DEFAULT_IDLE_MS = 5 * 60_000;
+const MAX_GGUF_BYTES = 24 * 1024 ** 3; // 24 GB safety cap
+const MAX_RUNTIME_ARCHIVE_BYTES = 250 * 1024 ** 2; // 250 MB safety cap
+const MAX_RUNTIME_EXTRACTED_BYTES = 512 * 1024 ** 2; // 512 MB total extracted safety cap
+const SAFE_GGUF_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,160}\.gguf$/;
+const SAFE_OLLAMA_MODEL = /^[a-z0-9][a-z0-9._/-]*(?::[a-z0-9][a-z0-9._-]*)?$/i;
+const SAFE_RUNTIME_FILE = /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}$/;
+
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]';
+}
+
+function validateReleaseDownloadUrl(raw: string): string {
+  const url = new URL(raw);
+  const local = isLoopbackHost(url.hostname);
+  if (local && (url.protocol === 'http:' || url.protocol === 'https:')) return url.href;
+  const trustedGitHub =
+    url.protocol === 'https:' &&
+    ((url.hostname === 'github.com' && url.pathname.startsWith('/ggml-org/llama.cpp/releases/download/')) ||
+      url.hostname.endsWith('.githubusercontent.com'));
+  if (!trustedGitHub) {
+    throw new Error('Blocked untrusted llama-server download URL.');
+  }
+  return url.href;
+}
+
+function validateReleaseApiUrl(raw: string): string {
+  const url = new URL(raw);
+  const local = isLoopbackHost(url.hostname);
+  if (local && (url.protocol === 'http:' || url.protocol === 'https:')) return url.href;
+  if (url.protocol !== 'https:' || url.hostname !== 'api.github.com') {
+    throw new Error('Blocked untrusted llama.cpp release metadata URL.');
+  }
+  return url.href;
+}
+
+function isAllowedRuntimeFile(basename: string, platform: string): boolean {
+  if (!SAFE_RUNTIME_FILE.test(basename)) return false;
+  const lower = basename.toLowerCase();
+  if (platform === 'win32') {
+    return lower === 'llama-server.exe' || lower.endsWith('.dll');
+  }
+  if (platform === 'darwin') {
+    return lower === 'llama-server' || lower.endsWith('.dylib') || lower.endsWith('.metal') || lower.endsWith('.metallib');
+  }
+  return lower === 'llama-server' || /\.so(\.[0-9]+)*$/i.test(lower);
+}
+
+function safeArchiveBasename(rawPath: string): string | null {
+  if (!rawPath || rawPath.includes('\0') || rawPath.startsWith('/') || rawPath.startsWith('\\')) return null;
+  const segments = rawPath.replace(/\\/g, '/').split('/').filter((s) => s.length > 0 && s !== '.');
+  if (!segments.length || segments.some((s) => s === '..' || s.includes(':'))) return null;
+  const base = segments.at(-1) ?? '';
+  return SAFE_RUNTIME_FILE.test(base) ? base : null;
+}
+
+/** Pure-Node safe ZIP extractor (stored + deflate) filtered to llama-server runtime files. */
+export function extractZipRuntimeFiles(archive: Buffer, platform: string): Map<string, Buffer> {
+  // Locate End of Central Directory (EOCD) signature 0x06054b50 from the tail.
+  const minEocd = Math.max(0, archive.length - 65_557);
+  let eocd = -1;
+  for (let i = archive.length - 22; i >= minEocd; i--) {
+    if (archive.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd === -1) throw new Error('Invalid ZIP archive (missing central directory).');
+
+  const cdEntries = archive.readUInt16LE(eocd + 10);
+  const cdSize = archive.readUInt32LE(eocd + 12);
+  const cdOffset = archive.readUInt32LE(eocd + 16);
+  if (cdOffset + cdSize > archive.length) throw new Error('Corrupted ZIP central directory.');
+
+  const files = new Map<string, Buffer>();
+  let totalOut = 0;
+  let pos = cdOffset;
+
+  for (let i = 0; i < cdEntries; i++) {
+    if (pos + 46 > archive.length || archive.readUInt32LE(pos) !== 0x02014b50) {
+      throw new Error('Corrupted ZIP entry header.');
+    }
+    const method = archive.readUInt16LE(pos + 10);
+    const compSize = archive.readUInt32LE(pos + 20);
+    const uncompSize = archive.readUInt32LE(pos + 24);
+    const nameLen = archive.readUInt16LE(pos + 28);
+    const extraLen = archive.readUInt16LE(pos + 30);
+    const commentLen = archive.readUInt16LE(pos + 32);
+    const extAttr = archive.readUInt32LE(pos + 38);
+    const localOffset = archive.readUInt32LE(pos + 42);
+    const nameEnd = pos + 46 + nameLen;
+    if (nameEnd > archive.length) throw new Error('Truncated ZIP filename.');
+    const entryName = archive.subarray(pos + 46, nameEnd).toString('utf8');
+    pos = nameEnd + extraLen + commentLen;
+
+    // Skip directories and Unix symlinks.
+    const unixMode = (extAttr >>> 16) & 0o170000;
+    if (entryName.endsWith('/') || unixMode === 0o120000) continue;
+
+    const base = safeArchiveBasename(entryName);
+    if (!base || !isAllowedRuntimeFile(base, platform)) continue;
+    if (uncompSize > MAX_RUNTIME_EXTRACTED_BYTES || totalOut + uncompSize > MAX_RUNTIME_EXTRACTED_BYTES) {
+      throw new Error('llama-server archive exceeds maximum extracted size.');
+    }
+
+    if (localOffset + 30 > archive.length || archive.readUInt32LE(localOffset) !== 0x04034b50) {
+      throw new Error('Corrupted ZIP local file header.');
+    }
+    const localNameLen = archive.readUInt16LE(localOffset + 26);
+    const localExtraLen = archive.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + compSize;
+    if (dataEnd > archive.length) throw new Error('Truncated ZIP entry data.');
+
+    const rawSlice = archive.subarray(dataStart, dataEnd);
+    let data: Buffer;
+    if (method === 0) {
+      data = Buffer.from(rawSlice);
+    } else if (method === 8) {
+      data = inflateRawSync(rawSlice, { maxOutputLength: MAX_RUNTIME_EXTRACTED_BYTES - totalOut });
+    } else {
+      throw new Error(`Unsupported ZIP compression method (${method}).`);
+    }
+    totalOut += data.byteLength;
+    if (totalOut > MAX_RUNTIME_EXTRACTED_BYTES) {
+      throw new Error('llama-server archive exceeds maximum extracted size.');
+    }
+    files.set(base, data);
+  }
+  return files;
+}
+
+/** Pure-Node safe TAR.GZ extractor filtered to llama-server runtime files. */
+export function extractTarGzRuntimeFiles(archive: Buffer, platform: string): Map<string, Buffer> {
+  const tar = gunzipSync(archive, { maxOutputLength: MAX_RUNTIME_EXTRACTED_BYTES });
+  const files = new Map<string, Buffer>();
+  let totalOut = 0;
+  let offset = 0;
+  let pendingLongName = '';
+
+  while (offset + 512 <= tar.length) {
+    const header = tar.subarray(offset, offset + 512);
+    offset += 512;
+    if (header.every((b) => b === 0)) break;
+
+    const rawName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
+    const prefix = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '');
+    const sizeText = header.subarray(124, 136).toString('ascii').replace(/\0.*$/, '').trim();
+    const size = sizeText ? parseInt(sizeText, 8) : 0;
+    if (!Number.isFinite(size) || size < 0 || offset + size > tar.length) {
+      throw new Error('Corrupted tar archive header.');
+    }
+    const typeflag = String.fromCharCode(header[156] ?? 0);
+    const body = tar.subarray(offset, offset + size);
+    offset += Math.ceil(size / 512) * 512;
+
+    if (typeflag === 'L') {
+      pendingLongName = body.toString('utf8').replace(/\0.*$/, '');
+      continue;
+    }
+
+    const fullName = pendingLongName || (prefix ? `${prefix}/${rawName}` : rawName);
+    pendingLongName = '';
+
+    // Regular files only (skip directories, symlinks '2', hardlinks '1', PAX headers 'x'/'g').
+    if (typeflag !== '0' && typeflag !== '\0') continue;
+
+    const base = safeArchiveBasename(fullName);
+    if (!base || !isAllowedRuntimeFile(base, platform)) continue;
+    totalOut += body.byteLength;
+    if (totalOut > MAX_RUNTIME_EXTRACTED_BYTES) {
+      throw new Error('llama-server archive exceeds maximum extracted size.');
+    }
+    files.set(base, Buffer.from(body));
+  }
+  return files;
+}
+
+function pickFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      const port = addr && typeof addr === 'object' ? addr.port : 0;
+      server.close(() => {
+        if (port > 0) resolve(port);
+        else reject(new Error('Could not bind a local port for llama-server.'));
+      });
+    });
+  });
+}
+
+function validateModelDownloadUrl(raw: string): string {
+  const url = new URL(raw);
+  const local = url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '[::1]';
+  if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) {
+    throw new Error('Model downloads must use HTTPS (or loopback HTTP for tests).');
+  }
+  return url.href;
+}
+
+async function hasGgufMagic(file: string): Promise<boolean> {
+  try {
+    const fh = await open(file, 'r');
+    try {
+      const head = Buffer.alloc(4);
+      const { bytesRead } = await fh.read(head, 0, 4, 0);
+      return bytesRead === 4 && head.toString('ascii') === 'GGUF';
+    } finally {
+      await fh.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
+export class LocalLlm {
+  private readonly llmDir: string;
+  private readonly binDir: string;
+  private readonly request: typeof fetch;
+  private readonly spawnFn: typeof nodeSpawn;
+  private readonly idleMs: number;
+  private readonly onStatus?: (status: LocalLlmStatus) => void;
+  private readonly releaseApiUrl: string;
+  private readonly platform: string;
+  private readonly arch: string;
+
+  private backend: LocalLlmBackend = DEFAULT_LOCAL_LLM_BACKEND;
+  private state: LocalLlmStatus['state'] = 'idle';
+  private progress = 0;
+  private note = '';
+  private activeModel = '';
+  private ollamaUrl = DEFAULT_OLLAMA_URL;
+  private ollamaRunning = false;
+  private ollamaModels: string[] = [];
+  private gameFriendlySleep = true;
+
+  private serverProcess: ChildProcess | null = null;
+  private serverPort = 0;
+  private serverModel = '';
+  private idleTimer: NodeJS.Timeout | null = null;
+  private installingServer: Promise<string> | null = null;
+  private lifetime = new AbortController();
+
+  constructor(modelsDir: string, ports: LocalLlmPorts = {}) {
+    this.llmDir = path.join(modelsDir, 'llm');
+    this.binDir = path.join(this.llmDir, 'bin');
+    this.request = ports.request ?? fetch;
+    this.spawnFn = ports.spawn ?? nodeSpawn;
+    this.idleMs = ports.idleMs ?? DEFAULT_IDLE_MS;
+    this.onStatus = ports.onStatus;
+    this.releaseApiUrl = ports.llamaReleaseApiUrl ?? DEFAULT_LLAMA_RELEASE_API;
+    this.platform = ports.platform ?? process.platform;
+    this.arch = ports.arch ?? process.arch;
+  }
+
+  private emit(): void {
+    this.onStatus?.(this.status());
+  }
+
+  private setState(state: LocalLlmStatus['state'], note = '', progress = this.progress): void {
+    this.state = state;
+    this.note = note;
+    this.progress = Math.max(0, Math.min(1, progress));
+    this.emit();
+  }
+
+  setBackend(backend: LocalLlmBackend): void {
+    if (this.backend !== backend) {
+      this.backend = backend;
+      this.emit();
+    }
+  }
+
+  setGameFriendlySleep(enabled: boolean): void {
+    this.gameFriendlySleep = enabled;
+    if (enabled && this.serverProcess) this.touchIdle();
+    this.emit();
+  }
+
+  llamaServerBinaryPath(): string {
+    const name = this.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+    return path.join(this.binDir, name);
+  }
+
+  hasLlamaServer(): boolean {
+    return existsSync(this.llamaServerBinaryPath());
+  }
+
+  listInstalledGgufs(): string[] {
+    if (!existsSync(this.llmDir)) return [];
+    try {
+      return readdirSync(this.llmDir)
+        .filter((f) => SAFE_GGUF_NAME.test(f))
+        .sort();
+    } catch {
+      return [];
+    }
+  }
+
+  status(): LocalLlmStatus {
+    return {
+      backend: this.backend,
+      state: this.state,
+      progress: this.progress,
+      note: this.note,
+      activeModel: this.activeModel,
+      ollamaRunning: this.ollamaRunning,
+      ollamaUrl: this.ollamaUrl,
+      ollamaModels: [...this.ollamaModels],
+      llamaServerInstalled: this.hasLlamaServer(),
+      installedGgufs: this.listInstalledGgufs(),
+      gameFriendlySleep: this.gameFriendlySleep,
+    };
+  }
+
+  // --- Ollama --------------------------------------------------------------------------------
+
+  async checkOllama(url = this.ollamaUrl, signal?: AbortSignal): Promise<{ running: boolean; models: string[] }> {
+    const cleanUrl = validateUrl(url, true);
+    this.ollamaUrl = cleanUrl;
+    try {
+      const active = signal ? AbortSignal.any([this.lifetime.signal, signal]) : this.lifetime.signal;
+      const models = await listOllama(cleanUrl, active, this.request);
+      this.ollamaRunning = true;
+      this.ollamaModels = models;
+      if (this.backend === 'ollama' && models.length && this.state === 'idle') {
+        this.activeModel = this.activeModel && models.includes(this.activeModel) ? this.activeModel : models[0]!;
+        this.state = 'ready';
+      }
+      this.emit();
+      return { running: true, models };
+    } catch {
+      this.ollamaRunning = false;
+      this.ollamaModels = [];
+      this.emit();
+      return { running: false, models: [] };
+    }
+  }
+
+  async pullOllamaModel(
+    model: string,
+    url = this.ollamaUrl,
+    progress?: (fraction: number, note: string) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const cleanModel = model.trim();
+    if (!SAFE_OLLAMA_MODEL.test(cleanModel)) throw new Error('Choose a valid Ollama model tag.');
+    const cleanUrl = validateUrl(url, true);
+    this.ollamaUrl = cleanUrl;
+    const active = signal ? AbortSignal.any([this.lifetime.signal, signal]) : this.lifetime.signal;
+    this.setState('downloading', `Downloading ${cleanModel} in Ollama…`, 0);
+    progress?.(0, `Downloading ${cleanModel}…`);
+
+    try {
+      const response = await this.request(`${cleanUrl}/api/pull`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: cleanModel, stream: true }),
+        signal: active,
+        credentials: 'omit',
+        redirect: 'error',
+      });
+      if (!response.ok || !response.body) {
+        throw new Error('Could not start Ollama download. Make sure Ollama is running.');
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          active.throwIfAborted();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const lines = buf.split('\n');
+          buf = lines.pop() ?? '';
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            let chunk: Record<string, unknown>;
+            try { chunk = JSON.parse(trimmed) as Record<string, unknown>; } catch { continue; }
+            if (typeof chunk.error === 'string' && chunk.error) throw new Error(chunk.error);
+            const label = typeof chunk.status === 'string' ? chunk.status : 'Downloading…';
+            const total = typeof chunk.total === 'number' && chunk.total > 0 ? chunk.total : 0;
+            const completed = typeof chunk.completed === 'number' && chunk.completed >= 0 ? chunk.completed : 0;
+            const frac = total > 0 ? Math.min(0.99, completed / total) : this.progress;
+            this.setState('downloading', `${cleanModel}: ${label}`, frac);
+            progress?.(frac, label);
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      this.activeModel = cleanModel;
+      await this.checkOllama(cleanUrl, active);
+      this.setState('ready', `${cleanModel} ready.`, 1);
+      progress?.(1, `${cleanModel} ready.`);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Ollama model download failed.';
+      this.setState('error', msg, 0);
+      throw error;
+    }
+  }
+
+  async chatStreamOllama(
+    url: string,
+    model: string,
+    messages: readonly LocalLlmMessage[],
+    options: { signal?: AbortSignal; onDelta?: (chunk: string) => void; onSentence?: (sentence: string) => void } = {},
+  ): Promise<string> {
+    const cleanUrl = validateUrl(url, true);
+    const cleanModel = model.trim();
+    if (!SAFE_OLLAMA_MODEL.test(cleanModel)) throw new Error('Choose a valid local Ollama model.');
+    const active = options.signal ? AbortSignal.any([this.lifetime.signal, options.signal]) : this.lifetime.signal;
+    const response = await this.request(`${cleanUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: cleanModel, messages, stream: true }),
+      signal: active,
+      credentials: 'omit',
+      redirect: 'error',
+    });
+    if (!response.ok || !response.body) {
+      throw new Error('Ollama did not reply. Check that it is running with your selected model.');
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let lineBuf = '';
+    let sentenceBuf = '';
+    let full = '';
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        active.throwIfAborted();
+        if (done) break;
+        lineBuf += decoder.decode(value, { stream: true });
+        const lines = lineBuf.split('\n');
+        lineBuf = lines.pop() ?? '';
+        for (const raw of lines) {
+          const trimmed = raw.trim();
+          if (!trimmed) continue;
+          let obj: Record<string, unknown>;
+          try { obj = JSON.parse(trimmed) as Record<string, unknown>; } catch { continue; }
+          if (typeof obj.error === 'string' && obj.error) throw new Error(obj.error);
+          const msg = obj.message && typeof obj.message === 'object' ? (obj.message as Record<string, unknown>) : null;
+          const delta = typeof msg?.content === 'string' ? msg.content : '';
+          if (delta) {
+            full += delta;
+            options.onDelta?.(delta);
+            if (options.onSentence) {
+              sentenceBuf += delta;
+              const split = splitSpeakableSentences(sentenceBuf, false);
+              sentenceBuf = split.remainder;
+              for (const s of split.sentences) options.onSentence(s);
+            }
+          }
+        }
+      }
+      if (options.onSentence && sentenceBuf.trim()) {
+        const flushed = splitSpeakableSentences(sentenceBuf, true);
+        for (const s of flushed.sentences) options.onSentence(s);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const out = full.trim();
+    if (!out) throw new Error('The local model returned an empty reply.');
+    return out;
+  }
+
+  // --- Built-in llama-server sidecar ---------------------------------------------------------
+
+  /**
+   * Automatically downloads and extracts the official `ggml-org/llama.cpp`
+   * prebuilt `llama-server` binary + runtime libraries matching this PC's OS,
+   * CPU arch, and GPU into `models/llm/bin/`. Safe no-op if already installed.
+   */
+  async ensureLlamaServer(
+    opts: { preferGpu?: boolean; progress?: (fraction: number, note: string) => void; signal?: AbortSignal } = {},
+  ): Promise<string> {
+    const existing = this.llamaServerBinaryPath();
+    if (existsSync(existing)) return existing;
+    if (this.installingServer) return this.installingServer;
+
+    const run = this.installLlamaServer(opts).finally(() => {
+      if (this.installingServer === run) this.installingServer = null;
+    });
+    this.installingServer = run;
+    return run;
+  }
+
+  private async installLlamaServer(
+    opts: { preferGpu?: boolean; progress?: (fraction: number, note: string) => void; signal?: AbortSignal },
+  ): Promise<string> {
+    const active = opts.signal ? AbortSignal.any([this.lifetime.signal, opts.signal]) : this.lifetime.signal;
+    const apiUrl = validateReleaseApiUrl(this.releaseApiUrl);
+    this.setState('downloading', 'Finding local AI engine for your PC…', 0.02);
+    opts.progress?.(0.02, 'Finding local AI engine for your PC…');
+
+    try {
+      const metaRes = await this.request(apiUrl, {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'HeySimp-Desktop' },
+        signal: active,
+        credentials: 'omit',
+      });
+      if (!metaRes.ok) {
+        throw new Error(`Could not look up local AI engine release (HTTP ${metaRes.status}).`);
+      }
+      const meta = (await metaRes.json()) as { assets?: unknown };
+      const rawAssets = Array.isArray(meta.assets) ? meta.assets : [];
+      const assets: ReleaseAssetRef[] = rawAssets
+        .filter((a): a is ReleaseAssetRef => (
+          Boolean(a) &&
+          typeof a === 'object' &&
+          typeof (a as ReleaseAssetRef).name === 'string' &&
+          typeof (a as ReleaseAssetRef).browser_download_url === 'string'
+        ))
+        .map((a) => ({ name: a.name, browser_download_url: a.browser_download_url }));
+
+      const chosen = selectLlamaCppAsset(assets, {
+        platform: this.platform,
+        arch: this.arch,
+        preferGpu: opts.preferGpu !== false,
+      });
+      if (!chosen) {
+        throw new Error(`No prebuilt llama-server release found for ${this.platform}/${this.arch}.`);
+      }
+
+      const downloadUrl = validateReleaseDownloadUrl(chosen.browser_download_url);
+      this.setState('downloading', `Downloading local AI engine (${chosen.name})…`, 0.05);
+      opts.progress?.(0.05, 'Downloading local AI engine…');
+
+      const res = await this.request(downloadUrl, {
+        headers: { 'User-Agent': 'HeySimp-Desktop' },
+        signal: active,
+        credentials: 'omit',
+      });
+      if (res.url) validateReleaseDownloadUrl(res.url);
+      if (!res.ok || !res.body) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new Error(`Could not download local AI engine (HTTP ${res.status}).`);
+      }
+
+      const contentLength = Number(res.headers.get('content-length') ?? 0);
+      if (contentLength > MAX_RUNTIME_ARCHIVE_BYTES) {
+        await res.body.cancel().catch(() => undefined);
+        throw new Error('Local AI engine archive exceeds maximum allowed size.');
+      }
+
+      const chunks: Buffer[] = [];
+      let received = 0;
+      const reader = res.body.getReader();
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          active.throwIfAborted();
+          if (done) break;
+          received += value.byteLength;
+          if (received > MAX_RUNTIME_ARCHIVE_BYTES) {
+            throw new Error('Local AI engine download exceeded size limit.');
+          }
+          chunks.push(Buffer.from(value));
+          const frac = contentLength > 0 ? 0.05 + 0.85 * Math.min(1, received / contentLength) : 0.45;
+          this.setState('downloading', `Downloading local AI engine (${Math.round(frac * 100)}%)…`, frac);
+          opts.progress?.(frac, 'Downloading local AI engine…');
+        }
+      } finally {
+        reader.releaseLock();
+      }
+
+      this.setState('downloading', 'Extracting local AI engine…', 0.92);
+      opts.progress?.(0.92, 'Extracting local AI engine…');
+
+      const archive = Buffer.concat(chunks, received);
+      const isTarGz = chosen.name.toLowerCase().endsWith('.tar.gz');
+      const extracted = isTarGz
+        ? extractTarGzRuntimeFiles(archive, this.platform)
+        : extractZipRuntimeFiles(archive, this.platform);
+
+      const expectedBin = this.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+      if (!extracted.has(expectedBin)) {
+        throw new Error(`Downloaded archive did not contain ${expectedBin}.`);
+      }
+
+      await mkdir(this.llmDir, { recursive: true, mode: 0o700 });
+      const staging = path.join(this.llmDir, `bin.tmp-${randomUUID()}`);
+      await mkdir(staging, { recursive: true, mode: 0o700 });
+      try {
+        for (const [name, data] of extracted) {
+          const outFile = path.join(staging, name);
+          await writeFile(outFile, data, { mode: name === expectedBin && this.platform !== 'win32' ? 0o755 : 0o600 });
+          if (this.platform !== 'win32' && name === expectedBin) {
+            await chmod(outFile, 0o755).catch(() => undefined);
+          }
+        }
+        // Swap staging directory into place atomically.
+        this.sleepNow();
+        await rm(this.binDir, { recursive: true, force: true });
+        await rename(staging, this.binDir);
+      } catch (err) {
+        await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+        throw err;
+      }
+
+      const binPath = this.llamaServerBinaryPath();
+      this.setState('ready', 'Local AI engine installed.', 1);
+      opts.progress?.(1, 'Local AI engine installed.');
+      return binPath;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Local AI engine download failed.';
+      this.setState('error', msg, 0);
+      throw error;
+    }
+  }
+
+  async downloadGguf(
+    option: HardwareModelOption,
+    progress?: (fraction: number, note: string) => void,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    if (!SAFE_GGUF_NAME.test(option.ggufFilename)) {
+      throw new Error('Invalid GGUF filename.');
+    }
+    const downloadUrl = validateModelDownloadUrl(option.ggufUrl);
+    await mkdir(this.llmDir, { recursive: true, mode: 0o700 });
+    const dest = path.join(this.llmDir, option.ggufFilename);
+    if (existsSync(dest) && await hasGgufMagic(dest)) {
+      this.activeModel = option.ggufFilename;
+      this.setState('ready', `${option.name} ready.`, 1);
+      progress?.(1, `${option.name} ready.`);
+      return dest;
+    }
+
+    const temp = `${dest}.part`;
+    const active = signal ? AbortSignal.any([this.lifetime.signal, signal]) : this.lifetime.signal;
+    let received = 0;
+    try {
+      const prior = await lstat(temp);
+      if (prior.isFile() && prior.nlink === 1 && prior.size < MAX_GGUF_BYTES) received = prior.size;
+      else await unlink(temp);
+    } catch {
+      received = 0;
+    }
+
+    this.setState('downloading', `Downloading ${option.name}…`, 0);
+    progress?.(0, `Downloading ${option.name}…`);
+
+    try {
+      const headers: Record<string, string> = {};
+      if (received > 0) headers.Range = `bytes=${received}-`;
+      const response = await this.request(downloadUrl, { headers, signal: active, credentials: 'omit' });
+      if (response.status === 200) received = 0;
+      if (!response.body || (response.status !== 200 && response.status !== 206)) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new Error(`Could not download ${option.name} (HTTP ${response.status}).`);
+      }
+      const contentLength = Number(response.headers.get('content-length') ?? 0);
+      const total = response.status === 206 && contentLength > 0 ? received + contentLength : contentLength;
+      if (total > MAX_GGUF_BYTES) {
+        await response.body.cancel().catch(() => undefined);
+        throw new Error('Model file exceeds the maximum allowed size.');
+      }
+
+      const reader = response.body.getReader();
+      const fh = await open(temp, received > 0 ? 'a' : 'w', 0o600);
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          active.throwIfAborted();
+          if (done) break;
+          if (received + value.byteLength > MAX_GGUF_BYTES) throw new Error('Model download exceeded size cap.');
+          await fh.writeFile(value);
+          received += value.byteLength;
+          const frac = total > 0 ? Math.min(0.99, received / total) : 0.5;
+          this.setState('downloading', `Downloading ${option.name} (${Math.round(frac * 100)}%)…`, frac);
+          progress?.(frac, `Downloading ${option.name}…`);
+        }
+      } finally {
+        await fh.close();
+        reader.releaseLock();
+      }
+
+      if (!await hasGgufMagic(temp)) {
+        await unlink(temp).catch(() => undefined);
+        throw new Error('Downloaded file is not a valid GGUF model.');
+      }
+      await rename(temp, dest);
+      this.activeModel = option.ggufFilename;
+      this.setState('ready', `${option.name} downloaded.`, 1);
+      progress?.(1, `${option.name} downloaded.`);
+      return dest;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Model download failed.';
+      this.setState('error', msg, 0);
+      throw error;
+    }
+  }
+
+  private touchIdle(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    if (!this.serverProcess) return;
+    const delay = this.gameFriendlySleep ? Math.min(this.idleMs, 2 * 60_000) : this.idleMs;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      this.sleepNow();
+    }, delay);
+    this.idleTimer.unref?.();
+  }
+
+  async startLlamaServer(
+    ggufFilename: string,
+    opts: { ctxSize?: number; gpuLayers?: number; signal?: AbortSignal } = {},
+  ): Promise<number> {
+    if (!SAFE_GGUF_NAME.test(ggufFilename)) throw new Error('Invalid GGUF model name.');
+    const modelPath = path.join(this.llmDir, ggufFilename);
+    if (!existsSync(modelPath)) throw new Error('Download this model before starting the local engine.');
+    const binary = this.llamaServerBinaryPath();
+    if (!existsSync(binary)) {
+      throw new Error('Built-in local AI engine is not installed yet. Click Set up & Download in Settings → AI Engine.');
+    }
+
+    if (this.serverProcess && this.serverPort > 0 && this.serverModel === ggufFilename) {
+      this.touchIdle();
+      return this.serverPort;
+    }
+    this.sleepNow();
+
+    const active = opts.signal ? AbortSignal.any([this.lifetime.signal, opts.signal]) : this.lifetime.signal;
+    const port = await pickFreePort();
+    mkdirSync(this.llmDir, { recursive: true, mode: 0o700 });
+    const ctxSize = String(Math.max(1024, Math.min(32768, Math.round(opts.ctxSize ?? 8192))));
+    const gpuLayers = String(opts.gpuLayers ?? 99);
+
+    this.setState('starting', `Starting ${ggufFilename}…`, 0.5);
+    const child = this.spawnFn(
+      binary,
+      ['--host', '127.0.0.1', '--port', String(port), '--model', modelPath, '--ctx-size', ctxSize, '-ngl', gpuLayers],
+      { cwd: this.llmDir, shell: false, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] },
+    );
+    this.serverProcess = child;
+    this.serverPort = port;
+    this.serverModel = ggufFilename;
+    this.activeModel = ggufFilename;
+
+    child.once('exit', () => {
+      if (this.serverProcess === child) {
+        this.serverProcess = null;
+        this.serverPort = 0;
+        this.serverModel = '';
+        if (this.idleTimer) {
+          clearTimeout(this.idleTimer);
+          this.idleTimer = null;
+        }
+      }
+    });
+
+    // Wait for /health to report 200 OK.
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      active.throwIfAborted();
+      if (this.serverProcess !== child) throw new Error('llama-server exited before becoming ready.');
+      try {
+        const res = await this.request(`http://127.0.0.1:${port}/health`, { signal: active, credentials: 'omit' });
+        if (res.ok) {
+          this.setState('ready', `${ggufFilename} ready.`, 1);
+          this.touchIdle();
+          return port;
+        }
+      } catch {
+        // Still booting.
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+
+    this.sleepNow();
+    this.setState('error', 'llama-server timed out while loading the model.', 0);
+    throw new Error('llama-server timed out while loading the model.');
+  }
+
+  async chatStreamLlamaServer(
+    messages: readonly LocalLlmMessage[],
+    options: { signal?: AbortSignal; onDelta?: (chunk: string) => void; onSentence?: (sentence: string) => void } = {},
+  ): Promise<string> {
+    if (!this.serverPort) throw new Error('Local llama-server is not running.');
+    this.touchIdle();
+    const active = options.signal ? AbortSignal.any([this.lifetime.signal, options.signal]) : this.lifetime.signal;
+    const payloadMessages = messages.map((m) => (
+      m.images?.length
+        ? {
+            role: m.role,
+            content: [
+              { type: 'text', text: m.content },
+              ...m.images.map((b64) => ({
+                type: 'image_url',
+                image_url: { url: `data:image/jpeg;base64,${b64}` },
+              })),
+            ],
+          }
+        : { role: m.role, content: m.content }
+    ));
+    const response = await this.request(`http://127.0.0.1:${this.serverPort}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: this.serverModel || 'local', messages: payloadMessages, stream: true }),
+      signal: active,
+      credentials: 'omit',
+      redirect: 'error',
+    });
+    if (!response.ok || !response.body) throw new Error('Local llama-server refused the chat request.');
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let sseBuf = '';
+    let sentenceBuf = '';
+    let full = '';
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        active.throwIfAborted();
+        if (done) break;
+        sseBuf += decoder.decode(value, { stream: true });
+        const lines = sseBuf.split('\n');
+        sseBuf = lines.pop() ?? '';
+        for (const raw of lines) {
+          const line = raw.trim();
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (!data || data === '[DONE]') continue;
+          let obj: Record<string, unknown>;
+          try { obj = JSON.parse(data) as Record<string, unknown>; } catch { continue; }
+          const choices = Array.isArray(obj.choices) ? obj.choices : [];
+          const first = choices[0] && typeof choices[0] === 'object' ? (choices[0] as Record<string, unknown>) : null;
+          const deltaObj = first?.delta && typeof first.delta === 'object' ? (first.delta as Record<string, unknown>) : null;
+          const delta = typeof deltaObj?.content === 'string' ? deltaObj.content : '';
+          if (delta) {
+            full += delta;
+            options.onDelta?.(delta);
+            if (options.onSentence) {
+              sentenceBuf += delta;
+              const split = splitSpeakableSentences(sentenceBuf, false);
+              sentenceBuf = split.remainder;
+              for (const s of split.sentences) options.onSentence(s);
+            }
+          }
+        }
+      }
+      if (options.onSentence && sentenceBuf.trim()) {
+        const flushed = splitSpeakableSentences(sentenceBuf, true);
+        for (const s of flushed.sentences) options.onSentence(s);
+      }
+    } finally {
+      reader.releaseLock();
+      this.touchIdle();
+    }
+    const out = full.trim();
+    if (!out) throw new Error('The local model returned an empty reply.');
+    return out;
+  }
+
+  /** Unloads the sidecar cleanly to free GPU VRAM (e.g. idle or when gaming). */
+  sleepNow(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    const child = this.serverProcess;
+    this.serverProcess = null;
+    this.serverPort = 0;
+    this.serverModel = '';
+    if (!child) return;
+    try {
+      if (process.platform === 'win32' && child.pid) {
+        this.spawnFn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).unref?.();
+      }
+      child.kill('SIGTERM');
+    } catch {
+      // Already exited.
+    }
+  }
+
+  close(): void {
+    this.lifetime.abort();
+    this.sleepNow();
+  }
+}

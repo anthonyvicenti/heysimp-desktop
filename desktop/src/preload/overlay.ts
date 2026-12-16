@@ -10,6 +10,7 @@ const bridge: OverlayBridge = {
   ready: (): void => ipcRenderer.send('desk:ready'),
   characters: (): Promise<void> => ipcRenderer.invoke('desk:characters'),
   appearance: (): void => ipcRenderer.send('desk:appearance'),
+  openSettings: (tab?: string): void => ipcRenderer.send('desk:open-settings', typeof tab === 'string' ? tab : ''),
   expressions: (model, revision, list) => ipcRenderer.send('desk:expressions', model, revision, list),
   retryModel: () => ipcRenderer.send('desk:retry-model'),
   setHot: (rects: unknown): void => ipcRenderer.send('desk:hot', rects),

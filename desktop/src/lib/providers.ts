@@ -5,8 +5,9 @@ export interface Connection {
 }
 
 export interface ProviderOptions {
-  chat: 'heysimp' | 'agent' | 'ollama' | 'compatible';
-  voice: 'heysimp' | 'system' | 'compatible';
+  chat: 'heysimp' | 'agent' | 'ollama' | 'llama_server' | 'compatible';
+  voice: 'heysimp' | 'pocket' | 'system' | 'compatible';
+  pocketVoice?: string;
   systemVoice: string;
   ollama: { url: string; model: string };
   llm: Connection;

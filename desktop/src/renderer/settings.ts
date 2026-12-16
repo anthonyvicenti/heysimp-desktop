@@ -1,0 +1,2497 @@
+/**
+ * Renderer controller for the unified Settings modal (`settings.html`).
+ * Pure browser TypeScript — zero Node or Electron imports, zero inline styles,
+ * zero innerHTML (strict OVERLAY_POLICY CSP).
+ */
+import type { AvatarFormat } from '../../../engine/core/contract/avatars.ts';
+import { isPortrait } from '../../../engine/lib/avatarGallery.ts';
+import { StageFace } from '../../../engine/lib/stageFace.ts';
+import { madeUpVoice, TALK_PREVIEW_MS } from '../../../engine/lib/stagePreview.ts';
+import { FRAMES, type Appearance } from '../lib/appearance';
+import type { HardwareTierId, HardwareTierSpec, LocalLlmBackend } from '../lib/hardware';
+import type {
+  AppMode,
+  LookModelItem,
+  ModuleCard,
+  SettingsAction,
+  SettingsActionResult,
+  SettingsSnapshot,
+  SettingsTab,
+  VoiceOption,
+  VoiceState,
+} from '../lib/settingsModal';
+import { blankDraft, LIMITS, renderPersona, SWITCHES, TRAITS, type StudioDraft } from '../lib/studio';
+import { isModelReport, overlayEnd, stageFormats } from './stageLink';
+
+const api = window.settings;
+const STAGE_ORIGIN = 'app://stage';
+const PRO2D_POLL_MS = 5000;
+const OVERLAY_SIZE_PRESETS: readonly Appearance['size'][] = [75, 100, 125];
+const SWITCH_KEYS = Object.keys(SWITCHES) as (keyof typeof SWITCHES)[];
+
+interface StarterPreset {
+  id: string;
+  label: string;
+  name: string;
+  personality: string;
+}
+
+const STARTER_PRESETS: readonly StarterPreset[] = [
+  { id: '', label: 'Blank', name: '', personality: '' },
+  { id: 'alya', label: 'Alya', name: 'Alya', personality: 'Sharp-witted, composed, and secretly warm beneath a cool exterior.' },
+  { id: 'amber', label: 'Amber', name: 'Amber', personality: 'Bright, energetic, and endlessly encouraging.' },
+  { id: 'maomao', label: 'Maomao', name: 'Maomao', personality: 'Observant, deadpan, and endlessly curious about how things work.' },
+  { id: 'tohru', label: 'Tohru', name: 'Tohru', personality: 'Devoted, cheerful, and playfully dramatic.' },
+  { id: 'ryuko', label: 'Ryuko', name: 'Ryuko', personality: 'Blunt, fiery, and fiercely loyal once she trusts you.' },
+  { id: 'nova', label: 'Nova', name: 'Nova', personality: 'Warm and curious. Listens like an old friend with a little playful teasing.' },
+  { id: 'luna', label: 'Luna', name: 'Luna', personality: 'Gentle, patient, and thoughtful. Enjoys quiet moments.' },
+  { id: 'sage', label: 'Sage', name: 'Sage', personality: 'Practical and candid. Thinks things through with dry humor.' },
+  { id: 'riley', label: 'Riley', name: 'Riley', personality: 'Upbeat and spontaneous, loves games and telling stories.' },
+];
+
+const FORMAT_LABELS: Record<AvatarFormat, string> = {
+  pro2d: 'Pro2D',
+  vrm: 'VRM',
+  live2d: 'Live2D',
+};
+
+const FRAME_SHORT_LABELS: Record<Appearance['frame'], string> = {
+  full: 'Full',
+  half: 'Waist',
+  face: 'Head',
+};
+
+function el<T extends HTMLElement = HTMLElement>(id: string): T {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`Missing settings element #${id}`);
+  return node as T;
+}
+
+function normalizeProgress(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  const pct = value <= 1 ? value * 100 : value;
+  return Math.max(0, Math.min(100, Math.round(pct)));
+}
+
+function errorText(error: unknown, secrets: readonly string[] = []): string {
+  const raw = error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
+    ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '').trim()
+    : '';
+  if (!raw) return 'Could not finish that action. Please try again.';
+  if (secrets.some((secret) => secret.length > 0 && raw.includes(secret))) {
+    return 'Could not finish that action. Check your settings and try again.';
+  }
+  return raw;
+}
+
+function toneForSlug(slug: string): string {
+  let sum = 0;
+  for (let i = 0; i < slug.length; i++) sum += slug.charCodeAt(i);
+  return String(sum % 5);
+}
+
+// ─── DOM References ───────────────────────────────────────────
+const modeHeySimpBtn = el<HTMLButtonElement>('mode-heysimp');
+const modeLocalBtn = el<HTMLButtonElement>('mode-local');
+const charBar = el('char-bar');
+const charStrip = el('char-strip');
+const newCharBtn = el<HTMLButtonElement>('new-char-btn');
+const newCharPopover = el('new-char-popover');
+const newCharForm = el<HTMLFormElement>('new-char-form');
+const newCharPresets = el('new-char-presets');
+const newCharName = el<HTMLInputElement>('new-char-name');
+const newCharPersonality = el<HTMLInputElement>('new-char-personality');
+const newCharCreateBtn = el<HTMLButtonElement>('new-char-create');
+
+const railStatus = el('rail-status');
+const railStatusLabel = el('rail-status-label');
+const doneBtn = el<HTMLButtonElement>('done-btn');
+
+const panelSignIn = el('panel-signin');
+const panelPersonality = el('panel-personality');
+const panelLook = el('panel-look');
+const panelVoice = el('panel-voice');
+const panelModules = el('panel-modules');
+const panelEngine = el('panel-engine');
+
+const signInGoogleBtn = el<HTMLButtonElement>('signin-google');
+const signInForm = el<HTMLFormElement>('signin-form');
+const signInEmail = el<HTMLInputElement>('signin-email');
+const signInPassword = el<HTMLInputElement>('signin-password');
+const signInSubmitBtn = el<HTMLButtonElement>('signin-submit');
+const signInStatusRow = el('signin-status-row');
+const signInNote = el('signin-note');
+const signInCancelBtn = el<HTMLButtonElement>('signin-cancel');
+const signInToLocalBtn = el<HTMLButtonElement>('signin-to-local');
+
+// Personality
+const pEmpty = el('p-empty');
+const pBody = el('p-body');
+const pImported = el('p-imported');
+const pImportTitle = el('p-import-title');
+const pImportWarnings = el('p-import-warnings');
+const pName = el<HTMLInputElement>('p-name');
+const pTotalCount = el('p-total-count');
+const pTraitCount = el('p-trait-count');
+const pTraits = el('p-traits');
+const pPersonality = el<HTMLTextAreaElement>('p-personality');
+const pSuggestion = el('p-suggestion');
+const pProposed = el('p-proposed');
+const pSaveBtn = el<HTMLButtonElement>('p-save');
+const pAssistBtn = el<HTMLButtonElement>('p-assist');
+const pValidation = el('p-validation');
+const pStyle = el<HTMLTextAreaElement>('p-style');
+const pDescription = el<HTMLTextAreaElement>('p-description');
+const pScenario = el<HTMLTextAreaElement>('p-scenario');
+const pGreeting = el<HTMLTextAreaElement>('p-greeting');
+const pExamples = el<HTMLTextAreaElement>('p-examples');
+const pSwitches = el('p-switches');
+const pImportBtn = el<HTMLButtonElement>('p-import');
+const pExportBtn = el<HTMLButtonElement>('p-export');
+const pSaveNewBtn = el<HTMLButtonElement>('p-save-new');
+const pArchiveBtn = el<HTMLButtonElement>('p-archive');
+
+// Look & Models
+const lookPhotoBtn = el<HTMLButtonElement>('look-photo-btn');
+const lookImportBtn = el<HTMLButtonElement>('look-import-btn');
+const lookPhotoForm = el<HTMLFormElement>('look-photo-form');
+const lookPhotoName = el<HTMLInputElement>('look-photo-name');
+const lookJob = el('look-job');
+const lookJobTitle = el('look-job-title');
+const lookJobWord = el('look-job-word');
+const lookJobProgress = el<HTMLProgressElement>('look-job-progress');
+const lookJobLine = el('look-job-line');
+const lookJobQuestion = el('look-job-question');
+const lookJobQText = el('look-job-qtext');
+const lookJobQOpts = el('look-job-qopts');
+const lookJobQForm = el<HTMLFormElement>('look-job-qform');
+const lookJobQInput = el<HTMLInputElement>('look-job-qinput');
+const lookJobReady = el('look-job-ready');
+const lookJobUseBtn = el<HTMLButtonElement>('look-job-use');
+const lookJobPreviewBtn = el<HTMLButtonElement>('look-job-preview');
+const lookUpload = el('look-upload');
+const lookUploadFile = el('look-upload-file');
+const lookUploadPhase = el('look-upload-phase');
+const lookUploadPerm = el<HTMLInputElement>('look-upload-perm');
+const lookUploadGo = el<HTMLButtonElement>('look-upload-go');
+const lookNote = el('look-note');
+const lookGroups = el('look-groups');
+const lookPreviewState = el('look-preview-state');
+const lookPreviewName = el('look-preview-name');
+const lookRenameBtn = el<HTMLButtonElement>('look-rename-btn');
+const lookDeleteBtn = el<HTMLButtonElement>('look-delete-btn');
+const lookRenameForm = el<HTMLFormElement>('look-rename-form');
+const lookRenameInput = el<HTMLInputElement>('look-rename-input');
+const stageFrame = el<HTMLIFrameElement>('stage');
+const stageOverlay = el('stage-overlay');
+const stageStatus = el('stage-status');
+const stageRetryBtn = el<HTMLButtonElement>('stage-retry');
+const lookCancelDraftBtn = el<HTMLButtonElement>('look-cancel-draft');
+const lookSaveDraftBtn = el<HTMLButtonElement>('look-save-draft');
+const lookUseBtn = el<HTMLButtonElement>('look-use-btn');
+const lookTweakForm = el<HTMLFormElement>('look-tweak-form');
+const lookTweakInput = el<HTMLInputElement>('look-tweak-input');
+const lookTweakSendBtn = el<HTMLButtonElement>('look-tweak-send');
+const lookCopyBar = el('look-copy-bar');
+const lookCopyBtn = el<HTMLButtonElement>('look-copy-btn');
+const framePills = el('frame-pills');
+const sizePills = el('size-pills');
+
+// Voice
+const voiceEnabled = el<HTMLInputElement>('voice-enabled');
+const voiceStatusBadge = el('voice-status-badge');
+const pocketBanner = el('pocket-banner');
+const pocketNote = el('pocket-note');
+const pocketSetupBtn = el<HTMLButtonElement>('pocket-setup-btn');
+const pocketProgress = el<HTMLProgressElement>('pocket-progress');
+const voiceFilters = el('voice-filters');
+const voiceLocalHeading = el('voice-local-heading');
+const voiceCloneToggle = el<HTMLButtonElement>('voice-clone-toggle');
+const voiceCloneForm = el<HTMLFormElement>('voice-clone-form');
+const voiceCloneName = el<HTMLInputElement>('voice-clone-name');
+const voiceCloneGo = el<HTMLButtonElement>('voice-clone-go');
+const voiceList = el('voice-list');
+const voiceEmpty = el('voice-empty');
+const voiceProviderSelect = el<HTMLSelectElement>('voice-provider-select');
+const voiceSystemWrap = el('voice-system-wrap');
+const voiceSystemSelect = el<HTMLSelectElement>('voice-system-select');
+const voiceCompatWrap = el('voice-compat-wrap');
+const voiceCompatUrl = el<HTMLInputElement>('voice-compat-url');
+const voiceCompatModel = el<HTMLInputElement>('voice-compat-model');
+const voiceCompatVoice = el<HTMLInputElement>('voice-compat-voice');
+const voiceCompatKey = el<HTMLInputElement>('voice-compat-key');
+const voiceCompatRemoveWrap = el('voice-compat-remove-wrap');
+const voiceCompatRemove = el<HTMLInputElement>('voice-compat-remove');
+const voiceAdvSaveBtn = el<HTMLButtonElement>('voice-adv-save');
+
+// Modules
+const modImportBtn = el<HTMLButtonElement>('mod-import-btn');
+const modGithubForm = el<HTMLFormElement>('mod-github-form');
+const modGithubInput = el<HTMLInputElement>('mod-github-input');
+const modGithubBtn = el<HTMLButtonElement>('mod-github-btn');
+const modRefreshBtn = el<HTMLButtonElement>('mod-refresh-btn');
+const modConsoleBtn = el<HTMLButtonElement>('mod-console-btn');
+const modRunning = el('mod-running');
+const modRunningTitle = el('mod-running-title');
+const modRunningMode = el('mod-running-mode');
+const modStopBannerBtn = el<HTMLButtonElement>('mod-stop-banner');
+const modNotice = el('mod-notice');
+const modList = el('mod-list');
+const modEmpty = el('mod-empty');
+const modEmptyText = el('mod-empty-text');
+
+// AI Engine
+const engineHeySimp = el('engine-heysimp');
+const engineLocal = el('engine-local');
+const hsEmail = el('hs-email');
+const hsSignOutBtn = el<HTMLButtonElement>('hs-signout');
+const hsSpending = el('hs-spending');
+const hsSpendingText = el('hs-spending-text');
+const hsSpendingBar = el<HTMLProgressElement>('hs-spending-bar');
+const hsResetOverrideBtn = el<HTMLButtonElement>('hs-reset-override');
+const hsModels = el('hs-models');
+const hsCompatUrl = el<HTMLInputElement>('hs-compat-url');
+const hsCompatModel = el<HTMLInputElement>('hs-compat-model');
+const hsCompatKey = el<HTMLInputElement>('hs-compat-key');
+const hsCompatSaveBtn = el<HTMLButtonElement>('hs-compat-save');
+const hsCompatSaved = el('hs-compat-saved');
+const hsOllamaUrl = el<HTMLInputElement>('hs-ollama-url');
+const hsOllamaModel = el<HTMLInputElement>('hs-ollama-model');
+const hsOllamaSaveBtn = el<HTMLButtonElement>('hs-ollama-save');
+const hsAgentNote = el('hs-agent-note');
+const hsCopyAgentBtn = el<HTMLButtonElement>('hs-copy-agent');
+const hsCopyBridgeBtn = el<HTMLButtonElement>('hs-copy-bridge');
+
+const localHwText = el('local-hw-text');
+const localRefreshBtn = el<HTMLButtonElement>('local-refresh-btn');
+const localOverrideBar = el('local-override-bar');
+const localOverrideText = el('local-override-text');
+const localResetBuiltinBtn = el<HTMLButtonElement>('local-reset-builtin');
+const rtOllamaBtn = el<HTMLButtonElement>('rt-ollama');
+const rtLlamaBtn = el<HTMLButtonElement>('rt-llama');
+const localRuntimeBadge = el('local-runtime-badge');
+const localRuntimeHint = el('local-runtime-hint');
+const localTiers = el('local-tiers');
+const localSelectedModelTitle = el('local-selected-model-title');
+const localAltWrap = el('local-alt-wrap');
+const localAltCheck = el<HTMLInputElement>('local-alt-check');
+const localAltLabel = el('local-alt-label');
+const localSetupBtn = el<HTMLButtonElement>('local-setup-btn');
+const localSetupProgress = el<HTMLProgressElement>('local-setup-progress');
+const localSetupNote = el('local-setup-note');
+const localOllamaPicker = el('local-ollama-picker');
+const localOllamaSelect = el<HTMLSelectElement>('local-ollama-select');
+const localGameSleep = el<HTMLInputElement>('local-game-sleep');
+const localCompatUrl = el<HTMLInputElement>('local-compat-url');
+const localCompatModel = el<HTMLInputElement>('local-compat-model');
+const localCompatKey = el<HTMLInputElement>('local-compat-key');
+const localCompatSaveBtn = el<HTMLButtonElement>('local-compat-save');
+const localCompatSaved = el('local-compat-saved');
+const localOllamaUrl = el<HTMLInputElement>('local-ollama-url');
+const localOllamaUrlSaveBtn = el<HTMLButtonElement>('local-ollama-url-save');
+const localAgentNote = el('local-agent-note');
+const localCopyAgentBtn = el<HTMLButtonElement>('local-copy-agent');
+const localUseAgentBtn = el<HTMLButtonElement>('local-use-agent');
+
+// Toast & Templates
+const toastEl = el('toast');
+const toastText = el('toast-text');
+const toastCloseBtn = el<HTMLButtonElement>('toast-close');
+const tplModelCard = el<HTMLTemplateElement>('tpl-model-card');
+const tplVoiceCard = el<HTMLTemplateElement>('tpl-voice-card');
+
+// ─── Local UI State ───────────────────────────────────────────
+let snap: SettingsSnapshot | null = null;
+let activeTab: SettingsTab = 'personality';
+let closed = false;
+let busy = false;
+
+// New character popover state
+let selectedPresetId = '';
+
+// Personality editor state (preserved across background snapshot pushes)
+let personalityCharId: string | null = null;
+let personalityBaseline = '';
+let personalityDirty = false;
+let preservedLook: StudioDraft['look'] = 'Nova';
+let preservedAltGreetings: string[] = [];
+let importedBackup: StudioDraft | null = null;
+let suggestedPersonality = '';
+
+// Look & Stage state
+const stage = new StageFace();
+let stageFormatsList: AvatarFormat[] = [];
+let stageReady = false;
+let listedFormats = false;
+let stageLoadId: number | undefined;
+let currentPreviewKey: string | undefined;
+let autoPreviewedSlug: string | null = null;
+let stopTalking: (() => void) | undefined;
+let talkTimer = 0;
+let jobPollTimer = 0;
+const portraitCache = new Map<string, string>();
+let pendingPortrait: { slug: string; loadId: number } | undefined;
+
+// Voice state
+type VoiceFilter = 'all' | 'female' | 'male' | 'clones';
+let voiceFilter: VoiceFilter = 'all';
+let voiceAudioCtx: AudioContext | undefined;
+let playingVoiceId: string | null = null;
+let voiceAdvDirty = false;
+let voiceAdvSyncedKey = '';
+
+// Engine advanced form dirty guards
+let hsAdvDirty = false;
+let hsAdvSyncedKey = '';
+let localAdvDirty = false;
+let localAdvSyncedKey = '';
+let useAlternativeModel = false;
+let lastTierId: HardwareTierId | null = null;
+
+// Inline 2-click delete/archive confirmation
+let pendingConfirmKey: string | null = null;
+let confirmResetTimer = 0;
+
+// Toast state
+let toastTimer = 0;
+let lastSnapNotice = '';
+let lastSnapError = '';
+
+// ─── Toast & Confirm Helpers ──────────────────────────────────
+function hideToast(): void {
+  window.clearTimeout(toastTimer);
+  toastTimer = 0;
+  toastEl.hidden = true;
+}
+
+function showToast(text: string, error = false): void {
+  const clean = text.trim();
+  if (!clean) return;
+  window.clearTimeout(toastTimer);
+  toastText.textContent = clean;
+  toastEl.toggleAttribute('data-error', error);
+  toastEl.hidden = false;
+  if (!error) {
+    toastTimer = window.setTimeout(hideToast, 4500);
+  }
+}
+
+function clearPendingConfirm(): void {
+  window.clearTimeout(confirmResetTimer);
+  confirmResetTimer = 0;
+  pendingConfirmKey = null;
+}
+
+function requestTwoStepConfirm(key: string, onConfirmed: () => void, rerender: () => void): void {
+  if (pendingConfirmKey === key) {
+    clearPendingConfirm();
+    rerender();
+    onConfirmed();
+    return;
+  }
+  window.clearTimeout(confirmResetTimer);
+  pendingConfirmKey = key;
+  rerender();
+  confirmResetTimer = window.setTimeout(() => {
+    if (pendingConfirmKey === key) {
+      pendingConfirmKey = null;
+      rerender();
+    }
+  }, 3500);
+}
+
+// ─── IPC Dispatch ─────────────────────────────────────────────
+async function dispatch(
+  action: SettingsAction,
+  options: { quiet?: boolean; secrets?: readonly string[]; successToast?: string } = {},
+): Promise<SettingsActionResult | null> {
+  if (closed) return null;
+  const silent = options.quiet === true;
+  if (!silent) {
+    busy = true;
+    syncBusyState();
+  }
+  try {
+    const result = await api.act(action);
+    if (closed) return null;
+    if (result?.snapshot) {
+      applySnapshot(result.snapshot);
+    }
+    if (options.successToast && (!result?.snapshot.error)) {
+      showToast(options.successToast);
+    }
+    return result;
+  } catch (error) {
+    if (!closed && !silent) {
+      showToast(errorText(error, options.secrets), true);
+    }
+    return null;
+  } finally {
+    if (!silent) {
+      busy = false;
+      syncBusyState();
+    }
+  }
+}
+
+function syncBusyState(): void {
+  modeHeySimpBtn.disabled = busy;
+  modeLocalBtn.disabled = busy;
+  newCharCreateBtn.disabled = busy;
+  pImportBtn.disabled = busy;
+  pExportBtn.disabled = busy;
+  pSaveNewBtn.disabled = busy;
+  pAssistBtn.disabled = busy || Boolean(suggestedPersonality);
+  if (snap?.personality) refreshPersonalityControls();
+  if (snap) renderLookControls();
+}
+
+// ─── Stage Iframe Bridge ──────────────────────────────────────
+const stageLink = overlayEnd({
+  toFrame: (message) => stageFrame.contentWindow?.postMessage(message, STAGE_ORIGIN),
+  event(event) {
+    if (event.type === 'ready') {
+      stageReady = true;
+      stageFormatsList = stageFormats(event.formats);
+      stage.page(
+        (word) => {
+          const preview = snap?.look.preview;
+          if (!preview) return;
+          if (word.url === preview.url) {
+            pendingPortrait = undefined;
+            stageLoadId = word.loadId;
+            sendToStage({ type: 'tuning', emotions: {}, ...preview.asset.tuning });
+            sendToStage({ ...word });
+          }
+        },
+        stageFormatsList,
+        (word) => sendToStage({ ...word }),
+      );
+      const frameLevel = snap?.look.appearance.frame ?? 'half';
+      sendToStage({ type: 'zoom', level: frameLevel });
+      sendToStage({ type: 'active', active: isLookTabVisible() && Boolean(snap?.look.preview) && !document.hidden });
+      if (!listedFormats && stageFormatsList.length > 0) {
+        listedFormats = true;
+        void dispatch({ type: 'listModels', formats: stageFormatsList }, { quiet: true });
+      }
+      renderStageStatus();
+    } else if (event.type === 'portrait') {
+      if (pendingPortrait && event.loadId === pendingPortrait.loadId && isPortrait(event.data)) {
+        portraitCache.set(pendingPortrait.slug, event.data);
+        applyCachedPortraits();
+        pendingPortrait = undefined;
+      }
+    } else if (isModelReport(event)) {
+      stage.said(event);
+    }
+  },
+});
+
+function sendToStage(command: Record<string, unknown>): void {
+  stageLink.send(command);
+}
+
+function isSignInRequired(s: SettingsSnapshot | null): boolean {
+  return Boolean(s && s.mode === 'heysimp' && !s.signIn.signedIn);
+}
+
+function isLookTabVisible(): boolean {
+  return Boolean(snap && !isSignInRequired(snap) && activeTab === 'look');
+}
+
+function idleStage(): void {
+  window.clearTimeout(talkTimer);
+  talkTimer = 0;
+  stopTalking?.();
+  stopTalking = undefined;
+  sendToStage({ type: 'state', state: 'idle' });
+  sendToStage({ type: 'emotion', emotion: 'neutral' });
+  sendToStage({ type: 'expression', id: null });
+}
+
+function testTalkStage(): void {
+  idleStage();
+  sendToStage({ type: 'state', state: 'speaking' });
+  stopTalking = madeUpVoice((level) => sendToStage({ type: 'mouth', level }));
+  talkTimer = window.setTimeout(idleStage, TALK_PREVIEW_MS);
+}
+
+function applyCachedPortraits(): void {
+  for (const card of lookGroups.querySelectorAll<HTMLButtonElement>('.model-card')) {
+    const slug = card.dataset.slug;
+    if (!slug) continue;
+    const img = card.querySelector<HTMLImageElement>('.model-thumb');
+    if (!img) continue;
+    const data = portraitCache.get(slug);
+    if (data) {
+      if (img.src !== data) img.src = data;
+      img.hidden = false;
+    } else {
+      img.hidden = true;
+    }
+  }
+}
+
+function renderStageStatus(): void {
+  const preview = snap?.look.preview ?? null;
+  const status = stage.getState().status;
+  const ready = Boolean(preview && status.phase === 'ready' && !preview.model.unavailable);
+  stageFrame.classList.toggle('waiting', !ready);
+  stageOverlay.hidden = ready;
+  stageRetryBtn.hidden = !preview || Boolean(preview.model.unavailable) || status.phase !== 'fallback';
+
+  if (!preview) {
+    stageStatus.textContent = snap?.look.models.length ? 'Select a model to preview.' : 'No model loaded.';
+  } else if (preview.model.unavailable) {
+    stageStatus.textContent = preview.model.unavailable;
+  } else if (status.phase === 'ready') {
+    stageStatus.textContent = '';
+    if (!preview.draft && stageLoadId && !portraitCache.has(preview.model.slug) && pendingPortrait?.loadId !== stageLoadId) {
+      pendingPortrait = { slug: preview.model.slug, loadId: stageLoadId };
+      sendToStage({ type: 'portrait', loadId: stageLoadId });
+    }
+  } else if (status.phase === 'fallback') {
+    stageStatus.textContent = 'Preview could not load. Your current look is unchanged.';
+  } else if (status.phase === 'loading') {
+    stageStatus.textContent = `Loading ${Math.round(status.fraction * 100)}%…`;
+  } else {
+    stageStatus.textContent = 'Starting preview…';
+  }
+  renderLookControls();
+}
+
+// ─── Audio Preview (Voice Tab) ────────────────────────────────
+function updateVoicePlayButtons(): void {
+  for (const card of voiceList.querySelectorAll<HTMLElement>('.voice-card')) {
+    const vid = card.dataset.voiceId;
+    const playBtn = card.querySelector<HTMLButtonElement>('.voice-play');
+    if (!playBtn) continue;
+    const isPlaying = vid !== undefined && vid === playingVoiceId;
+    playBtn.classList.toggle('playing', isPlaying);
+    playBtn.setAttribute('aria-label', isPlaying ? 'Stop preview' : 'Preview voice');
+    playBtn.title = isPlaying ? 'Stop preview' : 'Preview voice';
+    const playIcon = playBtn.querySelector<SVGElement>('.icon-play');
+    const stopIcon = playBtn.querySelector<SVGElement>('.icon-stop');
+    if (playIcon) playIcon.toggleAttribute('hidden', isPlaying);
+    if (stopIcon) stopIcon.toggleAttribute('hidden', !isPlaying);
+  }
+}
+
+function stopVoicePreview(): void {
+  playingVoiceId = null;
+  if (voiceAudioCtx) {
+    const ctx = voiceAudioCtx;
+    voiceAudioCtx = undefined;
+    void ctx.close().catch(() => {});
+  }
+  updateVoicePlayButtons();
+}
+
+async function toggleVoicePreview(voiceId: string): Promise<void> {
+  if (playingVoiceId === voiceId) {
+    stopVoicePreview();
+    return;
+  }
+  stopVoicePreview();
+  playingVoiceId = voiceId;
+  updateVoicePlayButtons();
+
+  const res = await dispatch({ type: 'previewVoice', voiceId }, { quiet: true });
+  if (closed || playingVoiceId !== voiceId) return;
+  if (!res?.audioBase64) {
+    stopVoicePreview();
+    if (!res?.snapshot.error) showToast('No preview audio available for this voice.', true);
+    return;
+  }
+  try {
+    const binary = atob(res.audioBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const ctx = new AudioContext();
+    voiceAudioCtx = ctx;
+    const decoded = await ctx.decodeAudioData(bytes.buffer.slice(0));
+    if (closed || voiceAudioCtx !== ctx) {
+      void ctx.close().catch(() => {});
+      return;
+    }
+    const source = ctx.createBufferSource();
+    source.buffer = decoded;
+    source.connect(ctx.destination);
+    source.onended = () => {
+      if (voiceAudioCtx === ctx) stopVoicePreview();
+    };
+    source.start();
+  } catch {
+    if (!closed) {
+      stopVoicePreview();
+      showToast('Could not play that voice preview.', true);
+    }
+  }
+}
+
+// ─── One-Time Static Controls Setup ───────────────────────────
+function buildStaticControls(): void {
+  // Preset chips inside New Character popover
+  for (const preset of STARTER_PRESETS) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'preset-chip';
+    chip.dataset.presetId = preset.id;
+    chip.textContent = preset.label;
+    chip.setAttribute('aria-pressed', String(preset.id === selectedPresetId));
+    chip.addEventListener('click', () => selectNewCharPreset(preset.id));
+    newCharPresets.append(chip);
+  }
+
+  // Personality quick traits
+  for (const trait of TRAITS) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'trait-chip';
+    chip.id = `p-trait-${trait}`;
+    chip.dataset.trait = trait;
+    chip.textContent = trait;
+    chip.setAttribute('aria-pressed', 'false');
+    chip.addEventListener('click', () => {
+      const next = chip.getAttribute('aria-pressed') !== 'true';
+      chip.setAttribute('aria-pressed', String(next));
+      personalityDirty = true;
+      refreshPersonalityControls();
+    });
+    pTraits.append(chip);
+  }
+
+  // Personality behavior switches
+  for (const key of SWITCH_KEYS) {
+    const label = document.createElement('label');
+    label.className = 'switch-tile';
+    const span = document.createElement('span');
+    span.textContent = SWITCHES[key];
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.setAttribute('role', 'switch');
+    input.id = `p-sw-${key}`;
+    input.addEventListener('change', () => {
+      personalityDirty = true;
+      refreshPersonalityControls();
+    });
+    label.append(span, input);
+    pSwitches.append(label);
+  }
+
+  // Max lengths on personality fields
+  pPersonality.maxLength = LIMITS.personality;
+  pStyle.maxLength = LIMITS.style;
+  pDescription.maxLength = LIMITS.description;
+  pScenario.maxLength = LIMITS.scenario;
+  pGreeting.maxLength = LIMITS.firstMessage;
+  pExamples.maxLength = LIMITS.examples;
+
+  // Overlay framing pills
+  for (const frame of FRAMES) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'seg-btn';
+    btn.dataset.frame = frame.level;
+    btn.textContent = FRAME_SHORT_LABELS[frame.level];
+    btn.title = frame.label;
+    btn.setAttribute('aria-pressed', 'false');
+    btn.addEventListener('click', () => {
+      if (!snap) return;
+      const next: Appearance = { ...snap.look.appearance, frame: frame.level };
+      sendToStage({ type: 'zoom', level: frame.level });
+      void dispatch({ type: 'setAppearance', appearance: next });
+    });
+    framePills.append(btn);
+  }
+
+  // Overlay size pills
+  for (const size of OVERLAY_SIZE_PRESETS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'seg-btn';
+    btn.dataset.size = String(size);
+    btn.textContent = `${size}%`;
+    btn.setAttribute('aria-pressed', 'false');
+    btn.addEventListener('click', () => {
+      if (!snap) return;
+      const next: Appearance = { ...snap.look.appearance, size };
+      void dispatch({ type: 'setAppearance', appearance: next });
+    });
+    sizePills.append(btn);
+  }
+}
+
+// ─── New Character Popover ────────────────────────────────────
+function selectNewCharPreset(presetId: string): void {
+  const prev = STARTER_PRESETS.find((p) => p.id === selectedPresetId);
+  const next = STARTER_PRESETS.find((p) => p.id === presetId) ?? STARTER_PRESETS[0];
+  selectedPresetId = next?.id ?? '';
+
+  for (const chip of newCharPresets.querySelectorAll<HTMLButtonElement>('.preset-chip')) {
+    chip.setAttribute('aria-pressed', String(chip.dataset.presetId === selectedPresetId));
+  }
+
+  if (next && next.id !== '') {
+    newCharName.value = next.name;
+    newCharPersonality.value = next.personality;
+  } else if (prev && prev.id !== '') {
+    if (newCharName.value.trim() === prev.name) newCharName.value = '';
+    if (newCharPersonality.value.trim() === prev.personality) newCharPersonality.value = '';
+  }
+  newCharName.focus();
+}
+
+function setNewCharPopoverOpen(open: boolean): void {
+  newCharPopover.hidden = !open;
+  newCharBtn.setAttribute('aria-expanded', String(open));
+  if (open) {
+    selectedPresetId = '';
+    newCharName.value = '';
+    newCharPersonality.value = '';
+    for (const chip of newCharPresets.querySelectorAll<HTMLButtonElement>('.preset-chip')) {
+      chip.setAttribute('aria-pressed', String(chip.dataset.presetId === ''));
+    }
+    newCharName.focus();
+  }
+}
+
+// ─── Snapshot Application & Rendering ─────────────────────────
+function applySnapshot(next: SettingsSnapshot): void {
+  const prevTab = activeTab;
+  const prevMode = snap?.mode ?? null;
+  snap = next;
+  activeTab = next.tab;
+
+  if (prevMode !== null && prevMode !== next.mode) {
+    voiceAdvDirty = false;
+    voiceAdvSyncedKey = '';
+    hsAdvDirty = false;
+    localAdvDirty = false;
+    autoPreviewedSlug = null;
+    stopVoicePreview();
+    clearPendingConfirm();
+  }
+
+  // Surface transient notices / errors without re-showing dismissed identical messages
+  if (next.error && next.error !== lastSnapError) {
+    lastSnapError = next.error;
+    showToast(next.error, true);
+  } else if (!next.error) {
+    lastSnapError = '';
+  }
+
+  if (next.notice && next.notice !== lastSnapNotice) {
+    lastSnapNotice = next.notice;
+    if (!next.error) showToast(next.notice, false);
+  } else if (!next.notice) {
+    lastSnapNotice = '';
+  }
+
+  renderHeader(next);
+  renderRail(next);
+  renderVisiblePanel(next, prevTab !== activeTab);
+
+  if (isSignInRequired(next)) {
+    renderSignIn(next);
+  } else {
+    renderPersonality(next);
+    renderLook(next);
+    renderVoice(next);
+    renderModules(next);
+    renderEngine(next);
+  }
+
+  syncJobPolling(next);
+}
+
+function renderHeader(s: SettingsSnapshot): void {
+  modeHeySimpBtn.setAttribute('aria-pressed', String(s.mode === 'heysimp'));
+  modeLocalBtn.setAttribute('aria-pressed', String(s.mode === 'local'));
+
+  const hideChars = isSignInRequired(s);
+  charBar.hidden = hideChars;
+  if (hideChars) {
+    setNewCharPopoverOpen(false);
+    return;
+  }
+
+  const visibleChars = s.characters.filter((c) => !c.archived);
+  const frag = document.createDocumentFragment();
+  for (const c of visibleChars) {
+    const isActive = c.active || c.id === s.activeCharacterId;
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'char-pill';
+    pill.setAttribute('aria-pressed', String(isActive));
+    pill.title = c.tagline ? `${c.name} · ${c.tagline}` : c.name;
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.setAttribute('aria-hidden', 'true');
+    const nameSpan = document.createElement('span');
+    nameSpan.textContent = c.name;
+    pill.append(dot, nameSpan);
+    pill.addEventListener('click', () => {
+      if (!isActive) {
+        personalityDirty = false;
+        autoPreviewedSlug = null;
+        clearPendingConfirm();
+        void dispatch({ type: 'selectCharacter', id: c.id });
+      }
+    });
+    frag.append(pill);
+  }
+  charStrip.replaceChildren(frag);
+}
+
+function renderRail(s: SettingsSnapshot): void {
+  const locked = isSignInRequired(s);
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.nav-tab')) {
+    const tab = btn.dataset.tab as SettingsTab | undefined;
+    btn.setAttribute('aria-selected', String(!locked && tab === activeTab));
+  }
+  railStatus.classList.toggle('ok', s.status.ok);
+  railStatusLabel.textContent = s.status.label || (s.status.ok ? 'Ready' : 'Setup needed');
+  railStatus.title = railStatusLabel.textContent;
+}
+
+function renderVisiblePanel(s: SettingsSnapshot, tabChanged: boolean): void {
+  const needSignIn = isSignInRequired(s);
+  panelSignIn.hidden = !needSignIn;
+  panelPersonality.hidden = needSignIn || activeTab !== 'personality';
+  panelLook.hidden = needSignIn || activeTab !== 'look';
+  panelVoice.hidden = needSignIn || activeTab !== 'voice';
+  panelModules.hidden = needSignIn || activeTab !== 'modules';
+  panelEngine.hidden = needSignIn || activeTab !== 'engine';
+
+  const lookVisible = !needSignIn && activeTab === 'look';
+  if (tabChanged) {
+    if (!lookVisible) {
+      idleStage();
+      sendToStage({ type: 'active', active: false });
+    } else {
+      if (!stageReady) stageLink.start();
+      sendToStage({ type: 'zoom', level: s.look.appearance.frame });
+      sendToStage({ type: 'active', active: Boolean(s.look.preview) && !document.hidden });
+    }
+    if (activeTab !== 'voice') {
+      stopVoicePreview();
+    }
+  }
+}
+
+// ─── Inline Sign-In ───────────────────────────────────────────
+function renderSignIn(s: SettingsSnapshot): void {
+  const busyNow = s.signIn.busy;
+  signInGoogleBtn.disabled = busyNow;
+  signInSubmitBtn.disabled = busyNow;
+  signInEmail.disabled = busyNow;
+  signInPassword.disabled = busyNow;
+  if (s.signIn.email && !signInEmail.value && document.activeElement !== signInEmail) {
+    signInEmail.value = s.signIn.email;
+  }
+  signInNote.textContent = s.signIn.note;
+  signInCancelBtn.hidden = !busyNow;
+  signInStatusRow.hidden = !s.signIn.note && !busyNow;
+}
+
+// ─── Tab 1: Personality ───────────────────────────────────────
+function fillPersonalityForm(draft: StudioDraft): void {
+  pName.value = draft.name;
+  pPersonality.value = draft.personality;
+  pStyle.value = draft.style;
+  pDescription.value = draft.description;
+  pScenario.value = draft.scenario;
+  pGreeting.value = draft.firstMessage;
+  pExamples.value = draft.examples;
+  preservedLook = draft.look;
+  preservedAltGreetings = [...draft.alternateGreetings];
+
+  for (const trait of TRAITS) {
+    const chip = document.getElementById(`p-trait-${trait}`);
+    if (chip) chip.setAttribute('aria-pressed', String(draft.traits.includes(trait)));
+  }
+  for (const key of SWITCH_KEYS) {
+    const sw = document.getElementById(`p-sw-${key}`) as HTMLInputElement | null;
+    if (sw) sw.checked = Boolean(draft.switches[key]);
+  }
+}
+
+function readPersonalityDraft(): StudioDraft {
+  const draft = blankDraft(pName.value.trim(), pPersonality.value);
+  draft.look = preservedLook;
+  draft.style = pStyle.value;
+  draft.description = pDescription.value;
+  draft.scenario = pScenario.value;
+  draft.firstMessage = pGreeting.value;
+  draft.examples = pExamples.value;
+  draft.alternateGreetings = [...preservedAltGreetings];
+  draft.traits = TRAITS.filter((t) => document.getElementById(`p-trait-${t}`)?.getAttribute('aria-pressed') === 'true');
+  for (const key of SWITCH_KEYS) {
+    const sw = document.getElementById(`p-sw-${key}`) as HTMLInputElement | null;
+    draft.switches[key] = Boolean(sw?.checked);
+  }
+  return draft;
+}
+
+function refreshPersonalityControls(): void {
+  const p = snap?.personality;
+  if (!p) return;
+  const draft = readPersonalityDraft();
+  const rendered = renderPersona(draft);
+  const nameTooLong = draft.name.length > p.maxName;
+  const promptTooLong = rendered.length > p.maxChars;
+  const missingCore = !draft.name || !rendered;
+
+  pTotalCount.textContent = `${rendered.length.toLocaleString()} / ${p.maxChars.toLocaleString()}`;
+  pTotalCount.toggleAttribute('data-error', promptTooLong);
+  pTraitCount.textContent = draft.traits.length > 0 ? `${draft.traits.length} selected` : 'Optional';
+
+  const deciding = Boolean(suggestedPersonality);
+  pPersonality.readOnly = deciding;
+  pSaveBtn.textContent = p.canUpdate ? 'Save' : 'Save as new';
+  pSaveBtn.disabled = busy || deciding || nameTooLong || promptTooLong || missingCore;
+  pSaveNewBtn.disabled = busy || deciding || nameTooLong || promptTooLong || missingCore;
+  pAssistBtn.disabled = busy || deciding || missingCore;
+  pAssistBtn.title = p.providerLabel ? `Polish with ${p.providerLabel}` : 'Polish personality with AI';
+
+  if (nameTooLong) {
+    pValidation.textContent = `Name must be ${p.maxName} characters or fewer.`;
+  } else if (promptTooLong) {
+    pValidation.textContent = `Prompt is ${(rendered.length - p.maxChars).toLocaleString()} characters over limit.`;
+  } else if (deciding) {
+    pValidation.textContent = 'Review the AI suggestion above.';
+  } else if (!draft.name) {
+    pValidation.textContent = 'Enter a character name.';
+  } else if (!rendered) {
+    pValidation.textContent = 'Pick a trait or write a short personality.';
+  } else {
+    pValidation.textContent = personalityDirty ? 'Unsaved changes' : '';
+  }
+
+  const nonArchivedCount = (snap?.characters ?? []).filter((c) => !c.archived).length;
+  const archiveArmed = pendingConfirmKey === `archive:${p.characterId}`;
+  pArchiveBtn.disabled = busy || nonArchivedCount <= 1;
+  pArchiveBtn.title = nonArchivedCount <= 1 ? 'Keep at least one active character' : 'Archive this character';
+  pArchiveBtn.textContent = archiveArmed ? 'Confirm archive?' : 'Archive character';
+  pArchiveBtn.classList.toggle('danger-confirm', archiveArmed);
+}
+
+function renderPersonality(s: SettingsSnapshot): void {
+  const p = s.personality;
+  pEmpty.hidden = Boolean(p);
+  pBody.hidden = !p;
+  if (!p) return;
+
+  pName.maxLength = p.maxName;
+  const nextBaseline = `${p.characterId}:${JSON.stringify(p.draft)}`;
+  const switchedChar = personalityCharId !== p.characterId;
+  if (switchedChar || (!personalityDirty && nextBaseline !== personalityBaseline)) {
+    personalityCharId = p.characterId;
+    personalityBaseline = nextBaseline;
+    personalityDirty = false;
+    importedBackup = null;
+    pImported.hidden = true;
+    dismissSuggestion();
+    fillPersonalityForm(p.draft);
+  }
+  refreshPersonalityControls();
+}
+
+function dismissSuggestion(): void {
+  suggestedPersonality = '';
+  pSuggestion.hidden = true;
+  pProposed.textContent = '';
+}
+
+// ─── Tab 2: Look & Models ─────────────────────────────────────
+function syncJobPolling(s: SettingsSnapshot): void {
+  const job = s.look.activeJob;
+  const shouldPoll = Boolean(
+    isLookTabVisible() &&
+    job &&
+    (job.status === 'queued' || job.status === 'running'),
+  );
+  if (shouldPoll && jobPollTimer === 0) {
+    jobPollTimer = window.setInterval(() => {
+      if (!closed && isLookTabVisible()) {
+        void dispatch({ type: 'refreshPro2dJobs' }, { quiet: true });
+      }
+    }, PRO2D_POLL_MS);
+  } else if (!shouldPoll && jobPollTimer !== 0) {
+    window.clearInterval(jobPollTimer);
+    jobPollTimer = 0;
+  }
+}
+
+function renderLook(s: SettingsSnapshot): void {
+  const { look } = s;
+
+  // Top action buttons
+  lookPhotoBtn.hidden = !look.canMakeFromPhoto;
+  if (!look.canMakeFromPhoto) lookPhotoForm.hidden = true;
+  lookImportBtn.disabled = busy || !look.canUploadFile || Boolean(look.pickedUpload);
+  lookImportBtn.title = look.canUploadFile ? 'Import a VRM, Pro2D ZIP, or Live2D file' : 'File import unavailable';
+
+  // Active Pro2D Job Banner
+  const job = look.activeJob;
+  lookJob.hidden = !job;
+  if (job) {
+    lookJobTitle.textContent = job.name || job.slug || 'Building avatar';
+    lookJobWord.textContent = job.statusWord || job.status;
+    lookJobWord.className = 'pill ' + (job.status === 'ready' ? 'ok' : job.status === 'failed' ? 'danger' : 'accent');
+
+    const inFlight = job.status === 'queued' || job.status === 'running';
+    lookJobProgress.hidden = !inFlight;
+    if (inFlight) {
+      lookJobProgress.value = normalizeProgress(job.progressPct);
+    }
+
+    lookJobLine.hidden = !job.line;
+    lookJobLine.textContent = job.line ?? '';
+
+    const hasQuestion = job.question !== null;
+    lookJobQuestion.hidden = !hasQuestion;
+    if (job.question) {
+      lookJobQText.textContent = job.question.text;
+      const optFrag = document.createDocumentFragment();
+      for (const opt of job.question.options) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn soft xs';
+        btn.textContent = opt;
+        btn.addEventListener('click', () => {
+          void dispatch({ type: 'replyPro2dJob', jobId: job.jobId, answer: opt });
+        });
+        optFrag.append(btn);
+      }
+      lookJobQOpts.replaceChildren(optFrag);
+    }
+
+    lookJobReady.hidden = job.status !== 'ready' || !job.slug;
+  }
+
+  // Inline Upload Confirmation Card
+  const picked = look.pickedUpload;
+  lookUpload.hidden = !picked;
+  if (picked) {
+    const mb = (picked.size / (1024 * 1024)).toFixed(2);
+    lookUploadFile.textContent = `${picked.name} · ${mb} MB`;
+    lookUploadPhase.textContent = look.uploadPhase ? `${look.uploadPhase}…` : '';
+    lookUploadGo.disabled = busy || !lookUploadPerm.checked || Boolean(look.uploadPhase);
+  } else {
+    lookUploadPerm.checked = false;
+  }
+
+  // Inline Note / Error
+  const noteMessage = look.error || look.note;
+  lookNote.hidden = !noteMessage;
+  lookNote.textContent = noteMessage;
+  lookNote.classList.toggle('error', Boolean(look.error));
+
+  // Model Cards Grouped: Starters / Your Models / Local Imports
+  renderModelGroups(look.models, look.wearing, look.preview?.model.slug ?? null);
+
+  // Auto-preview currently worn model on first entry into Look tab if preview is empty
+  if (isLookTabVisible() && !look.preview && !look.pickedUpload && look.wearing && autoPreviewedSlug !== look.wearing) {
+    if (look.models.some((m) => m.slug === look.wearing)) {
+      autoPreviewedSlug = look.wearing;
+      queueMicrotask(() => {
+        if (!closed && snap && !snap.look.preview) {
+          void dispatch({ type: 'previewModel', slug: look.wearing }, { quiet: true });
+        }
+      });
+    }
+  }
+
+  // Sync preview stage
+  const preview = look.preview;
+  const nextPreviewKey = preview
+    ? `${preview.model.slug}|${preview.url ?? 'builtin'}|${preview.asset.revision}|${preview.asset.mappingRevision}`
+    : 'none';
+  if (nextPreviewKey !== currentPreviewKey) {
+    currentPreviewKey = nextPreviewKey;
+    pendingPortrait = undefined;
+    stageLoadId = undefined;
+    idleStage();
+    lookRenameForm.hidden = true;
+    sendToStage({ type: 'active', active: isLookTabVisible() && Boolean(preview) && !document.hidden });
+    stage.set({
+      wanted: !preview || preview.model.unavailable
+        ? { kind: 'unknown' }
+        : preview.url === null
+          ? { kind: 'builtIn' }
+          : { kind: 'model', url: preview.url, ...preview.asset },
+      list: null,
+      inView: true,
+    });
+  }
+
+  // Appearance segmented controls
+  for (const btn of framePills.querySelectorAll<HTMLButtonElement>('.seg-btn')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.frame === look.appearance.frame));
+  }
+  for (const btn of sizePills.querySelectorAll<HTMLButtonElement>('.seg-btn')) {
+    btn.setAttribute('aria-pressed', String(Number(btn.dataset.size) === look.appearance.size));
+  }
+
+  renderStageStatus();
+}
+
+function renderModelGroups(models: readonly LookModelItem[], wearing: string, previewSlug: string | null): void {
+  const groups: { title: string; items: LookModelItem[] }[] = [
+    { title: 'Starters', items: models.filter((m) => m.source === 'starter' || m.source === 'builtin') },
+    { title: 'Your Models', items: models.filter((m) => m.source === 'generated' || m.source === 'uploaded') },
+    { title: 'Local Imports', items: models.filter((m) => m.source === 'local') },
+  ];
+
+  const frag = document.createDocumentFragment();
+  let total = 0;
+
+  for (const group of groups) {
+    if (group.items.length === 0) continue;
+    total += group.items.length;
+
+    const section = document.createElement('section');
+    const heading = document.createElement('div');
+    heading.className = 'model-group-title';
+    heading.textContent = group.title;
+
+    const grid = document.createElement('div');
+    grid.className = 'model-grid';
+
+    for (const model of group.items) {
+      const card = (tplModelCard.content.firstElementChild as HTMLButtonElement).cloneNode(true) as HTMLButtonElement;
+      const isWearing = model.wearing || model.slug === wearing;
+      const isSelected = model.slug === previewSlug;
+      card.dataset.slug = model.slug;
+      card.dataset.tone = toneForSlug(model.slug);
+      card.setAttribute('aria-pressed', String(isSelected));
+      card.title = model.unavailable ? `${model.name} · ${model.unavailable}` : model.name;
+
+      const badge = card.querySelector<HTMLElement>('.model-badge');
+      if (badge) badge.hidden = !isWearing;
+
+      const nameEl = card.querySelector<HTMLElement>('.model-name');
+      if (nameEl) nameEl.textContent = model.name;
+
+      const metaEl = card.querySelector<HTMLElement>('.model-meta');
+      if (metaEl) {
+        metaEl.textContent = model.unavailable ? 'Unavailable' : FORMAT_LABELS[model.format];
+        metaEl.classList.toggle('error', Boolean(model.unavailable));
+      }
+
+      const thumb = card.querySelector<HTMLImageElement>('.model-thumb');
+      const cached = portraitCache.get(model.slug);
+      if (thumb && cached) {
+        thumb.src = cached;
+        thumb.hidden = false;
+      }
+
+      card.addEventListener('click', () => {
+        if (model.slug !== snap?.look.preview?.model.slug) {
+          void dispatch({ type: 'previewModel', slug: model.slug });
+        }
+      });
+
+      grid.append(card);
+    }
+
+    section.append(heading, grid);
+    frag.append(section);
+  }
+
+  if (total === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'muted-xs empty-inline';
+    empty.textContent = 'No models found yet. Import a VRM or Pro2D file to get started.';
+    frag.append(empty);
+  }
+
+  lookGroups.replaceChildren(frag);
+}
+
+function renderLookControls(): void {
+  if (!snap) return;
+  const { look, mode } = snap;
+  const preview = look.preview;
+  const stageReadyNow = Boolean(preview && stage.getState().status.phase === 'ready' && !preview.model.unavailable);
+  const selectedSlug = preview?.model.slug ?? look.wearing;
+  const selectedItem = look.models.find((m) => m.slug === selectedSlug) ?? null;
+
+  const isWearing = Boolean(preview && !preview.draft && preview.model.slug === look.wearing);
+  lookPreviewName.textContent = preview?.model.name ?? selectedItem?.name ?? 'Choose a model';
+  lookPreviewState.textContent = preview?.draft ? 'Unsaved draft' : isWearing ? 'In use' : 'Preview';
+  lookPreviewState.className = 'pill ' + (isWearing ? 'ok' : preview?.draft ? 'warn' : 'accent');
+
+  // Rename / Delete buttons for owned or uploaded models
+  const actions = preview?.model.actions ?? selectedItem?.actions ?? [];
+  const canRename = Boolean(preview && !preview.draft && actions.includes('rename'));
+  const canDelete = Boolean(preview && !preview.draft && actions.includes('delete'));
+  lookRenameBtn.hidden = !canRename;
+  lookDeleteBtn.hidden = !canDelete;
+  const delKey = preview ? `del-model:${preview.model.slug}` : '';
+  const delArmed = Boolean(delKey && pendingConfirmKey === delKey);
+  lookDeleteBtn.textContent = delArmed ? 'Confirm delete?' : 'Delete';
+  lookDeleteBtn.classList.toggle('danger-confirm', delArmed);
+
+  // Draft / Apply buttons
+  const isDraft = Boolean(preview?.draft);
+  lookCancelDraftBtn.hidden = !isDraft;
+  lookSaveDraftBtn.hidden = !isDraft;
+  lookSaveDraftBtn.disabled = busy || !stageReadyNow;
+
+  const canApply = Boolean(preview && !preview.model.unavailable && (isDraft || (!isWearing && preview.model.actions.includes('apply'))));
+  lookUseBtn.textContent = isWearing ? 'In use' : 'Use this look';
+  lookUseBtn.disabled = busy || !canApply || !stageReadyNow;
+
+  // Tweak look (owned generated model in HeySimp) vs Copy Starter (starter in HeySimp)
+  const canTweak = mode === 'heysimp' && !isDraft && Boolean(selectedItem?.owned && selectedItem.source === 'generated');
+  const canCopy = mode === 'heysimp' && !isDraft && Boolean(selectedItem && !selectedItem.owned && selectedItem.source === 'starter');
+  lookTweakForm.hidden = !canTweak;
+  lookTweakSendBtn.disabled = busy || !lookTweakInput.value.trim();
+  lookCopyBar.hidden = !canCopy;
+  lookCopyBtn.disabled = busy;
+}
+
+// ─── Tab 3: Voice ─────────────────────────────────────────────
+function renderVoice(s: SettingsSnapshot): void {
+  const { voice, mode } = s;
+
+  voiceEnabled.checked = !voice.muted;
+
+  // Status badge
+  if (voice.muted) {
+    voiceStatusBadge.textContent = 'Muted';
+    voiceStatusBadge.className = 'pill';
+  } else if (voice.provider === 'heysimp') {
+    voiceStatusBadge.textContent = 'HeySimp Voices';
+    voiceStatusBadge.className = 'pill accent';
+  } else if (voice.provider === 'pocket') {
+    voiceStatusBadge.textContent = voice.pocketStatus === 'ready' ? 'Pocket TTS Ready' : 'Pocket TTS';
+    voiceStatusBadge.className = 'pill ' + (voice.pocketStatus === 'ready' ? 'ok' : 'warn');
+  } else if (voice.provider === 'system') {
+    voiceStatusBadge.textContent = 'System Voice';
+    voiceStatusBadge.className = 'pill accent';
+  } else {
+    voiceStatusBadge.textContent = 'Custom TTS';
+    voiceStatusBadge.className = 'pill accent';
+  }
+
+  // Pocket TTS Setup Banner (Local mode when not ready)
+  const showPocketBanner = mode === 'local' && voice.pocketStatus !== 'ready';
+  pocketBanner.hidden = !showPocketBanner;
+  if (showPocketBanner) {
+    const downloading = voice.pocketStatus === 'downloading';
+    pocketNote.textContent = voice.pocketNote || 'Natural offline voices with zero-shot voice cloning.';
+    pocketProgress.hidden = !downloading;
+    if (downloading) pocketProgress.value = normalizeProgress(voice.pocketProgress);
+    pocketSetupBtn.disabled = busy || downloading;
+    pocketSetupBtn.textContent = downloading
+      ? `Downloading ${normalizeProgress(voice.pocketProgress)}%…`
+      : voice.pocketStatus === 'failed'
+        ? 'Retry Pocket TTS setup'
+        : 'Set up Pocket TTS (~150 MB)';
+  }
+
+  // Filters (HeySimp mode) vs Heading (Local mode)
+  voiceFilters.hidden = mode !== 'heysimp';
+  voiceLocalHeading.hidden = mode === 'heysimp';
+  voiceLocalHeading.textContent = voice.provider === 'pocket' ? 'Pocket TTS voices' : 'Available voices';
+
+  for (const btn of voiceFilters.querySelectorAll<HTMLButtonElement>('.seg-btn')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.vfilter === voiceFilter));
+  }
+
+  // Clone voice toggle button
+  voiceCloneToggle.hidden = !voice.canClone;
+  if (!voice.canClone) voiceCloneForm.hidden = true;
+  voiceCloneToggle.textContent = mode === 'local' ? '+ Add voice clip (.wav)' : '+ Clone voice';
+  voiceCloneGo.textContent = mode === 'local' ? 'Pick .wav…' : 'Pick audio…';
+
+  // Voice list
+  const filtered = filterVoices(voice.voices, mode);
+  renderVoiceCards(filtered, voice.selectedVoiceId);
+
+  // Voice Advanced section
+  renderVoiceAdvanced(s);
+}
+
+function filterVoices(voices: readonly VoiceOption[], mode: AppMode): VoiceOption[] {
+  if (mode !== 'heysimp') return [...voices];
+  switch (voiceFilter) {
+    case 'female':
+      return voices.filter((v) => v.gender === 'female');
+    case 'male':
+      return voices.filter((v) => v.gender === 'male');
+    case 'clones':
+      return voices.filter((v) => v.kind === 'cloned' || v.kind === 'pocket_custom');
+    case 'all':
+    default:
+      return [...voices];
+  }
+}
+
+function renderVoiceCards(voices: readonly VoiceOption[], selectedId: string): void {
+  voiceEmpty.hidden = voices.length > 0;
+  const frag = document.createDocumentFragment();
+
+  for (const v of voices) {
+    const card = (tplVoiceCard.content.firstElementChild as HTMLElement).cloneNode(true) as HTMLElement;
+    const isSelected = v.id === selectedId;
+    const isPlaying = v.id === playingVoiceId;
+    card.dataset.voiceId = v.id;
+    card.classList.toggle('selected', isSelected);
+
+    const playBtn = card.querySelector<HTMLButtonElement>('.voice-play')!;
+    playBtn.classList.toggle('playing', isPlaying);
+    playBtn.disabled = v.status === 'pending' || v.status === 'failed';
+    const playIcon = playBtn.querySelector<SVGElement>('.icon-play');
+    const stopIcon = playBtn.querySelector<SVGElement>('.icon-stop');
+    if (playIcon) playIcon.toggleAttribute('hidden', isPlaying);
+    if (stopIcon) stopIcon.toggleAttribute('hidden', !isPlaying);
+    playBtn.addEventListener('click', () => void toggleVoicePreview(v.id));
+
+    const nameEl = card.querySelector<HTMLElement>('.voice-name')!;
+    nameEl.textContent = v.name;
+
+    const tagEl = card.querySelector<HTMLElement>('.voice-tag')!;
+    const tagText = v.status === 'pending'
+      ? 'Processing'
+      : v.status === 'failed'
+        ? 'Failed'
+        : v.kind === 'cloned'
+          ? 'Clone'
+          : v.kind === 'pocket_custom'
+            ? 'Clip'
+            : '';
+    tagEl.textContent = tagText;
+    tagEl.hidden = !tagText;
+
+    const detailEl = card.querySelector<HTMLElement>('.voice-detail')!;
+    detailEl.textContent = v.detail || (v.gender === 'female' ? 'Female' : v.gender === 'male' ? 'Male' : '');
+
+    const useBtn = card.querySelector<HTMLButtonElement>('.voice-use')!;
+    useBtn.textContent = isSelected ? 'Selected' : 'Use';
+    useBtn.className = isSelected ? 'btn soft xs voice-use' : 'btn secondary xs voice-use';
+    useBtn.disabled = isSelected || v.status === 'pending' || v.status === 'failed';
+    useBtn.addEventListener('click', () => {
+      void dispatch({ type: 'selectVoice', voiceId: v.id });
+    });
+
+    const delBtn = card.querySelector<HTMLButtonElement>('.voice-del')!;
+    if (v.removable) {
+      delBtn.hidden = false;
+      const delKey = `del-voice:${v.id}`;
+      const armed = pendingConfirmKey === delKey;
+      delBtn.classList.toggle('danger-confirm', armed);
+      delBtn.title = armed ? 'Click again to delete' : 'Delete voice';
+      if (armed) {
+        delBtn.replaceChildren(document.createTextNode('Delete?'));
+      }
+      delBtn.addEventListener('click', () => {
+        requestTwoStepConfirm(
+          delKey,
+          () => {
+            if (playingVoiceId === v.id) stopVoicePreview();
+            void dispatch({ type: 'deleteVoice', voiceId: v.id });
+          },
+          () => { if (snap) renderVoice(snap); },
+        );
+      });
+    }
+
+    frag.append(card);
+  }
+
+  voiceList.replaceChildren(frag);
+}
+
+function renderVoiceAdvanced(s: SettingsSnapshot): void {
+  const { voice, mode } = s;
+  const syncKey = `${mode}|${voice.provider}|${voice.systemVoice}|${voice.systemVoices.join(',')}|${voice.compatible.url}|${voice.compatible.model}|${voice.compatible.voice}|${voice.compatible.hasKey}`;
+
+  if (!voiceAdvDirty && syncKey !== voiceAdvSyncedKey) {
+    voiceAdvSyncedKey = syncKey;
+
+    const providerOpts: { value: VoiceState['provider']; label: string }[] = mode === 'heysimp'
+      ? [
+          { value: 'heysimp', label: 'HeySimp Cloud Voices' },
+          { value: 'pocket', label: 'Pocket TTS (offline)' },
+          { value: 'system', label: 'System Voice (OS)' },
+          { value: 'compatible', label: 'OpenAI-compatible TTS' },
+        ]
+      : [
+          { value: 'pocket', label: 'Pocket TTS (offline)' },
+          { value: 'system', label: 'System Voice (OS)' },
+          { value: 'compatible', label: 'OpenAI-compatible TTS' },
+        ];
+
+    voiceProviderSelect.replaceChildren(
+      ...providerOpts.map((o) => new Option(o.label, o.value, false, o.value === voice.provider)),
+    );
+
+    const sysOptions = [
+      new Option('Automatic', ''),
+      ...voice.systemVoices.map((name) => new Option(name, name)),
+    ];
+    if (voice.systemVoice && !voice.systemVoices.includes(voice.systemVoice)) {
+      sysOptions.push(new Option(`${voice.systemVoice} (saved)`, voice.systemVoice));
+    }
+    voiceSystemSelect.replaceChildren(...sysOptions);
+    voiceSystemSelect.value = voice.systemVoice;
+
+    voiceCompatUrl.value = voice.compatible.url;
+    voiceCompatModel.value = voice.compatible.model;
+    voiceCompatVoice.value = voice.compatible.voice;
+    voiceCompatKey.value = '';
+    voiceCompatKey.placeholder = voice.compatible.hasKey ? 'Saved · enter to replace' : 'Optional API key';
+    voiceCompatRemove.checked = false;
+    voiceCompatRemoveWrap.hidden = !voice.compatible.hasKey;
+  }
+
+  const chosenProvider = voiceProviderSelect.value as VoiceState['provider'];
+  voiceSystemWrap.hidden = chosenProvider !== 'system';
+  voiceCompatWrap.hidden = chosenProvider !== 'compatible';
+  voiceCompatKey.disabled = voiceCompatRemove.checked;
+}
+
+// ─── Tab 4: Modules ───────────────────────────────────────────
+function renderModules(s: SettingsSnapshot): void {
+  const { modules } = s;
+
+  modImportBtn.disabled = busy || !modules.available;
+  modGithubBtn.disabled = busy || !modules.available || !modGithubInput.value.trim();
+
+  // Running module banner
+  modRunning.hidden = !modules.runningTitle;
+  if (modules.runningTitle) {
+    modRunningTitle.textContent = modules.runningTitle;
+    modRunningMode.textContent = modules.runningMode ?? 'active';
+    modRunningMode.hidden = !modules.runningMode;
+  }
+
+  modNotice.hidden = !modules.notice;
+  modNotice.textContent = modules.notice;
+
+  if (!modules.available) {
+    modList.replaceChildren();
+    modEmpty.hidden = false;
+    modEmptyText.textContent = 'Embedded modules runtime is not available in this session.';
+    return;
+  }
+
+  if (modules.modules.length === 0) {
+    modList.replaceChildren();
+    modEmpty.hidden = false;
+    modEmptyText.textContent = 'No modules installed yet. Import a .heymod file or install from GitHub.';
+    return;
+  }
+
+  modEmpty.hidden = true;
+  const frag = document.createDocumentFragment();
+
+  for (const mod of modules.modules) {
+    frag.append(buildModuleCard(mod));
+  }
+
+  modList.replaceChildren(frag);
+}
+
+function buildModuleCard(mod: ModuleCard): HTMLElement {
+  const card = document.createElement('article');
+  card.className = mod.running ? 'mod-card running' : 'mod-card';
+
+  const info = document.createElement('div');
+  info.className = 'mod-info';
+
+  const head = document.createElement('div');
+  head.className = 'mod-head';
+
+  const title = document.createElement('strong');
+  title.className = 'mod-title';
+  title.textContent = mod.title;
+  head.append(title);
+
+  const trust = document.createElement('span');
+  trust.className = mod.trust === 'data_only' ? 'pill ok' : 'pill warn';
+  trust.textContent = mod.trust === 'data_only' ? 'Data only' : 'Runs local code';
+  head.append(trust);
+
+  if (mod.running) {
+    const live = document.createElement('span');
+    live.className = 'pill accent';
+    live.textContent = 'Running';
+    head.append(live);
+  } else if (mod.updateAvailable) {
+    const upd = document.createElement('span');
+    upd.className = 'pill accent';
+    upd.textContent = 'Update';
+    head.append(upd);
+  }
+
+  const summary = document.createElement('p');
+  summary.className = 'mod-summary';
+  summary.textContent = mod.summary;
+
+  info.append(head, summary);
+
+  const actions = document.createElement('div');
+  actions.className = 'mod-actions';
+
+  if (mod.running) {
+    const stopBtn = document.createElement('button');
+    stopBtn.type = 'button';
+    stopBtn.className = 'btn danger-soft sm';
+    stopBtn.textContent = 'Stop';
+    stopBtn.addEventListener('click', () => void dispatch({ type: 'stopModule' }));
+    actions.append(stopBtn);
+  } else if (mod.installed && mod.installationId) {
+    const installId = mod.installationId;
+    if (mod.canStartLive) {
+      const startBtn = document.createElement('button');
+      startBtn.type = 'button';
+      startBtn.className = 'btn primary sm';
+      startBtn.textContent = 'Start';
+      startBtn.addEventListener('click', () => void dispatch({ type: 'startModule', installationId: installId }));
+      actions.append(startBtn);
+    }
+    if (mod.canReplay) {
+      const replayBtn = document.createElement('button');
+      replayBtn.type = 'button';
+      replayBtn.className = 'btn secondary sm';
+      replayBtn.textContent = 'Replay';
+      replayBtn.addEventListener('click', () => void dispatch({ type: 'startModule', installationId: installId, replay: true }));
+      actions.append(replayBtn);
+    }
+    const rmKey = `rm-mod:${installId}`;
+    const armed = pendingConfirmKey === rmKey;
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = armed ? 'btn danger-soft sm danger-confirm' : 'btn ghost sm';
+    removeBtn.textContent = armed ? 'Remove?' : 'Remove';
+    removeBtn.addEventListener('click', () => {
+      requestTwoStepConfirm(
+        rmKey,
+        () => void dispatch({ type: 'removeModule', installationId: installId }),
+        () => { if (snap) renderModules(snap); },
+      );
+    });
+    actions.append(removeBtn);
+  } else {
+    const installBtn = document.createElement('button');
+    installBtn.type = 'button';
+    installBtn.className = 'btn soft sm';
+    installBtn.textContent = 'Install';
+    installBtn.addEventListener('click', () => void dispatch({ type: 'installStarterModule', starterId: mod.id }));
+    actions.append(installBtn);
+  }
+
+  card.append(info, actions);
+  return card;
+}
+
+// ─── Tab 5: AI Engine ─────────────────────────────────────────
+function renderEngine(s: SettingsSnapshot): void {
+  const isHeySimp = s.mode === 'heysimp';
+  engineHeySimp.hidden = !isHeySimp;
+  engineLocal.hidden = isHeySimp;
+
+  if (isHeySimp) {
+    renderHeySimpEngine(s);
+  } else {
+    renderLocalEngine(s);
+  }
+}
+
+function renderHeySimpEngine(s: SettingsSnapshot): void {
+  const hs = s.engine.heysimp;
+  hsEmail.textContent = s.signIn.email || 'Signed in';
+
+  // Daily spending meter
+  const spend = hs.spending;
+  hsSpending.hidden = !spend;
+  if (spend) {
+    if (spend.capUsd !== null && spend.capUsd > 0) {
+      hsSpendingText.textContent = `$${spend.spentUsd.toFixed(2)} / $${spend.capUsd.toFixed(2)} today`;
+      hsSpendingBar.hidden = false;
+      hsSpendingBar.value = Math.min(100, Math.round((spend.spentUsd / spend.capUsd) * 100));
+    } else {
+      hsSpendingText.textContent = `$${spend.spentUsd.toFixed(2)} today`;
+      hsSpendingBar.hidden = true;
+    }
+  }
+
+  const overridden = hs.chatOverride !== 'heysimp';
+  hsResetOverrideBtn.hidden = !overridden;
+
+  // Chat model cards
+  const frag = document.createDocumentFragment();
+  for (const model of hs.models) {
+    const isActive = !overridden && model.id === hs.chatModel;
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'engine-card';
+    card.setAttribute('aria-pressed', String(isActive));
+
+    const head = document.createElement('div');
+    head.className = 'engine-card-head';
+    const title = document.createElement('strong');
+    title.textContent = model.name;
+    head.append(title);
+
+    if (isActive) {
+      const badge = document.createElement('span');
+      badge.className = 'pill accent';
+      badge.textContent = 'Active';
+      head.append(badge);
+    }
+
+    const about = document.createElement('small');
+    about.textContent = model.about;
+
+    card.append(head, about);
+    card.addEventListener('click', () => {
+      if (!isActive) void dispatch({ type: 'setHeySimpChatModel', modelId: model.id });
+    });
+    frag.append(card);
+  }
+  hsModels.replaceChildren(frag);
+
+  // Advanced section sync
+  const syncKey = `${hs.compatible.url}|${hs.compatible.model}|${hs.compatible.hasKey}|${hs.ollamaUrl}|${hs.ollamaModel}`;
+  if (!hsAdvDirty && syncKey !== hsAdvSyncedKey) {
+    hsAdvSyncedKey = syncKey;
+    hsCompatUrl.value = hs.compatible.url;
+    hsCompatModel.value = hs.compatible.model;
+    hsCompatKey.value = '';
+    hsCompatKey.placeholder = hs.compatible.hasKey ? 'Saved · enter to replace' : 'Optional API key';
+    hsOllamaUrl.value = hs.ollamaUrl;
+    hsOllamaModel.value = hs.ollamaModel;
+  }
+  hsCompatSaved.textContent = hs.compatible.hasKey ? 'API key saved' : '';
+  hsAgentNote.textContent = hs.agentPaired
+    ? 'CLI agent is paired.'
+    : 'Connect Codex, Claude Code, or another local agent.';
+  hsCopyBridgeBtn.hidden = !hs.workBridgeAvailable;
+}
+
+function isTierModelInstalled(
+  local: SettingsSnapshot['engine']['local'],
+  tier: HardwareTierSpec,
+  backend: LocalLlmBackend,
+  useAlt: boolean,
+): boolean {
+  const opt = useAlt ? tier.alternative : tier.primary;
+  if (backend === 'ollama') {
+    if (!local.ollamaRunning) return false;
+    const tag = opt.ollamaTag.toLowerCase();
+    return local.ollamaModels.some((m) => {
+      const lower = m.toLowerCase();
+      return lower === tag || lower.startsWith(`${tag}:`) || tag.startsWith(`${lower}:`);
+    });
+  }
+  return local.llamaServerInstalled && local.installedGgufs.includes(opt.ggufFilename);
+}
+
+function renderLocalEngine(s: SettingsSnapshot): void {
+  const local = s.engine.local;
+  const hw = local.hardware;
+
+  // Auto-detected hardware bar
+  if (hw) {
+    if (hw.summary) {
+      localHwText.textContent = `Detected: ${hw.summary}`;
+    } else {
+      const gpuPart = hw.gpuName
+        ? `${hw.gpuName}${hw.vramGb > 0 ? ` (${hw.vramGb} GB VRAM)` : ''}`
+        : hw.cpuModel || 'CPU';
+      localHwText.textContent = `Detected: ${gpuPart} · ${hw.ramGb} GB RAM`;
+    }
+    localHwText.title = localHwText.textContent;
+  } else {
+    localHwText.textContent = 'Detecting hardware…';
+    localHwText.title = '';
+  }
+
+  // Runtime toggle (lives in Advanced; Built-in llama-server is the default)
+  const isOllama = local.backend === 'ollama';
+  const isLlama = local.backend === 'llama_server';
+  rtOllamaBtn.setAttribute('aria-pressed', String(isOllama));
+  rtLlamaBtn.setAttribute('aria-pressed', String(isLlama));
+  localOverrideBar.hidden = isLlama;
+
+  if (isLlama) {
+    localRuntimeHint.textContent = 'Default: runs self-contained inside HeySimp and downloads the engine automatically.';
+    localRuntimeBadge.textContent = local.llamaServerInstalled ? 'Built-in ready' : 'Built-in engine';
+    localRuntimeBadge.className = 'pill ' + (local.llamaServerInstalled ? 'ok' : 'accent');
+  } else if (isOllama) {
+    localRuntimeHint.textContent = local.ollamaRunning
+      ? 'Connected to your local Ollama app.'
+      : 'Ollama was not detected on this address. Start Ollama or switch back to Built-in.';
+    localRuntimeBadge.textContent = local.ollamaRunning ? 'Ollama running' : 'Ollama offline';
+    localRuntimeBadge.className = 'pill ' + (local.ollamaRunning ? 'ok' : 'warn');
+    localOverrideText.textContent = 'Advanced override: using Ollama instead of the built-in engine.';
+  } else if (local.backend === 'compatible') {
+    localRuntimeHint.textContent = 'Using a custom OpenAI-compatible API endpoint.';
+    localRuntimeBadge.textContent = 'Custom API';
+    localRuntimeBadge.className = 'pill accent';
+    localOverrideText.textContent = 'Advanced override: using a custom OpenAI-compatible API.';
+  } else {
+    localRuntimeHint.textContent = 'Using a paired CLI agent.';
+    localRuntimeBadge.textContent = local.agentPaired ? 'CLI Agent paired' : 'CLI Agent';
+    localRuntimeBadge.className = 'pill ' + (local.agentPaired ? 'ok' : 'warn');
+    localOverrideText.textContent = 'Advanced override: using a paired CLI agent.';
+  }
+
+  // Reset alternative checkbox if tier changed
+  if (lastTierId !== local.selectedTier) {
+    lastTierId = local.selectedTier;
+    useAlternativeModel = false;
+    localAltCheck.checked = false;
+  }
+
+  // 4 Hardware Tier Cards
+  const tierFrag = document.createDocumentFragment();
+  for (const tier of local.tiers) {
+    const isSelected = tier.id === local.selectedTier;
+    const isRecommended = hw?.recommendedTier === tier.id;
+
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'tier-card';
+    card.setAttribute('aria-pressed', String(isSelected));
+
+    const head = document.createElement('div');
+    head.className = 'tier-head';
+    const label = document.createElement('span');
+    label.className = 'tier-label';
+    label.textContent = tier.label;
+    head.append(label);
+
+    if (isRecommended) {
+      const rec = document.createElement('span');
+      rec.className = 'pill accent';
+      rec.textContent = 'Recommended';
+      head.append(rec);
+    } else if (tier.badge) {
+      const badge = document.createElement('span');
+      badge.className = 'pill';
+      badge.textContent = tier.badge;
+      head.append(badge);
+    }
+
+    const modelName = document.createElement('span');
+    modelName.className = 'tier-model';
+    modelName.textContent = tier.primary.name;
+
+    const meta = document.createElement('div');
+    meta.className = 'tier-meta';
+
+    const sizeText = document.createElement('span');
+    sizeText.textContent = `${tier.primary.downloadGb.toFixed(1)} GB`;
+    meta.append(sizeText);
+
+    if (tier.estimatedTokPerSec) {
+      const sep = document.createElement('span');
+      sep.textContent = '·';
+      const speed = document.createElement('span');
+      speed.textContent = tier.estimatedTokPerSec;
+      meta.append(sep, speed);
+    }
+
+    if (tier.primary.supportsVision) {
+      const vis = document.createElement('span');
+      vis.className = 'pill ok';
+      vis.textContent = 'Vision';
+      meta.append(vis);
+    }
+
+    const hint = document.createElement('span');
+    hint.className = 'tier-hint';
+    hint.textContent = tier.hardwareHint;
+
+    card.append(head, modelName, meta, hint);
+    card.addEventListener('click', () => {
+      if (!isSelected) void dispatch({ type: 'setLocalTier', tier: tier.id });
+    });
+    tierFrag.append(card);
+  }
+  localTiers.replaceChildren(tierFrag);
+
+  // Setup & Download action bar
+  const selectedSpec = local.tiers.find((t) => t.id === local.selectedTier) ?? local.tiers[0];
+  const runtimeBackend: LocalLlmBackend = local.backend === 'ollama' ? 'ollama' : 'llama_server';
+
+  if (selectedSpec) {
+    const hasAlt = selectedSpec.alternative.id !== selectedSpec.primary.id;
+    localAltWrap.hidden = !hasAlt;
+    if (hasAlt) {
+      localAltLabel.textContent = `Use alternative: ${selectedSpec.alternative.name} (${selectedSpec.alternative.downloadGb.toFixed(1)} GB)`;
+    }
+    const chosen = hasAlt && useAlternativeModel ? selectedSpec.alternative : selectedSpec.primary;
+    localSelectedModelTitle.textContent = `${chosen.name} · ${chosen.downloadGb.toFixed(1)} GB download`;
+
+    const installed = isTierModelInstalled(local, selectedSpec, runtimeBackend, hasAlt && useAlternativeModel);
+    const working = local.setupState === 'downloading' || local.setupState === 'starting';
+    const readyNow = local.setupState === 'ready' && installed && (isOllama || isLlama);
+
+    localSetupBtn.disabled = busy || working;
+    if (local.setupState === 'downloading') {
+      localSetupBtn.textContent = `Downloading ${normalizeProgress(local.setupProgress)}%…`;
+      localSetupBtn.className = 'btn primary';
+    } else if (local.setupState === 'starting') {
+      localSetupBtn.textContent = 'Starting…';
+      localSetupBtn.className = 'btn primary';
+    } else if (readyNow) {
+      localSetupBtn.textContent = '✓ Ready';
+      localSetupBtn.className = 'btn soft';
+    } else if (installed) {
+      localSetupBtn.textContent = 'Activate model';
+      localSetupBtn.className = 'btn primary';
+    } else {
+      localSetupBtn.textContent = 'Set up & Download';
+      localSetupBtn.className = 'btn primary';
+    }
+  } else {
+    localSelectedModelTitle.textContent = 'Choose a hardware tier above';
+    localAltWrap.hidden = true;
+    localSetupBtn.disabled = true;
+  }
+
+  const showProgress = local.setupState === 'downloading' || local.setupState === 'starting';
+  localSetupProgress.hidden = !showProgress;
+  if (showProgress) {
+    localSetupProgress.value = normalizeProgress(local.setupProgress);
+  }
+  localSetupNote.hidden = !local.setupNote;
+  localSetupNote.textContent = local.setupNote;
+
+  // Installed Ollama model picker
+  const showOllamaPicker = isOllama && local.ollamaRunning && local.ollamaModels.length > 0;
+  localOllamaPicker.hidden = !showOllamaPicker;
+  if (showOllamaPicker) {
+    const opts = local.ollamaModels.map((m) => new Option(m, m));
+    if (local.selectedModel && !local.ollamaModels.includes(local.selectedModel)) {
+      opts.unshift(new Option(local.selectedModel, local.selectedModel));
+    }
+    localOllamaSelect.replaceChildren(...opts);
+    if (local.selectedModel) localOllamaSelect.value = local.selectedModel;
+  }
+
+  // Save GPU for games
+  localGameSleep.checked = local.gameFriendlySleep;
+
+  // Local Advanced form sync
+  const syncKey = `${local.compatible.url}|${local.compatible.model}|${local.compatible.hasKey}|${local.ollamaUrl}`;
+  if (!localAdvDirty && syncKey !== localAdvSyncedKey) {
+    localAdvSyncedKey = syncKey;
+    localCompatUrl.value = local.compatible.url;
+    localCompatModel.value = local.compatible.model;
+    localCompatKey.value = '';
+    localCompatKey.placeholder = local.compatible.hasKey ? 'Saved · enter to replace' : 'Optional API key';
+    localOllamaUrl.value = local.ollamaUrl;
+  }
+  localCompatSaved.textContent = local.compatible.hasKey ? 'API key saved' : '';
+  localAgentNote.textContent = local.agentPaired
+    ? 'A CLI agent is paired and ready.'
+    : 'Pair Codex, Claude Code, or another local agent.';
+}
+
+// ─── Event Wiring ─────────────────────────────────────────────
+function bindEvents(): void {
+  // Header mode toggle
+  modeHeySimpBtn.addEventListener('click', () => {
+    if (snap?.mode !== 'heysimp') void dispatch({ type: 'setMode', mode: 'heysimp' });
+  });
+  modeLocalBtn.addEventListener('click', () => {
+    if (snap?.mode !== 'local') void dispatch({ type: 'setMode', mode: 'local' });
+  });
+
+  // New Character Popover
+  newCharBtn.addEventListener('click', () => setNewCharPopoverOpen(newCharPopover.hidden));
+  el('new-char-close').addEventListener('click', () => setNewCharPopoverOpen(false));
+  el('new-char-cancel').addEventListener('click', () => setNewCharPopoverOpen(false));
+  el('p-empty-new').addEventListener('click', () => setNewCharPopoverOpen(true));
+
+  newCharForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const name = newCharName.value.trim();
+    if (!name) return;
+    const personality = newCharPersonality.value.trim();
+    const res = await dispatch({
+      type: 'createCharacter',
+      name,
+      personality,
+      ...(selectedPresetId ? { presetId: selectedPresetId } : {}),
+    });
+    if (res && !res.snapshot.error) {
+      setNewCharPopoverOpen(false);
+    }
+  });
+
+  document.addEventListener('click', (event) => {
+    if (!newCharPopover.hidden && event.target instanceof Node) {
+      if (!newCharPopover.contains(event.target) && !newCharBtn.contains(event.target)) {
+        setNewCharPopoverOpen(false);
+      }
+    }
+  });
+
+  // Left nav tabs
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.nav-tab')) {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.tab as SettingsTab | undefined;
+      if (!tab || tab === activeTab) return;
+      activeTab = tab;
+      if (snap) {
+        renderRail(snap);
+        renderVisiblePanel(snap, true);
+        if (tab === 'look') renderLook(snap);
+        syncJobPolling(snap);
+      }
+      void dispatch({ type: 'setTab', tab }, { quiet: true });
+    });
+  }
+
+  doneBtn.addEventListener('click', () => void dispatch({ type: 'close' }, { quiet: true }));
+  toastCloseBtn.addEventListener('click', hideToast);
+
+  // Sign-In controls
+  signInGoogleBtn.addEventListener('click', () => void dispatch({ type: 'signInGoogle' }));
+  signInForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const email = signInEmail.value.trim();
+    const password = signInPassword.value;
+    if (!email || !password) return;
+    signInPassword.value = '';
+    void dispatch({ type: 'signInPassword', email, password }, { secrets: [password] });
+  });
+  signInCancelBtn.addEventListener('click', () => void dispatch({ type: 'signInCancel' }));
+  signInToLocalBtn.addEventListener('click', () => void dispatch({ type: 'setMode', mode: 'local' }));
+
+  // Personality inputs
+  for (const field of [pName, pPersonality, pStyle, pDescription, pScenario, pGreeting, pExamples]) {
+    field.addEventListener('input', () => {
+      personalityDirty = true;
+      refreshPersonalityControls();
+    });
+  }
+
+  pSaveBtn.addEventListener('click', async () => {
+    const p = snap?.personality;
+    if (!p) return;
+    const draft = readPersonalityDraft();
+    const res = await dispatch(
+      { type: 'savePersonality', draft, createNew: !p.canUpdate },
+      { successToast: p.canUpdate ? 'Personality saved.' : 'Created new character.' },
+    );
+    if (res && !res.snapshot.error) {
+      personalityDirty = false;
+      importedBackup = null;
+      pImported.hidden = true;
+      dismissSuggestion();
+      if (res.snapshot.personality) {
+        personalityBaseline = `${res.snapshot.personality.characterId}:${JSON.stringify(res.snapshot.personality.draft)}`;
+      }
+      refreshPersonalityControls();
+    }
+  });
+
+  pSaveNewBtn.addEventListener('click', async () => {
+    const draft = readPersonalityDraft();
+    const res = await dispatch(
+      { type: 'savePersonality', draft, createNew: true },
+      { successToast: 'Saved as a new character.' },
+    );
+    if (res && !res.snapshot.error) {
+      personalityDirty = false;
+      importedBackup = null;
+      pImported.hidden = true;
+      dismissSuggestion();
+    }
+  });
+
+  pAssistBtn.addEventListener('click', async () => {
+    const draft = readPersonalityDraft();
+    const res = await dispatch({ type: 'assistPersonality', draft });
+    const text = res?.assistedText?.trim();
+    if (text) {
+      suggestedPersonality = text;
+      pProposed.textContent = text;
+      pSuggestion.hidden = false;
+      refreshPersonalityControls();
+    }
+  });
+
+  el('p-accept').addEventListener('click', () => {
+    if (suggestedPersonality) {
+      pPersonality.value = suggestedPersonality;
+      personalityDirty = true;
+    }
+    dismissSuggestion();
+    refreshPersonalityControls();
+    pPersonality.focus();
+  });
+
+  el('p-dismiss').addEventListener('click', () => {
+    dismissSuggestion();
+    refreshPersonalityControls();
+  });
+
+  pImportBtn.addEventListener('click', async () => {
+    const res = await dispatch({ type: 'importCard' });
+    const imported = res?.importedDraft;
+    if (!imported) return;
+    importedBackup ??= readPersonalityDraft();
+    fillPersonalityForm(imported.draft);
+    personalityDirty = true;
+    pImportTitle.textContent = `${imported.format} card imported`;
+    const warnFrag = document.createDocumentFragment();
+    for (const warning of imported.warnings) {
+      const li = document.createElement('li');
+      li.textContent = warning;
+      warnFrag.append(li);
+    }
+    pImportWarnings.replaceChildren(warnFrag);
+    pImported.hidden = false;
+    refreshPersonalityControls();
+  });
+
+  el('p-undo-import').addEventListener('click', () => {
+    if (!importedBackup) return;
+    fillPersonalityForm(importedBackup);
+    importedBackup = null;
+    pImported.hidden = true;
+    refreshPersonalityControls();
+  });
+
+  pExportBtn.addEventListener('click', async () => {
+    const res = await dispatch({ type: 'exportCard', draft: readPersonalityDraft() });
+    if (res?.exported) showToast('Exported V2 character card.');
+  });
+
+  pArchiveBtn.addEventListener('click', () => {
+    const p = snap?.personality;
+    if (!p) return;
+    requestTwoStepConfirm(
+      `archive:${p.characterId}`,
+      () => {
+        personalityDirty = false;
+        void dispatch({ type: 'archiveCharacter', id: p.characterId }, { successToast: 'Character archived.' });
+      },
+      refreshPersonalityControls,
+    );
+  });
+
+  // Look & Models events
+  lookPhotoBtn.addEventListener('click', () => {
+    const open = lookPhotoForm.hidden;
+    lookPhotoForm.hidden = !open;
+    if (open) {
+      lookPhotoName.value = '';
+      lookPhotoName.focus();
+    }
+  });
+  el('look-photo-cancel').addEventListener('click', () => { lookPhotoForm.hidden = true; });
+  lookPhotoForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const name = lookPhotoName.value.trim();
+    if (!name) return;
+    const res = await dispatch({ type: 'makeFromPhoto', name });
+    if (res && !res.snapshot.error) {
+      lookPhotoForm.hidden = true;
+      lookPhotoName.value = '';
+    }
+  });
+
+  lookImportBtn.addEventListener('click', () => void dispatch({ type: 'pickModelFile' }));
+  lookUploadPerm.addEventListener('change', () => {
+    lookUploadGo.disabled = busy || !lookUploadPerm.checked || Boolean(snap?.look.uploadPhase);
+  });
+  lookUploadGo.addEventListener('click', () => {
+    if (lookUploadPerm.checked) void dispatch({ type: 'confirmUploadModel', permitted: true });
+  });
+  el('look-upload-cancel').addEventListener('click', () => void dispatch({ type: 'cancelModelUpload' }));
+
+  lookJobQForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const job = snap?.look.activeJob;
+    const answer = lookJobQInput.value.trim();
+    if (!job || !answer) return;
+    const res = await dispatch({ type: 'replyPro2dJob', jobId: job.jobId, answer });
+    if (res && !res.snapshot.error) lookJobQInput.value = '';
+  });
+
+  lookJobUseBtn.addEventListener('click', () => {
+    const slug = snap?.look.activeJob?.slug;
+    if (slug) void dispatch({ type: 'useModel', slug });
+  });
+  lookJobPreviewBtn.addEventListener('click', () => {
+    const slug = snap?.look.activeJob?.slug;
+    if (slug) void dispatch({ type: 'previewModel', slug });
+  });
+
+  lookRenameBtn.addEventListener('click', () => {
+    const preview = snap?.look.preview;
+    if (!preview) return;
+    lookRenameInput.value = preview.model.name;
+    lookRenameForm.hidden = false;
+    lookRenameInput.focus();
+    lookRenameInput.select();
+  });
+  el('look-rename-cancel').addEventListener('click', () => { lookRenameForm.hidden = true; });
+  lookRenameForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const slug = snap?.look.preview?.model.slug;
+    const name = lookRenameInput.value.trim();
+    if (!slug || !name) return;
+    const res = await dispatch({ type: 'renameModel', slug, name });
+    if (res && !res.snapshot.error) lookRenameForm.hidden = true;
+  });
+
+  lookDeleteBtn.addEventListener('click', () => {
+    const slug = snap?.look.preview?.model.slug;
+    if (!slug) return;
+    requestTwoStepConfirm(
+      `del-model:${slug}`,
+      () => void dispatch({ type: 'deleteModel', slug }),
+      renderLookControls,
+    );
+  });
+
+  el('test-idle').addEventListener('click', idleStage);
+  el('test-blink').addEventListener('click', () => sendToStage({ type: 'blink' }));
+  el('test-talk').addEventListener('click', testTalkStage);
+  stageRetryBtn.addEventListener('click', () => stage.retry());
+
+  lookCancelDraftBtn.addEventListener('click', () => void dispatch({ type: 'cancelModelUpload' }));
+  lookSaveDraftBtn.addEventListener('click', () => void dispatch({ type: 'saveModel' }));
+  lookUseBtn.addEventListener('click', () => {
+    const preview = snap?.look.preview;
+    if (!preview) return;
+    if (preview.draft) void dispatch({ type: 'useModel' });
+    else void dispatch({ type: 'useModel', slug: preview.model.slug });
+  });
+
+  lookTweakInput.addEventListener('input', () => {
+    lookTweakSendBtn.disabled = busy || !lookTweakInput.value.trim();
+  });
+  lookTweakForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const slug = snap?.look.preview?.model.slug ?? snap?.look.wearing;
+    const prompt = lookTweakInput.value.trim();
+    if (!slug || !prompt) return;
+    const res = await dispatch({ type: 'tweakModel', slug, prompt });
+    if (res && !res.snapshot.error) {
+      lookTweakInput.value = '';
+      renderLookControls();
+    }
+  });
+
+  lookCopyBtn.addEventListener('click', () => {
+    const slug = snap?.look.preview?.model.slug ?? snap?.look.wearing;
+    if (slug) void dispatch({ type: 'copyStarterModel', slug });
+  });
+
+  // Voice events
+  voiceEnabled.addEventListener('change', () => {
+    void dispatch({ type: 'setMuted', muted: !voiceEnabled.checked });
+  });
+
+  pocketSetupBtn.addEventListener('click', () => void dispatch({ type: 'setupPocketTts' }));
+
+  for (const btn of voiceFilters.querySelectorAll<HTMLButtonElement>('.seg-btn')) {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.vfilter as VoiceFilter | undefined;
+      if (!next || next === voiceFilter) return;
+      voiceFilter = next;
+      if (snap) renderVoice(snap);
+    });
+  }
+
+  voiceCloneToggle.addEventListener('click', () => {
+    const open = voiceCloneForm.hidden;
+    voiceCloneForm.hidden = !open;
+    if (open) {
+      voiceCloneName.value = '';
+      voiceCloneName.focus();
+    }
+  });
+  el('voice-clone-cancel').addEventListener('click', () => { voiceCloneForm.hidden = true; });
+  voiceCloneForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const name = voiceCloneName.value.trim();
+    if (!name) return;
+    const res = await dispatch({ type: 'cloneVoice', name });
+    if (res && !res.snapshot.error) {
+      voiceCloneForm.hidden = true;
+      voiceCloneName.value = '';
+    }
+  });
+
+  voiceProviderSelect.addEventListener('change', () => {
+    voiceAdvDirty = true;
+    if (snap) renderVoiceAdvanced(snap);
+  });
+  for (const input of [voiceSystemSelect, voiceCompatUrl, voiceCompatModel, voiceCompatVoice, voiceCompatKey]) {
+    input.addEventListener('input', () => { voiceAdvDirty = true; });
+  }
+  voiceCompatRemove.addEventListener('change', () => {
+    voiceAdvDirty = true;
+    if (voiceCompatRemove.checked) voiceCompatKey.value = '';
+    if (snap) renderVoiceAdvanced(snap);
+  });
+
+  el('voice-kokoro-preset').addEventListener('click', () => {
+    voiceAdvDirty = true;
+    voiceCompatUrl.value = 'http://127.0.0.1:8880/v1';
+    voiceCompatModel.value = 'kokoro';
+    voiceCompatVoice.value = 'af_heart';
+    voiceCompatKey.value = '';
+    voiceCompatRemove.checked = false;
+    if (snap) renderVoiceAdvanced(snap);
+  });
+
+  voiceAdvSaveBtn.addEventListener('click', async () => {
+    const provider = voiceProviderSelect.value as VoiceState['provider'];
+    const rawKey = voiceCompatKey.value.trim();
+    const key = voiceCompatRemove.checked ? '' : rawKey || undefined;
+    const action: SettingsAction = {
+      type: 'saveVoiceAdvanced',
+      provider,
+      ...(provider === 'system' ? { systemVoice: voiceSystemSelect.value } : {}),
+      ...(provider === 'compatible'
+        ? {
+            compatible: {
+              url: voiceCompatUrl.value.trim(),
+              model: voiceCompatModel.value.trim(),
+              voice: voiceCompatVoice.value.trim(),
+              ...(key !== undefined ? { key } : {}),
+            },
+          }
+        : {}),
+    };
+    const res = await dispatch(action, {
+      secrets: rawKey ? [rawKey] : [],
+      successToast: 'Voice engine saved.',
+    });
+    if (res && !res.snapshot.error) {
+      voiceCompatKey.value = '';
+      voiceCompatRemove.checked = false;
+      voiceAdvDirty = false;
+      voiceAdvSyncedKey = '';
+      renderVoiceAdvanced(res.snapshot);
+    }
+  });
+
+  // Modules events
+  modImportBtn.addEventListener('click', () => void dispatch({ type: 'installModuleFile' }));
+  modGithubInput.addEventListener('input', () => {
+    modGithubBtn.disabled = busy || !snap?.modules.available || !modGithubInput.value.trim();
+  });
+  modGithubForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const repo = modGithubInput.value.trim();
+    if (!repo) return;
+    const res = await dispatch({ type: 'installModuleGithub', repo });
+    if (res && !res.snapshot.error) {
+      modGithubInput.value = '';
+      modGithubBtn.disabled = true;
+    }
+  });
+  modRefreshBtn.addEventListener('click', () => void dispatch({ type: 'refreshModules' }));
+  modStopBannerBtn.addEventListener('click', () => void dispatch({ type: 'stopModule' }));
+  modConsoleBtn.addEventListener('click', () => void dispatch({ type: 'openModulesWindow' }, { quiet: true }));
+
+  // AI Engine (HeySimp) events
+  hsSignOutBtn.addEventListener('click', () => void dispatch({ type: 'signOut' }));
+  hsResetOverrideBtn.addEventListener('click', () => {
+    const modelId = snap?.engine.heysimp.chatModel || snap?.engine.heysimp.models[0]?.id;
+    if (modelId) void dispatch({ type: 'setHeySimpChatModel', modelId });
+  });
+  for (const input of [hsCompatUrl, hsCompatModel, hsCompatKey, hsOllamaUrl, hsOllamaModel]) {
+    input.addEventListener('input', () => { hsAdvDirty = true; });
+  }
+  hsCompatSaveBtn.addEventListener('click', async () => {
+    const url = hsCompatUrl.value.trim();
+    const model = hsCompatModel.value.trim();
+    const key = hsCompatKey.value.trim();
+    if (!url || !model) {
+      showToast('Enter both Base URL and Model.', true);
+      return;
+    }
+    const res = await dispatch(
+      { type: 'saveCompatibleLlm', url, model, ...(key ? { key } : {}) },
+      { secrets: key ? [key] : [], successToast: 'API override saved.' },
+    );
+    if (res && !res.snapshot.error) {
+      hsCompatKey.value = '';
+      hsAdvDirty = false;
+      hsAdvSyncedKey = '';
+      renderHeySimpEngine(res.snapshot);
+    }
+  });
+  hsOllamaSaveBtn.addEventListener('click', async () => {
+    const model = hsOllamaModel.value.trim();
+    const ollamaUrl = hsOllamaUrl.value.trim();
+    if (!model) {
+      showToast('Enter an Ollama model name.', true);
+      return;
+    }
+    const res = await dispatch(
+      { type: 'selectLocalModel', model, ...(ollamaUrl ? { ollamaUrl } : {}) },
+      { successToast: 'Switched chat to Ollama.' },
+    );
+    if (res && !res.snapshot.error) {
+      hsAdvDirty = false;
+      hsAdvSyncedKey = '';
+    }
+  });
+  hsCopyAgentBtn.addEventListener('click', () => {
+    void dispatch({ type: 'copyAgentPrompt' }, { successToast: 'Copied CLI agent setup prompt.' });
+  });
+  hsCopyBridgeBtn.addEventListener('click', () => {
+    void dispatch({ type: 'copyWorkBridge' }, { successToast: 'Copied PC Work Bridge instructions.' });
+  });
+
+  // AI Engine (Local) events
+  localRefreshBtn.addEventListener('click', () => void dispatch({ type: 'refreshLocalEngine' }));
+  localResetBuiltinBtn.addEventListener('click', () => {
+    void dispatch({ type: 'setLocalBackend', backend: 'llama_server' }, { successToast: 'Switched back to built-in engine.' });
+  });
+  rtOllamaBtn.addEventListener('click', () => {
+    if (snap?.engine.local.backend !== 'ollama') {
+      void dispatch({ type: 'setLocalBackend', backend: 'ollama' });
+    }
+  });
+  rtLlamaBtn.addEventListener('click', () => {
+    if (snap?.engine.local.backend !== 'llama_server') {
+      void dispatch({ type: 'setLocalBackend', backend: 'llama_server' });
+    }
+  });
+  localAltCheck.addEventListener('change', () => {
+    useAlternativeModel = localAltCheck.checked;
+    if (snap) renderLocalEngine(snap);
+  });
+  localSetupBtn.addEventListener('click', () => {
+    if (!snap) return;
+    const local = snap.engine.local;
+    const backend: LocalLlmBackend = local.backend === 'ollama' ? 'ollama' : 'llama_server';
+    void dispatch({
+      type: 'setupLocalTier',
+      tier: local.selectedTier,
+      backend,
+      ...(useAlternativeModel ? { useAlternative: true } : {}),
+    });
+  });
+  localOllamaSelect.addEventListener('change', () => {
+    const model = localOllamaSelect.value;
+    if (!model || !snap) return;
+    void dispatch({ type: 'selectLocalModel', model, ollamaUrl: snap.engine.local.ollamaUrl });
+  });
+  localGameSleep.addEventListener('change', () => {
+    void dispatch({ type: 'setGameFriendlySleep', enabled: localGameSleep.checked });
+  });
+
+  for (const input of [localCompatUrl, localCompatModel, localCompatKey, localOllamaUrl]) {
+    input.addEventListener('input', () => { localAdvDirty = true; });
+  }
+  localCompatSaveBtn.addEventListener('click', async () => {
+    const url = localCompatUrl.value.trim();
+    const model = localCompatModel.value.trim();
+    const key = localCompatKey.value.trim();
+    if (!url || !model) {
+      showToast('Enter both Base URL and Model.', true);
+      return;
+    }
+    const res = await dispatch(
+      { type: 'saveCompatibleLlm', url, model, ...(key ? { key } : {}) },
+      { secrets: key ? [key] : [], successToast: 'Saved custom API.' },
+    );
+    if (res && !res.snapshot.error) {
+      localCompatKey.value = '';
+      localAdvDirty = false;
+      localAdvSyncedKey = '';
+      renderLocalEngine(res.snapshot);
+    }
+  });
+  localOllamaUrlSaveBtn.addEventListener('click', async () => {
+    const ollamaUrl = localOllamaUrl.value.trim();
+    if (!ollamaUrl || !snap) return;
+    const res = await dispatch(
+      { type: 'selectLocalModel', model: snap.engine.local.selectedModel, ollamaUrl },
+      { successToast: 'Updated Ollama server address.' },
+    );
+    if (res && !res.snapshot.error) {
+      localAdvDirty = false;
+      localAdvSyncedKey = '';
+    }
+  });
+  localCopyAgentBtn.addEventListener('click', () => {
+    void dispatch({ type: 'copyAgentPrompt' }, { successToast: 'Copied CLI agent setup prompt.' });
+  });
+  localUseAgentBtn.addEventListener('click', () => {
+    void dispatch({ type: 'setLocalBackend', backend: 'agent' });
+  });
+
+  // Global keyboard Escape handling
+  window.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if (!newCharPopover.hidden) {
+      setNewCharPopoverOpen(false);
+    } else if (!lookPhotoForm.hidden) {
+      lookPhotoForm.hidden = true;
+    } else if (!lookRenameForm.hidden) {
+      lookRenameForm.hidden = true;
+    } else if (!voiceCloneForm.hidden) {
+      voiceCloneForm.hidden = true;
+    } else if (suggestedPersonality) {
+      dismissSuggestion();
+      refreshPersonalityControls();
+    } else if (playingVoiceId) {
+      stopVoicePreview();
+    } else {
+      void dispatch({ type: 'close' }, { quiet: true });
+    }
+  });
+
+  // Stage iframe messaging & visibility
+  window.addEventListener('message', (event) => {
+    if (event.source === stageFrame.contentWindow && event.origin === STAGE_ORIGIN) {
+      stageLink.heard(event.data);
+    }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    sendToStage({ type: 'active', active: isLookTabVisible() && Boolean(snap?.look.preview) && !document.hidden });
+  });
+}
+
+// ─── Bootstrap & Cleanup ──────────────────────────────────────
+buildStaticControls();
+bindEvents();
+
+const unsubscribeStage = stage.subscribe(renderStageStatus);
+const unsubscribeSnapshot = api.onSnapshot((next) => {
+  if (!closed) applySnapshot(next);
+});
+
+window.addEventListener('pagehide', () => {
+  closed = true;
+  idleStage();
+  stopVoicePreview();
+  clearPendingConfirm();
+  hideToast();
+  if (jobPollTimer !== 0) {
+    window.clearInterval(jobPollTimer);
+    jobPollTimer = 0;
+  }
+  unsubscribeStage();
+  unsubscribeSnapshot();
+  stage.page(null);
+  portraitCache.clear();
+});
+
+stageLink.start();
+void dispatch({ type: 'snapshot' });

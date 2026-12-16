@@ -31,10 +31,10 @@ const TYPES: Record<string, string> = {
   js: 'text/javascript; charset=utf-8',
 };
 
-const OVERLAY_FILES = new Set(['overlay.html', 'overlay.css', 'models.html', 'models.css', 'signin.html', 'signin.css',
+const OVERLAY_FILES = new Set(['overlay.html', 'overlay.css', 'settings.html', 'settings.css', 'models.html', 'models.css', 'signin.html', 'signin.css',
   'welcome.html', 'welcome.css', 'providers.html', 'providers.css', 'studio.html', 'studio.css']);
 /** `mic-worklet.js` turns the microphone into 16 kHz samples for live talk, off the page's own thread. */
-const OVERLAY_SCRIPTS = new Set(['overlay.js', 'models.js', 'signin.js', 'welcome.js', 'providers.js', 'studio.js', 'mic-worklet.js']);
+const OVERLAY_SCRIPTS = new Set(['overlay.js', 'settings.js', 'models.js', 'signin.js', 'welcome.js', 'providers.js', 'studio.js', 'mic-worklet.js']);
 const STAGE_FILES = new Set(['index.html', 'stage.css', 'stage.js']);
 
 /** Nothing from anywhere but the app itself, no inline script, no plugins, no forms. */
@@ -116,7 +116,7 @@ export function pageFor(address: string): PageFile | null {
 }
 
 /** Whether a window of ours may go to this address. Only its own first page. */
-export function isOwnPage(address: string, page: 'overlay.html' | 'models.html' | 'signin.html' | 'welcome.html' | 'providers.html' | 'studio.html'): boolean {
+export function isOwnPage(address: string, page: 'overlay.html' | 'settings.html' | 'models.html' | 'signin.html' | 'welcome.html' | 'providers.html' | 'studio.html'): boolean {
   try {
     // Not `url.origin`: outside a browser, a scheme of our own has none.
     const url = new URL(address);

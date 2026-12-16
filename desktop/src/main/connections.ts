@@ -15,6 +15,7 @@ import type { Welcome } from './welcome';
 
 interface Ports {
   speech: Pick<LocalSpeech, 'speak' | 'voices'>;
+  pocket?: { speak(text: string, opts?: { voiceId?: string; signal?: AbortSignal }): Promise<string> };
   copy(text: string): boolean;
   notice(text: string): void;
   modules(): void;
@@ -36,7 +37,7 @@ export class Connections {
   constructor(root: string, userId: string | null, vault: Sealer, private readonly ports: Ports) {
     const owner = userId ? createHash('sha256').update(userId).digest('hex') : 'local';
     const folder = join(root, 'providers', owner);
-    this.profile = new ProviderProfile(folder, !!userId, vault, ports.speech, ports.request);
+    this.profile = new ProviderProfile(folder, !!userId, vault, ports.speech, ports.request, ports.pocket);
     this.agentFolder = join(folder, 'agent');
     if (userId && this.profile.chat === 'agent' && existsSync(join(this.agentFolder, 'binding.json'))) {
       try { this.agent = this.openAgent(); } catch { /* Reconnect through the setup button. */ }

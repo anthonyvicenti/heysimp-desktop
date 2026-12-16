@@ -19,9 +19,33 @@ export interface Settings {
   notes: boolean;
   /** Where each of her model calls runs (mind/providers.ts). */
   ai: AiSettings;
+  /** Unified app mode: 'heysimp' (cloud account) or 'local' (on-device stack). */
+  mode?: 'heysimp' | 'local';
+  /** Preferred local LLM backend and hardware tier. */
+  localLlm?: {
+    backend: 'ollama' | 'llama_server' | 'compatible' | 'agent';
+    tier: 'no_gpu' | 'weak_gpu' | 'moderate_gpu' | 'strong_gpu';
+    model: string;
+    ollamaUrl: string;
+    gameFriendlySleep: boolean;
+  };
 }
 
 const MAX_LOG_BYTES = 1024 * 1024;
+
+function readLocalLlmSettings(raw: Partial<NonNullable<Settings['localLlm']>>): NonNullable<Settings['localLlm']> {
+  const backend = raw.backend === 'ollama' || raw.backend === 'llama_server' || raw.backend === 'compatible' || raw.backend === 'agent'
+    ? raw.backend : 'llama_server';
+  const tier = raw.tier === 'no_gpu' || raw.tier === 'weak_gpu' || raw.tier === 'moderate_gpu' || raw.tier === 'strong_gpu'
+    ? raw.tier : 'moderate_gpu';
+  return {
+    backend,
+    tier,
+    model: typeof raw.model === 'string' ? raw.model.slice(0, 160) : '',
+    ollamaUrl: typeof raw.ollamaUrl === 'string' && raw.ollamaUrl.trim() ? raw.ollamaUrl.trim().slice(0, 512) : 'http://127.0.0.1:11434',
+    gameFriendlySleep: raw.gameFriendlySleep !== false,
+  };
+}
 
 export function createMainLogger(userDataDir: () => string): (...parts: unknown[]) => void {
   let queue: Promise<void> = Promise.resolve();
@@ -77,6 +101,8 @@ export class SettingsStore {
         ...(raw.position && Number.isFinite(raw.position.x) && Number.isFinite(raw.position.y)
           ? { position: { x: raw.position.x, y: raw.position.y } }
           : {}),
+        ...(raw.mode === 'heysimp' || raw.mode === 'local' ? { mode: raw.mode } : {}),
+        ...(raw.localLlm && typeof raw.localLlm === 'object' ? { localLlm: readLocalLlmSettings(raw.localLlm) } : {}),
       };
     } catch {
       return { appearance: readAppearance(), voice: true, notes: true, ai: { ...DEFAULT_AI } };

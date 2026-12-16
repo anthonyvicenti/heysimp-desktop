@@ -1,0 +1,257 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { deflateRawSync, gzipSync } from 'node:zlib';
+
+import { tierSpec } from '../src/lib/hardware';
+import { extractTarGzRuntimeFiles, extractZipRuntimeFiles, LocalLlm } from '../src/main/localLlm';
+
+/** Builds a valid ZIP buffer for testing stored + deflated extraction and path/symlink guards. */
+function makeZip(entries: { name: string; content: Buffer; deflate?: boolean; symlink?: boolean }[]): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const payload = entry.deflate ? deflateRawSync(entry.content) : entry.content;
+    const method = entry.deflate ? 8 : 0;
+
+    const local = Buffer.alloc(30 + nameBuf.length + payload.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(payload.length, 18);
+    local.writeUInt32LE(entry.content.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    nameBuf.copy(local, 30);
+    payload.copy(local, 30 + nameBuf.length);
+    locals.push(local);
+
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(payload.length, 20);
+    central.writeUInt32LE(entry.content.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    if (entry.symlink) central.writeUInt32LE((0o120777 << 16) >>> 0, 38);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+    centrals.push(central);
+
+    offset += local.length;
+  }
+
+  const cdBuf = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cdBuf, eocd]);
+}
+
+function makeTarGz(entries: { name: string; content: Buffer; typeflag?: string }[]): Buffer {
+  const blocks: Buffer[] = [];
+  for (const entry of entries) {
+    const header = Buffer.alloc(512);
+    Buffer.from(entry.name, 'utf8').copy(header, 0, 0, Math.min(100, entry.name.length));
+    Buffer.from(entry.content.length.toString(8).padStart(11, '0') + '\0', 'ascii').copy(header, 124);
+    header[156] = (entry.typeflag ?? '0').charCodeAt(0);
+    blocks.push(header);
+    const padLen = Math.ceil(entry.content.length / 512) * 512;
+    const body = Buffer.alloc(padLen);
+    entry.content.copy(body, 0);
+    if (padLen > 0) blocks.push(body);
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
+}
+
+function streamBody(lines: string[]): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    start(controller) {
+      for (const line of lines) controller.enqueue(encoder.encode(line));
+      controller.close();
+    },
+  });
+}
+
+function makeTemp(t: TestContext): string {
+  const dir = mkdtempSync(path.join(tmpdir(), 'heysimp-llm-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('LocalLlm detects Ollama models, streams pull progress, and streams chat deltas + sentences', async (t) => {
+  const dir = makeTemp(t);
+  const request: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/api/tags')) {
+      return Response.json({ models: [{ name: 'gemma4:e4b', size: 5_000_000_000 }] });
+    }
+    if (url.endsWith('/api/pull')) {
+      return new Response(streamBody([
+        JSON.stringify({ status: 'downloading', total: 100, completed: 50 }) + '\n',
+        JSON.stringify({ status: 'success', total: 100, completed: 100 }) + '\n',
+      ]));
+    }
+    if (url.endsWith('/api/chat')) {
+      return new Response(streamBody([
+        JSON.stringify({ message: { content: 'Hey, I am ready to help you right now! ' } }) + '\n',
+        JSON.stringify({ message: { content: 'What are we playing today?' }, done: true }) + '\n',
+      ]));
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const llm = new LocalLlm(dir, { request });
+  t.after(() => llm.close());
+
+  const check = await llm.checkOllama();
+  assert.equal(check.running, true);
+  assert.deepEqual(check.models, ['gemma4:e4b']);
+
+  const fractions: number[] = [];
+  await llm.pullOllamaModel('gemma4:e4b', 'http://127.0.0.1:11434', (f) => fractions.push(f));
+  assert.ok(fractions.includes(0.5));
+  assert.equal(fractions.at(-1), 1);
+
+  const deltas: string[] = [];
+  const sentences: string[] = [];
+  const reply = await llm.chatStreamOllama(
+    'http://127.0.0.1:11434',
+    'gemma4:e4b',
+    [{ role: 'user', content: 'Hi' }],
+    { onDelta: (d) => deltas.push(d), onSentence: (s) => sentences.push(s) },
+  );
+  assert.equal(reply, 'Hey, I am ready to help you right now! What are we playing today?');
+  assert.equal(deltas.length, 2);
+  assert.deepEqual(sentences, ['Hey, I am ready to help you right now!', 'What are we playing today?']);
+});
+
+test('LocalLlm validates GGUF magic header on download and rejects non-GGUF payloads', async (t) => {
+  const dir = makeTemp(t);
+  const badRequest: typeof fetch = async () => new Response(Buffer.from('NOT_GGUF_DATA'), {
+    status: 200,
+    headers: { 'content-length': '13' },
+  });
+  const llmBad = new LocalLlm(dir, { request: badRequest });
+  t.after(() => llmBad.close());
+
+  const opt = { ...tierSpec('no_gpu').primary, ggufUrl: 'http://127.0.0.1:9999/test.gguf' };
+  await assert.rejects(() => llmBad.downloadGguf(opt), /valid GGUF/);
+  assert.deepEqual(llmBad.listInstalledGgufs(), []);
+
+  const goodBytes = Buffer.concat([Buffer.from('GGUF'), Buffer.alloc(64)]);
+  const goodRequest: typeof fetch = async () => new Response(goodBytes, {
+    status: 200,
+    headers: { 'content-length': String(goodBytes.length) },
+  });
+  const llmGood = new LocalLlm(dir, { request: goodRequest });
+  t.after(() => llmGood.close());
+
+  const saved = await llmGood.downloadGguf(opt);
+  assert.ok(saved.endsWith(opt.ggufFilename));
+  assert.deepEqual(llmGood.listInstalledGgufs(), [opt.ggufFilename]);
+});
+
+test('LocalLlm enforces loopback URLs for Ollama', async (t) => {
+  const dir = makeTemp(t);
+  const llm = new LocalLlm(dir);
+  t.after(() => llm.close());
+  assert.equal(llm.status().backend, 'llama_server');
+  await assert.rejects(() => llm.checkOllama('https://remote.example.com:11434'));
+});
+
+test('extractZipRuntimeFiles and extractTarGzRuntimeFiles extract only allowlisted runtime files and block traversal/symlinks', () => {
+  const zip = makeZip([
+    { name: 'build/bin/llama-server.exe', content: Buffer.from('MZ-SERVER'), deflate: true },
+    { name: 'build/bin/ggml-vulkan.dll', content: Buffer.from('MZ-VULKAN'), deflate: false },
+    { name: '../evil.dll', content: Buffer.from('BAD') },
+    { name: 'build/bin/link.dll', content: Buffer.from('LINK'), symlink: true },
+    { name: 'README.md', content: Buffer.from('docs') },
+  ]);
+  const winFiles = extractZipRuntimeFiles(zip, 'win32');
+  assert.deepEqual([...winFiles.keys()].sort(), ['ggml-vulkan.dll', 'llama-server.exe']);
+  assert.equal(winFiles.get('llama-server.exe')?.toString('utf8'), 'MZ-SERVER');
+  assert.equal(winFiles.get('ggml-vulkan.dll')?.toString('utf8'), 'MZ-VULKAN');
+
+  const tgz = makeTarGz([
+    { name: 'llama-b5500/llama-server', content: Buffer.from('ELF-SERVER') },
+    { name: 'llama-b5500/libllama.so.0', content: Buffer.from('ELF-SO') },
+    { name: 'llama-b5500/evil-link.so', content: Buffer.from('SYM'), typeflag: '2' },
+    { name: '../../escape.so', content: Buffer.from('BAD') },
+    { name: 'llama-b5500/notes.txt', content: Buffer.from('ignore') },
+  ]);
+  const linuxFiles = extractTarGzRuntimeFiles(tgz, 'linux');
+  assert.deepEqual([...linuxFiles.keys()].sort(), ['libllama.so.0', 'llama-server']);
+  assert.equal(linuxFiles.get('llama-server')?.toString('utf8'), 'ELF-SERVER');
+});
+
+test('LocalLlm.ensureLlamaServer auto-downloads, extracts, deduplicates, and blocks untrusted download hosts', async (t) => {
+  const dir = makeTemp(t);
+  const zipBytes = makeZip([
+    { name: 'llama-b5500/llama-server.exe', content: Buffer.from('MZ-FAKE-LLAMA'), deflate: true },
+    { name: 'llama-b5500/ggml.dll', content: Buffer.from('MZ-DLL'), deflate: true },
+  ]);
+  let downloadHits = 0;
+
+  const request: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/releases/latest')) {
+      return Response.json({
+        assets: [
+          { name: 'llama-b5500-bin-win-vulkan-x64.zip', browser_download_url: 'http://127.0.0.1:9998/llama-win-vulkan.zip' },
+          { name: 'llama-b5500-bin-win-cpu-x64.zip', browser_download_url: 'http://127.0.0.1:9998/llama-win-cpu.zip' },
+        ],
+      });
+    }
+    if (url.endsWith('/llama-win-vulkan.zip')) {
+      downloadHits += 1;
+      return new Response(zipBytes, {
+        status: 200,
+        headers: { 'content-length': String(zipBytes.length) },
+      });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const llm = new LocalLlm(dir, {
+    request,
+    llamaReleaseApiUrl: 'http://127.0.0.1:9998/releases/latest',
+    platform: 'win32',
+    arch: 'x64',
+  });
+  t.after(() => llm.close());
+
+  assert.equal(llm.hasLlamaServer(), false);
+  const [p1, p2] = await Promise.all([
+    llm.ensureLlamaServer({ preferGpu: true }),
+    llm.ensureLlamaServer({ preferGpu: true }),
+  ]);
+  assert.equal(p1, p2);
+  assert.equal(downloadHits, 1);
+  assert.equal(llm.hasLlamaServer(), true);
+  assert.equal(readFileSync(p1, 'utf8'), 'MZ-FAKE-LLAMA');
+  assert.equal(existsSync(path.join(path.dirname(p1), 'ggml.dll')), true);
+
+  // Untrusted download host in release metadata must be blocked.
+  const dirBad = makeTemp(t);
+  const llmBad = new LocalLlm(dirBad, {
+    request: async () => Response.json({
+      assets: [{ name: 'llama-b5500-bin-win-vulkan-x64.zip', browser_download_url: 'https://evil.example.com/llama.zip' }],
+    }),
+    llamaReleaseApiUrl: 'http://127.0.0.1:9998/releases/latest',
+    platform: 'win32',
+    arch: 'x64',
+  });
+  t.after(() => llmBad.close());
+  await assert.rejects(() => llmBad.ensureLlamaServer({ preferGpu: true }), /untrusted/i);
+});

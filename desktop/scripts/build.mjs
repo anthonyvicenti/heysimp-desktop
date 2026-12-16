@@ -49,7 +49,7 @@ const page = {
 };
 
 /** The pages load these as modules (overlay.html, signin.html, and the overlay's audioWorklet.addModule). */
-const MODULE_SCRIPTS = ['overlay', 'models', 'signin', 'welcome', 'providers', 'studio', 'mic-worklet'];
+const MODULE_SCRIPTS = ['overlay', 'settings', 'models', 'signin', 'welcome', 'providers', 'studio', 'mic-worklet'];
 /** The character's frame loads this one as a plain script, ahead of the phone's renderer (app/stage/index.html). */
 const PLAIN_SCRIPTS = ['stageBridge'];
 

@@ -20,6 +20,7 @@ function defaults(connected: boolean): Profile {
   return { options: {
     chat: connected ? 'heysimp' : 'agent',
     voice: connected ? 'heysimp' : 'system',
+    pocketVoice: 'alya',
     systemVoice: '',
     ollama: { url: 'http://127.0.0.1:11434', model: '' },
     llm: { url: 'https://api.openai.com/v1', model: '', hasKey: false },
@@ -48,8 +49,8 @@ function key(input: unknown, saved: string | undefined, same: boolean): string |
 function parse(input: ProviderUpdate, old: Profile, connected: boolean): Profile {
   if (!input || !input.llm || !input.tts || !input.ollama) throw Error('Check provider settings.');
   const { chat, voice } = input;
-  if (!(chat === 'agent' || chat === 'ollama' || chat === 'compatible' || (connected && chat === 'heysimp')) ||
-      !(voice === 'system' || voice === 'compatible' || (connected && voice === 'heysimp'))) {
+  if (!(chat === 'agent' || chat === 'ollama' || chat === 'llama_server' || chat === 'compatible' || (connected && chat === 'heysimp')) ||
+      !(voice === 'pocket' || voice === 'system' || voice === 'compatible' || (connected && voice === 'heysimp'))) {
     throw Error('Choose an available chat and voice.');
   }
   const llm = validateUrl(field(input.llm.url, true, 512));
@@ -57,7 +58,8 @@ function parse(input: ProviderUpdate, old: Profile, connected: boolean): Profile
   const llmKey = key(input.llmKey, old.llmKey, llm === old.options.llm.url);
   const ttsKey = key(input.ttsKey, old.ttsKey, tts === old.options.tts.url);
   const options: ProviderOptions = {
-    chat, voice, systemVoice: field(input.systemVoice),
+    chat, voice, pocketVoice: field(input.pocketVoice ?? old.options.pocketVoice ?? 'alya') || 'alya',
+    systemVoice: field(input.systemVoice),
     ollama: { url: validateUrl(field(input.ollama.url, true, 512), true), model: field(input.ollama.model, chat === 'ollama') },
     llm: { url: llm, model: field(input.llm.model, chat === 'compatible'), hasKey: !!llmKey },
     tts: { url: tts, model: field(input.tts.model, voice === 'compatible'),
@@ -80,6 +82,7 @@ export class ProviderProfile {
     private readonly vault: Vault,
     private readonly speech: Pick<LocalSpeech, 'speak'>,
     private readonly request = fetch,
+    private readonly pocket?: { speak(text: string, opts?: { voiceId?: string; signal?: AbortSignal }): Promise<string> },
   ) {
     this.file = join(folder, 'providers.sealed');
     this.profile = defaults(connected);
@@ -179,9 +182,13 @@ export class ProviderProfile {
     if (options.voice === 'heysimp') throw Error('Preview this voice on your HeySimp character.');
     const active = this.signal(signal);
     active.throwIfAborted();
-    const audio = options.voice === 'system'
-      ? await this.systemClip(text, active, options.systemVoice)
-      : await customSpeak({ ...options.tts, key: ttsKey }, text, active, this.request);
+    const audio = options.voice === 'pocket'
+      ? (this.pocket
+        ? await this.pocket.speak(text, { voiceId: options.pocketVoice, signal: active })
+        : await this.systemClip(text, active, options.systemVoice))
+      : options.voice === 'system'
+        ? await this.systemClip(text, active, options.systemVoice)
+        : await customSpeak({ ...options.tts, key: ttsKey }, text, active, this.request);
     active.throwIfAborted();
     return audio;
   }

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import type { MenuItemConstructorOptions } from 'electron';
 
-import { appearanceMenu, characterMenu, lookMenu, sameTray, type TrayActs, trayMenu, type TrayState, trayToolTip } from '../src/main/tray';
+import { appearanceMenu, characterMenu, lookMenu, sameTray, simpleTrayMenu, type TrayActs, trayMenu, type TrayState, trayToolTip } from '../src/main/tray';
 
 const STATE: TrayState = {
   appearance: { frame: 'full', size: 100 },
@@ -326,4 +326,52 @@ test('the eye button menu offers screenshot and continuous watch, or stop while 
   click(active, 'Stop continuous watch (HeySimp)');
 
   assert.deepEqual(done, ['look', 'start', 'stop']);
+});
+
+test('simpleTrayMenu offers concise Show/Hide, Voice talk, Voice replies, Settings, and Quit', () => {
+  const done: string[] = [];
+  const handlers = {
+    showHer: () => void done.push('show'),
+    hideHer: () => void done.push('hide'),
+    openSettings: () => void done.push('settings'),
+    toggleLiveTalk: () => void done.push('talk'),
+    toggleVoice: () => void done.push('voice'),
+    quit: () => void done.push('quit'),
+  };
+  const local = simpleTrayMenu(
+    { visible: true, mode: 'local', voice: true, liveTalk: false, character: 'Alya & Friends' },
+    handlers,
+  );
+  assert.deepEqual(read(local), [
+    'Alya && Friends · Local (off)',
+    '---',
+    'Hide',
+    'Voice talk',
+    '[x] Voice replies',
+    '---',
+    'Settings…',
+    'Quit',
+  ]);
+  click(local, 'Hide');
+  click(local, 'Voice talk');
+  click(local, 'Voice replies');
+  click(local, 'Settings…');
+  click(local, 'Quit');
+
+  const cloudHidden = simpleTrayMenu(
+    { visible: false, mode: 'heysimp', voice: false, liveTalk: true, character: 'Amber' },
+    handlers,
+  );
+  assert.deepEqual(read(cloudHidden), [
+    'Amber · HeySimp (off)',
+    '---',
+    'Show',
+    'End voice talk',
+    '[ ] Voice replies',
+    '---',
+    'Settings…',
+    'Quit',
+  ]);
+  click(cloudHidden, 'Show');
+  assert.deepEqual(done, ['hide', 'talk', 'voice', 'settings', 'quit', 'show']);
 });

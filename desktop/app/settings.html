@@ -1,0 +1,699 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Settings · HeySimp</title>
+  <link rel="stylesheet" href="settings.css">
+  <script type="module" src="js/settings.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M12 21 3.7 12.6C-2 6.6 6.2-1.2 12 5c5.8-6.2 14 1.6 8.3 7.6Z"/></svg>
+      </span>
+      <span class="brand-title">HeySimp</span>
+    </div>
+
+    <div class="mode-toggle" role="group" aria-label="App mode">
+      <button type="button" class="mode-pill" id="mode-heysimp" data-mode="heysimp" aria-pressed="false">HeySimp</button>
+      <button type="button" class="mode-pill" id="mode-local" data-mode="local" aria-pressed="false">Local</button>
+    </div>
+
+    <div class="char-bar" id="char-bar">
+      <div id="char-strip" class="char-strip" role="group" aria-label="Active character"></div>
+      <button type="button" id="new-char-btn" class="char-add" aria-label="New character" aria-expanded="false" aria-controls="new-char-popover" title="New character">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <section id="new-char-popover" class="popover" hidden aria-label="Create new character">
+    <form id="new-char-form" class="stack-sm" autocomplete="off">
+      <div class="row-between">
+        <strong class="popover-title">New character</strong>
+        <button type="button" id="new-char-close" class="icon-btn-sm" aria-label="Close">×</button>
+      </div>
+      <div class="stack-2xs">
+        <span class="muted-xs">Start from</span>
+        <div id="new-char-presets" class="preset-chips" role="group" aria-label="Starter preset"></div>
+      </div>
+      <label class="field-label">Name
+        <input id="new-char-name" type="text" maxlength="48" placeholder="Character name" required autocomplete="off">
+      </label>
+      <label class="field-label">Personality <span class="opt">(optional)</span>
+        <input id="new-char-personality" type="text" maxlength="300" placeholder="Warm, playful, curious…">
+      </label>
+      <div class="row-end gap-xs">
+        <button type="button" id="new-char-cancel" class="btn ghost sm">Cancel</button>
+        <button type="submit" id="new-char-create" class="btn primary sm">Create</button>
+      </div>
+    </form>
+  </section>
+
+  <div class="shell">
+    <aside class="rail">
+      <nav class="rail-nav" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
+        <button type="button" class="nav-tab" role="tab" id="tab-personality" data-tab="personality" aria-selected="true" aria-controls="panel-personality">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 1.9 5.3L19 10l-5.1 1.7L12 17l-1.9-5.3L5 10l5.1-1.7Z"/><path d="M19 16v4m-2-2h4"/></svg>
+          <span>Personality</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="tab-look" data-tab="look" aria-selected="false" aria-controls="panel-look">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5.5 20a6.5 6.5 0 0 1 13 0"/></svg>
+          <span>Look &amp; Models</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="tab-voice" data-tab="voice" aria-selected="false" aria-controls="panel-voice">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4m4-7v10m4-13v16m4-11v6m4-4v2"/></svg>
+          <span>Voice</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="tab-modules" data-tab="modules" aria-selected="false" aria-controls="panel-modules">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/></svg>
+          <span>Modules</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="tab-engine" data-tab="engine" aria-selected="false" aria-controls="panel-engine">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"/></svg>
+          <span>AI Engine</span>
+        </button>
+      </nav>
+
+      <div class="rail-footer">
+        <div id="rail-status" class="status-pill" role="status">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="rail-status-label">Starting…</span>
+        </div>
+        <button type="button" id="done-btn" class="btn secondary full">Done</button>
+      </div>
+    </aside>
+
+    <main class="content">
+      <!-- Inline Sign-In State -->
+      <section id="panel-signin" class="panel panel-signin" hidden aria-label="Sign in to HeySimp">
+        <div class="signin-card stack-md">
+          <div class="signin-head">
+            <span class="mark lg" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M12 21 3.7 12.6C-2 6.6 6.2-1.2 12 5c5.8-6.2 14 1.6 8.3 7.6Z"/></svg>
+            </span>
+            <h1>Sign in to HeySimp</h1>
+            <p class="muted-sm">Bring your characters, cloud AI, and voices.</p>
+          </div>
+          <button type="button" id="signin-google" class="btn primary full">Continue with Google</button>
+          <div class="divider" aria-hidden="true"><span>or</span></div>
+          <form id="signin-form" class="stack-sm" autocomplete="on">
+            <input id="signin-email" type="email" autocomplete="username" placeholder="Email" aria-label="Email" required>
+            <input id="signin-password" type="password" autocomplete="current-password" placeholder="Password" aria-label="Password" required>
+            <button type="submit" id="signin-submit" class="btn secondary full">Sign in with email</button>
+          </form>
+          <div id="signin-status-row" class="signin-status" hidden>
+            <span id="signin-note" class="muted-xs" role="status"></span>
+            <button type="button" id="signin-cancel" class="btn link xs" hidden>Cancel</button>
+          </div>
+          <button type="button" id="signin-to-local" class="btn link sm center-self">Or switch to Local mode</button>
+        </div>
+      </section>
+
+      <!-- Tab 1: Personality -->
+      <section id="panel-personality" class="panel" role="tabpanel" aria-labelledby="tab-personality" hidden>
+        <div id="p-empty" class="empty-card stack-sm" hidden>
+          <p class="muted-sm">No character selected yet.</p>
+          <button type="button" id="p-empty-new" class="btn primary sm">+ Create character</button>
+        </div>
+
+        <div id="p-body" class="stack">
+          <aside id="p-imported" class="card banner-card stack-xs" hidden>
+            <div class="row-between">
+              <strong id="p-import-title">Imported draft</strong>
+              <button type="button" id="p-undo-import" class="btn link xs">Undo import</button>
+            </div>
+            <ul id="p-import-warnings" class="warn-list"></ul>
+          </aside>
+
+          <div class="card stack-md">
+            <div class="row-between gap-md align-end">
+              <label class="field-label grow">Name
+                <input id="p-name" type="text" maxlength="48" autocomplete="off" placeholder="Character name">
+              </label>
+              <span id="p-total-count" class="count-pill"></span>
+            </div>
+
+            <div class="stack-xs">
+              <div class="row-between">
+                <span class="field-label-text">Quick traits</span>
+                <span id="p-trait-count" class="muted-xs"></span>
+              </div>
+              <div id="p-traits" class="chip-grid" role="group" aria-label="Quick traits"></div>
+            </div>
+
+            <label class="field-label">Personality
+              <textarea id="p-personality" rows="4" placeholder="Warm and curious, with dry humor and a knack for remembering small details."></textarea>
+            </label>
+
+            <aside id="p-suggestion" class="suggestion-box stack-xs" hidden>
+              <div class="row-between">
+                <strong>AI Polish suggestion</strong>
+                <div class="row gap-xs">
+                  <button type="button" id="p-accept" class="btn primary xs">Use suggestion</button>
+                  <button type="button" id="p-dismiss" class="btn ghost xs">Keep mine</button>
+                </div>
+              </div>
+              <p id="p-proposed" class="proposed-text"></p>
+            </aside>
+
+            <div class="row-between wrap gap-sm">
+              <div class="row gap-sm">
+                <button type="button" id="p-save" class="btn primary">Save</button>
+                <button type="button" id="p-assist" class="btn soft">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 2 6 6 2-6 2-2 6-2-6-6-2 6-2ZM18 2v6m-3-3h6"/></svg>
+                  <span>AI Polish</span>
+                </button>
+              </div>
+              <span id="p-validation" class="muted-xs"></span>
+            </div>
+          </div>
+
+          <details id="p-advanced" class="card details-card">
+            <summary class="details-summary">
+              <span class="details-title">Advanced</span>
+              <span class="muted-xs">Style, backstory, greeting, switches &amp; cards</span>
+              <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <div class="details-body stack-md">
+              <label class="field-label">Speaking style
+                <textarea id="p-style" rows="2" placeholder="How should they sound?"></textarea>
+              </label>
+              <label class="field-label">Backstory &amp; description
+                <textarea id="p-description" rows="3" placeholder="Background, interests, and details worth remembering."></textarea>
+              </label>
+              <label class="field-label">Scenario
+                <textarea id="p-scenario" rows="2" placeholder="Where are you, and how do you know each other?"></textarea>
+              </label>
+              <label class="field-label">Opening greeting
+                <textarea id="p-greeting" rows="2" placeholder="First line to open a conversation."></textarea>
+              </label>
+              <label class="field-label">Dialogue examples
+                <textarea id="p-examples" rows="2" placeholder="Optional short exchange showing their voice."></textarea>
+              </label>
+              <div class="stack-xs">
+                <span class="field-label-text">Behavior switches</span>
+                <div id="p-switches" class="switch-grid"></div>
+              </div>
+              <div class="adv-actions">
+                <button type="button" id="p-import" class="btn secondary sm">Import card</button>
+                <button type="button" id="p-export" class="btn secondary sm">Export V2</button>
+                <button type="button" id="p-save-new" class="btn secondary sm">Save as new character</button>
+                <button type="button" id="p-archive" class="btn danger-soft sm">Archive character</button>
+              </div>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- Tab 2: Look & Models -->
+      <section id="panel-look" class="panel panel-look" role="tabpanel" aria-labelledby="tab-look" hidden>
+        <div class="look-split">
+          <div class="look-left">
+            <div class="look-toolbar">
+              <button type="button" id="look-photo-btn" class="btn soft sm" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                <span>Make from photo</span>
+              </button>
+              <button type="button" id="look-import-btn" class="btn secondary sm">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12M7 9l5-5 5 5M4 16v4h16v-4"/></svg>
+                <span>Import file</span>
+              </button>
+            </div>
+
+            <form id="look-photo-form" class="mini-card stack-xs" hidden autocomplete="off">
+              <div class="row gap-xs">
+                <input id="look-photo-name" type="text" maxlength="60" placeholder="New avatar name" required autocomplete="off">
+                <button type="submit" id="look-photo-go" class="btn primary sm">Choose photo…</button>
+                <button type="button" id="look-photo-cancel" class="btn ghost sm">Cancel</button>
+              </div>
+              <span class="muted-xs">PNG, JPEG, or WebP portrait.</span>
+            </form>
+
+            <section id="look-job" class="job-card stack-xs" hidden aria-live="polite">
+              <div class="row-between gap-xs">
+                <strong id="look-job-title"></strong>
+                <span id="look-job-word" class="pill accent"></span>
+              </div>
+              <progress id="look-job-progress" class="bar" max="100" value="0" hidden></progress>
+              <p id="look-job-line" class="muted-xs"></p>
+              <div id="look-job-question" class="stack-xs" hidden>
+                <p id="look-job-qtext" class="q-text"></p>
+                <div id="look-job-qopts" class="row wrap gap-xs"></div>
+                <form id="look-job-qform" class="row gap-xs" autocomplete="off">
+                  <input id="look-job-qinput" type="text" maxlength="200" placeholder="Or type an answer…">
+                  <button type="submit" class="btn secondary xs">Send</button>
+                </form>
+              </div>
+              <div id="look-job-ready" class="row gap-xs" hidden>
+                <button type="button" id="look-job-use" class="btn primary sm">Use</button>
+                <button type="button" id="look-job-preview" class="btn secondary sm">Preview</button>
+              </div>
+            </section>
+
+            <section id="look-upload" class="mini-card stack-xs" hidden>
+              <div class="row-between gap-xs">
+                <strong id="look-upload-file" class="truncate"></strong>
+                <span id="look-upload-phase" class="muted-xs"></span>
+              </div>
+              <label class="check-row">
+                <input id="look-upload-perm" type="checkbox">
+                <span>I have permission to upload and use this model.</span>
+              </label>
+              <div class="row gap-xs">
+                <button type="button" id="look-upload-go" class="btn primary sm" disabled>Upload</button>
+                <button type="button" id="look-upload-cancel" class="btn ghost sm">Cancel</button>
+              </div>
+            </section>
+
+            <p id="look-note" class="inline-note" hidden></p>
+            <div id="look-groups" class="look-groups" aria-label="Available models"></div>
+          </div>
+
+          <div class="look-right">
+            <div class="preview-head">
+              <div class="preview-title-wrap">
+                <span id="look-preview-state" class="pill">Preview</span>
+                <strong id="look-preview-name" class="preview-name">Choose a model</strong>
+              </div>
+              <div class="row gap-xs">
+                <button type="button" id="look-rename-btn" class="btn ghost xs" hidden>Rename</button>
+                <button type="button" id="look-delete-btn" class="btn danger-soft xs" hidden>Delete</button>
+              </div>
+            </div>
+
+            <form id="look-rename-form" class="row gap-xs" hidden autocomplete="off">
+              <input id="look-rename-input" type="text" maxlength="64" placeholder="Model name" required>
+              <button type="submit" class="btn primary xs">Save</button>
+              <button type="button" id="look-rename-cancel" class="btn ghost xs">Cancel</button>
+            </form>
+
+            <div id="stage-box" class="stage-box">
+              <iframe id="stage" src="app://stage/index.html" title="Live avatar preview"></iframe>
+              <div id="stage-overlay" class="stage-overlay">
+                <p id="stage-status" role="status"></p>
+                <button type="button" id="stage-retry" class="btn secondary xs" hidden>Retry</button>
+              </div>
+            </div>
+
+            <div class="preview-controls">
+              <div class="row gap-2xs" role="group" aria-label="Test animations">
+                <button type="button" id="test-idle" class="btn ghost xs">Idle</button>
+                <button type="button" id="test-blink" class="btn ghost xs">Blink</button>
+                <button type="button" id="test-talk" class="btn ghost xs">Talk</button>
+              </div>
+              <div class="row gap-xs">
+                <button type="button" id="look-cancel-draft" class="btn ghost xs" hidden>Cancel</button>
+                <button type="button" id="look-save-draft" class="btn secondary sm" hidden>Save</button>
+                <button type="button" id="look-use-btn" class="btn primary sm" disabled>Use this look</button>
+              </div>
+            </div>
+
+            <form id="look-tweak-form" class="tweak-bar" hidden autocomplete="off">
+              <input id="look-tweak-input" type="text" maxlength="400" placeholder="Tweak look (e.g. shorter hair, glasses)…">
+              <button type="submit" id="look-tweak-send" class="btn secondary sm">Send</button>
+            </form>
+
+            <div id="look-copy-bar" class="copy-bar" hidden>
+              <span class="muted-xs">Shared starter model</span>
+              <button type="button" id="look-copy-btn" class="btn soft xs">Make my own copy</button>
+            </div>
+
+            <div class="appearance-bar">
+              <div class="seg-group">
+                <span class="seg-label">Framing</span>
+                <div id="frame-pills" class="seg-pills" role="group" aria-label="Overlay framing"></div>
+              </div>
+              <div class="seg-group">
+                <span class="seg-label">Size</span>
+                <div id="size-pills" class="seg-pills" role="group" aria-label="Overlay size"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 3: Voice -->
+      <section id="panel-voice" class="panel" role="tabpanel" aria-labelledby="tab-voice" hidden>
+        <div class="stack">
+          <div class="card row-between wrap gap-sm">
+            <label class="switch-row">
+              <input id="voice-enabled" type="checkbox" role="switch">
+              <span>
+                <strong>Voice replies</strong>
+                <small class="muted-xs block">Speak responses aloud on the overlay</small>
+              </span>
+            </label>
+            <span id="voice-status-badge" class="pill accent"></span>
+          </div>
+
+          <section id="pocket-banner" class="card accent-card stack-xs" hidden>
+            <div class="row-between wrap gap-sm">
+              <div>
+                <strong>Pocket TTS</strong>
+                <p id="pocket-note" class="muted-xs">Natural offline voices with zero-shot voice cloning.</p>
+              </div>
+              <button type="button" id="pocket-setup-btn" class="btn primary sm">Set up Pocket TTS (~150 MB)</button>
+            </div>
+            <progress id="pocket-progress" class="bar" max="100" value="0" hidden></progress>
+          </section>
+
+          <div class="row-between wrap gap-sm">
+            <div id="voice-filters" class="seg-pills" role="group" aria-label="Filter voices">
+              <button type="button" class="seg-btn" data-vfilter="all" aria-pressed="true">All</button>
+              <button type="button" class="seg-btn" data-vfilter="female" aria-pressed="false">Female</button>
+              <button type="button" class="seg-btn" data-vfilter="male" aria-pressed="false">Male</button>
+              <button type="button" class="seg-btn" data-vfilter="clones" aria-pressed="false">My Clones</button>
+            </div>
+            <span id="voice-local-heading" class="section-label" hidden>Voices</span>
+            <button type="button" id="voice-clone-toggle" class="btn soft sm" hidden>+ Clone voice</button>
+          </div>
+
+          <form id="voice-clone-form" class="mini-card row wrap gap-xs" hidden autocomplete="off">
+            <input id="voice-clone-name" type="text" maxlength="40" placeholder="Voice name" required autocomplete="off">
+            <button type="submit" id="voice-clone-go" class="btn primary sm">Pick audio…</button>
+            <button type="button" id="voice-clone-cancel" class="btn ghost sm">Cancel</button>
+          </form>
+
+          <div id="voice-list" class="voice-grid"></div>
+          <p id="voice-empty" class="empty-inline muted-xs" hidden>No voices match this filter.</p>
+
+          <details id="voice-advanced" class="card details-card">
+            <summary class="details-summary">
+              <span class="details-title">Advanced</span>
+              <span class="muted-xs">Pocket TTS, System Voice, or OpenAI-compatible TTS</span>
+              <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <div class="details-body stack-md">
+              <label class="field-label">Voice provider
+                <select id="voice-provider-select"></select>
+              </label>
+
+              <label class="field-label" id="voice-system-wrap" hidden>System voice
+                <select id="voice-system-select"></select>
+              </label>
+
+              <div id="voice-compat-wrap" class="stack-sm" hidden>
+                <div class="row-between">
+                  <span class="muted-xs">OpenAI-compatible TTS endpoint</span>
+                  <button type="button" id="voice-kokoro-preset" class="btn link xs">Local Kokoro defaults</button>
+                </div>
+                <label class="field-label">Base URL
+                  <input id="voice-compat-url" type="url" maxlength="512" spellcheck="false" placeholder="http://127.0.0.1:8880/v1">
+                </label>
+                <div class="grid-2 gap-sm">
+                  <label class="field-label">Model
+                    <input id="voice-compat-model" type="text" maxlength="160" spellcheck="false" placeholder="kokoro">
+                  </label>
+                  <label class="field-label">Voice ID
+                    <input id="voice-compat-voice" type="text" maxlength="160" spellcheck="false" placeholder="af_heart">
+                  </label>
+                </div>
+                <label class="field-label">API key <span class="opt">(optional)</span>
+                  <input id="voice-compat-key" type="password" maxlength="4096" autocomplete="off">
+                </label>
+                <label id="voice-compat-remove-wrap" class="check-row" hidden>
+                  <input id="voice-compat-remove" type="checkbox">
+                  <span>Remove saved API key</span>
+                </label>
+              </div>
+
+              <div class="row">
+                <button type="button" id="voice-adv-save" class="btn primary sm">Save voice engine</button>
+              </div>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- Tab 4: Modules -->
+      <section id="panel-modules" class="panel" role="tabpanel" aria-labelledby="tab-modules" hidden>
+        <div class="stack">
+          <div class="mod-toolbar">
+            <button type="button" id="mod-import-btn" class="btn soft sm">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              <span>Import .heymod</span>
+            </button>
+            <form id="mod-github-form" class="mod-gh-form" autocomplete="off">
+              <input id="mod-github-input" type="text" maxlength="120" spellcheck="false" placeholder="owner/repo" aria-label="GitHub repository">
+              <button type="submit" id="mod-github-btn" class="btn secondary sm">Install</button>
+            </form>
+            <button type="button" id="mod-refresh-btn" class="btn ghost sm" title="Refresh modules" aria-label="Refresh modules">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg>
+            </button>
+            <button type="button" id="mod-console-btn" class="btn link sm">Open full console</button>
+          </div>
+
+          <section id="mod-running" class="card accent-card row-between wrap gap-sm" hidden>
+            <div class="row gap-sm">
+              <span class="live-dot" aria-hidden="true"></span>
+              <strong id="mod-running-title"></strong>
+              <span id="mod-running-mode" class="pill"></span>
+            </div>
+            <button type="button" id="mod-stop-banner" class="btn danger-soft sm">Stop</button>
+          </section>
+
+          <p id="mod-notice" class="inline-note" hidden></p>
+          <div id="mod-list" class="mod-list"></div>
+          <div id="mod-empty" class="empty-card" hidden>
+            <p id="mod-empty-text" class="muted-sm">No modules available yet.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 5: AI Engine -->
+      <section id="panel-engine" class="panel" role="tabpanel" aria-labelledby="tab-engine" hidden>
+        <!-- HeySimp Mode -->
+        <div id="engine-heysimp" class="stack" hidden>
+          <div class="card row-between wrap gap-sm">
+            <div>
+              <span class="muted-xs">HeySimp account</span>
+              <strong id="hs-email" class="block"></strong>
+            </div>
+            <button type="button" id="hs-signout" class="btn secondary sm">Sign out</button>
+          </div>
+
+          <div id="hs-spending" class="card stack-xs" hidden>
+            <div class="row-between">
+              <span class="field-label-text">Daily usage</span>
+              <span id="hs-spending-text" class="count-pill"></span>
+            </div>
+            <progress id="hs-spending-bar" class="bar" max="100" value="0" hidden></progress>
+          </div>
+
+          <div class="stack-xs">
+            <div class="row-between">
+              <span class="section-label">Chat model</span>
+              <button type="button" id="hs-reset-override" class="btn link xs" hidden>Return to HeySimp cloud</button>
+            </div>
+            <div id="hs-models" class="engine-grid"></div>
+          </div>
+
+          <details id="hs-advanced" class="card details-card">
+            <summary class="details-summary">
+              <span class="details-title">Advanced</span>
+              <span class="muted-xs">BYOK API, Ollama, CLI Agent &amp; PC Work Bridge</span>
+              <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <div class="details-body stack-md">
+              <div class="stack-sm">
+                <span class="field-label-text">OpenAI-compatible API (BYOK)</span>
+                <label class="field-label">Base URL
+                  <input id="hs-compat-url" type="url" maxlength="512" spellcheck="false" placeholder="https://api.openai.com/v1">
+                </label>
+                <div class="grid-2 gap-sm">
+                  <label class="field-label">Model
+                    <input id="hs-compat-model" type="text" maxlength="160" spellcheck="false" placeholder="gpt-4o-mini">
+                  </label>
+                  <label class="field-label">API key <span class="opt">(optional)</span>
+                    <input id="hs-compat-key" type="password" maxlength="4096" autocomplete="off">
+                  </label>
+                </div>
+                <div class="row gap-sm">
+                  <button type="button" id="hs-compat-save" class="btn secondary sm">Save API override</button>
+                  <span id="hs-compat-saved" class="muted-xs"></span>
+                </div>
+              </div>
+
+              <div class="stack-sm border-top">
+                <span class="field-label-text">Ollama override</span>
+                <div class="grid-2 gap-sm">
+                  <label class="field-label">Ollama URL
+                    <input id="hs-ollama-url" type="url" maxlength="512" spellcheck="false" placeholder="http://127.0.0.1:11434">
+                  </label>
+                  <label class="field-label">Model
+                    <input id="hs-ollama-model" type="text" maxlength="160" spellcheck="false" placeholder="gemma4:e4b">
+                  </label>
+                </div>
+                <div class="row">
+                  <button type="button" id="hs-ollama-save" class="btn secondary sm">Use Ollama</button>
+                </div>
+              </div>
+
+              <div class="row-between wrap gap-sm border-top">
+                <div>
+                  <span class="field-label-text">CLI Agent &amp; PC Work Bridge</span>
+                  <p id="hs-agent-note" class="muted-xs"></p>
+                </div>
+                <div class="row gap-xs">
+                  <button type="button" id="hs-copy-agent" class="btn secondary sm">Copy CLI prompt</button>
+                  <button type="button" id="hs-copy-bridge" class="btn soft sm" hidden>Copy PC Work Bridge</button>
+                </div>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <!-- Local Mode -->
+        <div id="engine-local" class="stack" hidden>
+          <div class="hw-bar">
+            <span class="hw-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"/></svg>
+            </span>
+            <span id="local-hw-text" class="hw-text">Detecting hardware…</span>
+            <span id="local-runtime-badge" class="pill"></span>
+            <button type="button" id="local-refresh-btn" class="btn ghost xs">Refresh</button>
+          </div>
+
+          <div id="local-override-bar" class="card row-between wrap gap-sm" hidden>
+            <span id="local-override-text" class="muted-xs"></span>
+            <button type="button" id="local-reset-builtin" class="btn soft xs">Reset to built-in</button>
+          </div>
+
+          <div id="local-tiers" class="tier-grid" role="group" aria-label="Hardware tier"></div>
+
+          <div class="card stack-sm">
+            <div class="row-between wrap gap-sm">
+              <div class="stack-2xs">
+                <strong id="local-selected-model-title"></strong>
+                <label id="local-alt-wrap" class="check-row muted-xs" hidden>
+                  <input id="local-alt-check" type="checkbox">
+                  <span id="local-alt-label"></span>
+                </label>
+              </div>
+              <button type="button" id="local-setup-btn" class="btn primary">Set up &amp; Download</button>
+            </div>
+            <progress id="local-setup-progress" class="bar" max="100" value="0" hidden></progress>
+            <p id="local-setup-note" class="muted-xs" hidden></p>
+
+            <div class="border-top">
+              <label class="switch-row">
+                <input id="local-game-sleep" type="checkbox" role="switch">
+                <span>
+                  <strong>Save GPU for games</strong>
+                  <small class="muted-xs block">Unloads the built-in engine while idle so games get full VRAM.</small>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <details id="local-advanced" class="card details-card">
+            <summary class="details-summary">
+              <span class="details-title">Advanced</span>
+              <span class="muted-xs">Swap engine (Ollama, custom API, or CLI Agent)</span>
+              <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <div class="details-body stack-md">
+              <div class="stack-sm">
+                <div class="row-between wrap gap-sm">
+                  <span class="field-label-text">Local AI runtime</span>
+                  <div class="seg-pills" role="group" aria-label="Local AI runtime">
+                    <button type="button" class="seg-btn" id="rt-llama" data-backend="llama_server" aria-pressed="true">Built-in (llama-server)</button>
+                    <button type="button" class="seg-btn" id="rt-ollama" data-backend="ollama" aria-pressed="false">Ollama</button>
+                  </div>
+                </div>
+                <p id="local-runtime-hint" class="muted-xs"></p>
+                <div class="row gap-xs">
+                  <input id="local-ollama-url" type="url" maxlength="512" spellcheck="false" placeholder="http://127.0.0.1:11434">
+                  <button type="button" id="local-ollama-url-save" class="btn secondary sm">Apply Ollama URL</button>
+                </div>
+                <div id="local-ollama-picker" class="row-between wrap gap-sm" hidden>
+                  <label for="local-ollama-select" class="field-label-text">Installed Ollama model</label>
+                  <select id="local-ollama-select" class="select-inline"></select>
+                </div>
+              </div>
+
+              <div class="stack-sm border-top">
+                <span class="field-label-text">Custom OpenAI-compatible API</span>
+                <label class="field-label">Base URL
+                  <input id="local-compat-url" type="url" maxlength="512" spellcheck="false" placeholder="https://api.openai.com/v1">
+                </label>
+                <div class="grid-2 gap-sm">
+                  <label class="field-label">Model
+                    <input id="local-compat-model" type="text" maxlength="160" spellcheck="false" placeholder="gpt-4o-mini">
+                  </label>
+                  <label class="field-label">API key <span class="opt">(optional)</span>
+                    <input id="local-compat-key" type="password" maxlength="4096" autocomplete="off">
+                  </label>
+                </div>
+                <div class="row gap-sm">
+                  <button type="button" id="local-compat-save" class="btn secondary sm">Save &amp; use API</button>
+                  <span id="local-compat-saved" class="muted-xs"></span>
+                </div>
+              </div>
+
+              <div class="row-between wrap gap-sm border-top">
+                <div>
+                  <span class="field-label-text">CLI Agent</span>
+                  <p id="local-agent-note" class="muted-xs">Pair Codex, Claude Code, or another local agent.</p>
+                </div>
+                <div class="row gap-xs">
+                  <button type="button" id="local-copy-agent" class="btn secondary sm">Copy setup prompt</button>
+                  <button type="button" id="local-use-agent" class="btn soft sm">Use CLI agent</button>
+                </div>
+              </div>
+            </div>
+          </details>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <aside id="toast" class="toast" role="status" aria-live="polite" hidden>
+    <span id="toast-text"></span>
+    <button type="button" id="toast-close" class="icon-btn-sm" aria-label="Dismiss">×</button>
+  </aside>
+
+  <template id="tpl-model-card">
+    <button type="button" class="model-card">
+      <span class="model-art">
+        <svg class="model-placeholder" viewBox="0 0 100 94" aria-hidden="true">
+          <circle cx="50" cy="45" r="33" opacity=".14"/>
+          <path d="M16 97a34 31 0 0 1 68 0" fill="currentColor" opacity=".62"/>
+          <ellipse cx="50" cy="42" rx="19" ry="20" fill="currentColor"/>
+          <path d="M75 13q1 8 9 9-8 1-9 9-1-8-9-9 8-1 9-9Z" fill="currentColor"/>
+        </svg>
+        <img class="model-thumb" alt="" hidden>
+        <span class="model-badge" hidden>In use</span>
+        <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12 4 4 8-8"/></svg>
+      </span>
+      <strong class="model-name"></strong>
+      <small class="model-meta"></small>
+    </button>
+  </template>
+
+  <template id="tpl-voice-card">
+    <div class="voice-card">
+      <button type="button" class="voice-play" aria-label="Preview voice" title="Preview voice">
+        <svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 4 13 8-13 8Z"/></svg>
+        <svg class="icon-stop" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+      </button>
+      <div class="voice-info">
+        <div class="voice-title-row">
+          <strong class="voice-name"></strong>
+          <span class="voice-tag" hidden></span>
+        </div>
+        <small class="voice-detail"></small>
+      </div>
+      <div class="voice-actions">
+        <button type="button" class="btn secondary xs voice-use">Use</button>
+        <button type="button" class="btn ghost xs voice-del" hidden aria-label="Delete voice" title="Delete voice">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
+        </button>
+      </div>
+    </div>
+  </template>
+</body>
+</html>

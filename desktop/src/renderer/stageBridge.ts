@@ -15,8 +15,16 @@ import { frameEnd } from './stageLink';
 // Only a local welcome frame opts in. Preserve each hair layer's original
 // transparency and shading. The face, clothes and all imported models stay intact.
 async function styleHair(look: string | null) {
-  const color = look === 'luna' ? [98, 73, 178] : look === 'sage' ? [27, 103, 106]
-    : look === 'riley' ? [200, 75, 42] : null;
+  const palette: Record<string, [number, number, number]> = {
+    luna: [98, 73, 178],
+    sage: [27, 103, 106],
+    riley: [200, 75, 42],
+    amber: [216, 118, 52],
+    maomao: [38, 128, 92],
+    tohru: [219, 168, 56],
+    ryuko: [54, 46, 84],
+  };
+  const color = look ? (palette[look.toLowerCase()] ?? null) : null;
   if (!color) return;
   const element = document.getElementById('builtin-character');
   if (!element?.textContent) return;

@@ -1,23 +1,29 @@
 /**
  * The stage can only read its own origin. Give it a fresh local folder for
- * one selection, and resolve that folder with the signed-in Worker.
- * Public builder bundles and private single-file packages have separate
- * paths. No sign-in or request headers supplied by the page go to the network.
+ * one selection, and resolve that folder with the signed-in Worker or local
+ * files on disk. Public builder bundles, private single-file packages, and
+ * Local Mode disk packages/folders have separate paths. No sign-in or request
+ * headers supplied by the page go to the network.
  */
 import { randomUUID } from 'node:crypto';
+import { lstat, open, realpath } from 'node:fs/promises';
+import path from 'node:path';
 
-import {
-  AVATAR_PATTERN,
-  DEFAULT_AVATAR,
-  parsePro2dAvatar,
-  PRO2D_TIMEOUT_MS,
-  type Pro2dSender,
-  pro2dRequests,
-  sendPro2d,
-} from '../../shared/index.ts';
 import { AVATAR_LIMITS, isUploadSlug, type AvatarEntry } from '../../../engine/core/contract/avatars.ts';
+import { PRO2D_TIMEOUT_MS, withTimeout } from '../../../engine/lib/pro2dTimeout.ts';
 import { STAGE_ORIGIN } from '../lib/appPages';
-import { WORKER_URL } from './config';
+
+const DEFAULT_AVATAR = 'alya';
+const AVATAR_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+const DEFAULT_WORKER_URL = 'https://heysimp-worker.anthony-6be.workers.dev';
+
+function workerUrl(): string {
+  return ((process.env.HEYSIMP_WORKER_URL ?? '').trim() || DEFAULT_WORKER_URL).replace(/\/+$/, '');
+}
+
+interface Pro2dSender {
+  pro2d: (method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown, signal?: AbortSignal) => Promise<unknown>;
+}
 
 interface Selection {
   local: string;
@@ -27,23 +33,49 @@ interface Selection {
   folder: string | null;
 }
 
-const missing = () => new Response('Not found', { status: 404 });
-
-/** Only the version the Worker says this person may use, on this Worker. */
-async function bundleFolder({ worker, slug, stop }: Selection): Promise<string | null> {
-  if (!AVATAR_PATTERN.test(slug)) return null;
-  const raw = await sendPro2d(worker, pro2dRequests.getAvatar(slug), stop.signal);
-  const bundle = parsePro2dAvatar(raw);
-  if (bundle?.slug !== slug || !AVATAR_PATTERN.test(bundle.assetHash)) return null;
-  const folder = '/v1/pro2d/bundles/' + slug + '/' + bundle.assetHash + '/';
-  return bundle.modelPath === folder + 'model.json' ? WORKER_URL + folder : null;
-}
-
 interface PrivateAsset {
   local: string;
   model: AvatarEntry;
   access: (model: AvatarEntry, signal: AbortSignal) => Promise<{ url: string; grant: string }>;
   stop: AbortController;
+}
+
+interface LocalPackageAsset {
+  local: string;
+  filePath: string;
+  stop: AbortController;
+}
+
+interface LocalFolderAsset {
+  local: string;
+  dirPath: string;
+  stop: AbortController;
+}
+
+const missing = () => new Response('Not found', { status: 404 });
+
+function parsePro2dBundle(raw: unknown): { slug: string; assetHash: string; modelPath: string } | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const slug = typeof rec.slug === 'string' ? rec.slug : '';
+  const assetHash = typeof rec.asset_hash === 'string' ? rec.asset_hash : '';
+  const modelPath = typeof rec.model_path === 'string' ? rec.model_path : '';
+  if (!slug || !assetHash || !modelPath) return null;
+  return { slug, assetHash, modelPath };
+}
+
+/** Only the version the Worker says this person may use, on this Worker. */
+async function bundleFolder({ worker, slug, stop }: Selection): Promise<string | null> {
+  if (!AVATAR_PATTERN.test(slug)) return null;
+  const raw = await withTimeout(
+    (signal) => worker.pro2d('GET', `/v1/pro2d/avatars/${encodeURIComponent(slug)}/versions`, undefined, signal),
+    PRO2D_TIMEOUT_MS,
+    stop.signal,
+  );
+  const bundle = parsePro2dBundle(raw);
+  if (bundle?.slug !== slug || !AVATAR_PATTERN.test(bundle.assetHash)) return null;
+  const folder = '/v1/pro2d/bundles/' + slug + '/' + bundle.assetHash + '/';
+  return bundle.modelPath === folder + 'model.json' ? workerUrl() + folder : null;
 }
 
 async function packageBytes(response: Response, expected: number): Promise<Uint8Array<ArrayBuffer> | null> {
@@ -58,18 +90,44 @@ async function packageBytes(response: Response, expected: number): Promise<Uint8
     for (;;) {
       const chunk = await reader.read();
       if (chunk.done) return received === expected ? bytes : null;
-      if (chunk.value.length + received > expected) return null;
-      bytes.set(chunk.value, received);
-      received += chunk.value.length;
+      const value = chunk.value as Uint8Array;
+      if (value.length + received > expected) return null;
+      bytes.set(value, received);
+      received += value.length;
     }
   } finally {
     await reader.cancel();
   }
 }
 
+function isInsideRoot(root: string, candidate: string): boolean {
+  const rel = path.relative(root, candidate);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+async function readLocalBoundedFile(filePath: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (signal.aborted) return null;
+  const linkInfo = await lstat(filePath);
+  if (!linkInfo.isFile() || linkInfo.size < 1 || linkInfo.size > AVATAR_LIMITS.bytes) return null;
+  const handle = await open(filePath, 'r');
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size < 1 || info.size > AVATAR_LIMITS.bytes) return null;
+    const raw = await handle.readFile({ signal });
+    if (signal.aborted || raw.byteLength < 1 || raw.byteLength > AVATAR_LIMITS.bytes || raw.byteLength !== info.size) {
+      return null;
+    }
+    return new Uint8Array(raw);
+  } finally {
+    await handle.close();
+  }
+}
+
 export class AvatarAssets {
   private upload: PrivateAsset | null = null;
   private active: Selection | null = null;
+  private localPackage: LocalPackageAsset | null = null;
+  private localFolder: LocalFolderAsset | null = null;
 
   constructor(private readonly fetchFile: (url: string, init: RequestInit) => Promise<Response> = fetch) {}
 
@@ -88,6 +146,28 @@ export class AvatarAssets {
     return local + 'model.json';
   }
 
+  /** Serve a public starter bundle via unauthenticated GETs (null for built-in Alya). */
+  selectPublicStarter(slug: string): string | null {
+    this.clear();
+    if (slug === DEFAULT_AVATAR) return null;
+    if (!AVATAR_PATTERN.test(slug) || isUploadSlug(slug)) {
+      return STAGE_ORIGIN + '/avatar/' + randomUUID() + '/missing';
+    }
+    const local = STAGE_ORIGIN + '/avatar/' + randomUUID() + '/';
+    const worker: Pro2dSender = {
+      pro2d: async (method, requestPath, _body, signal) => {
+        if (method !== 'GET' || !requestPath.startsWith('/v1/pro2d/')) throw new Error('Invalid starter lookup');
+        const response = await this.fetchFile(workerUrl() + requestPath, {
+          signal, redirect: 'error', credentials: 'omit',
+        });
+        if (!response.ok) throw new Error('Starter lookup failed');
+        return response.json();
+      },
+    };
+    this.active = { local, worker, slug, stop: new AbortController(), folder: null };
+    return local + 'model.json';
+  }
+
   selectUpload(model: AvatarEntry, access: PrivateAsset['access']): string {
     this.clear();
     if (!isUploadSlug(model.slug) || model.source !== 'uploaded') throw new Error('Invalid upload');
@@ -96,8 +176,35 @@ export class AvatarAssets {
     return local;
   }
 
+  /** Serve a single local `.vrm` or `.zip` file from disk under an opaque stage package URL. */
+  selectLocalPackage(filePath: string, _format?: 'vrm' | 'pro2d' | 'zip'): string {
+    this.clear();
+    if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0') || !/\.(vrm|zip)$/i.test(filePath)) {
+      throw new Error('Invalid local package path');
+    }
+    const local = STAGE_ORIGIN + '/avatar/' + randomUUID() + '/package';
+    this.localPackage = { local, filePath: path.resolve(filePath), stop: new AbortController() };
+    return local;
+  }
+
+  /** Serve an extracted local Pro2D folder (model.json and layers png/webp files) from disk. */
+  selectLocalFolder(dirPath: string): string {
+    this.clear();
+    if (typeof dirPath !== 'string' || !dirPath.trim() || dirPath.includes('\0')) {
+      throw new Error('Invalid local avatar folder');
+    }
+    const local = STAGE_ORIGIN + '/avatar/' + randomUUID() + '/';
+    this.localFolder = { local, dirPath: path.resolve(dirPath), stop: new AbortController() };
+    return local + 'model.json';
+  }
+
   owns(url: string): boolean {
-    return this.upload?.local === url || !!(this.active && url.startsWith(this.active.local));
+    return (
+      this.upload?.local === url ||
+      this.localPackage?.local === url ||
+      !!(this.active && url.startsWith(this.active.local)) ||
+      !!(this.localFolder && url.startsWith(this.localFolder.local))
+    );
   }
 
   clear(): void {
@@ -105,6 +212,10 @@ export class AvatarAssets {
     this.upload = null;
     this.active?.stop.abort();
     this.active = null;
+    this.localPackage?.stop.abort();
+    this.localPackage = null;
+    this.localFolder?.stop.abort();
+    this.localFolder = null;
   }
 
   async serve(request: Request): Promise<Response> {
@@ -113,10 +224,11 @@ export class AvatarAssets {
       try {
         const signal = AbortSignal.any([request.signal, upload.stop.signal, AbortSignal.timeout(60_000)]);
         const { url, grant } = await upload.access(upload.model, signal);
-        if (signal.aborted || this.upload !== upload || url !== WORKER_URL + '/v1/avatars/content') return missing();
-        const response = await this.fetchFile(url, {
+        if (signal.aborted || this.upload !== upload || url !== workerUrl() + '/v1/avatars/content') return missing();
+        const init: RequestInit & { cache?: 'no-store' } = {
           signal, credentials: 'omit', redirect: 'error', cache: 'no-store', headers: { 'X-Avatar-Grant': grant },
-        });
+        };
+        const response = await this.fetchFile(url, init);
         const bytes = await packageBytes(response, upload.model.size);
         if (!bytes || signal.aborted || this.upload !== upload) return missing();
         return new Response(bytes, { headers: {
@@ -127,17 +239,68 @@ export class AvatarAssets {
         } });
       } catch { return missing(); }
     }
+
+    const pkg = this.localPackage;
+    if (pkg && request.method === 'GET' && request.url === pkg.local) {
+      try {
+        const signal = AbortSignal.any([request.signal, pkg.stop.signal, AbortSignal.timeout(60_000)]);
+        const bytes = await readLocalBoundedFile(pkg.filePath, signal);
+        if (!bytes || signal.aborted || this.localPackage !== pkg) return missing();
+        return new Response(bytes, { headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(bytes.byteLength),
+          'Cache-Control': 'private, no-store',
+          'X-Content-Type-Options': 'nosniff',
+        } });
+      } catch { return missing(); }
+    }
+
+    const localFolder = this.localFolder;
+    if (localFolder && request.method === 'GET' && request.url.startsWith(localFolder.local)) {
+      try {
+        const file = request.url.slice(localFolder.local.length).split(/[?#]/, 1)[0] ?? '';
+        const parts = file.split('/').map(decodeURIComponent);
+        if (
+          !file ||
+          parts.join('/').length > 200 ||
+          parts.some((part) => !part || part === '.' || part === '..' || part.startsWith('.') || /[\/\\\u0000-\u001f\u007f:]/.test(part))
+        ) {
+          return missing();
+        }
+        const model = file === 'model.json';
+        const last = parts.at(-1) ?? '';
+        const image = parts[0] === 'layers' ? /\.(png|webp)$/i.exec(last) : null;
+        if (!model && !image) return missing();
+        const candidate = path.resolve(localFolder.dirPath, ...parts);
+        if (!isInsideRoot(localFolder.dirPath, candidate)) return missing();
+        const signal = AbortSignal.any([request.signal, localFolder.stop.signal, AbortSignal.timeout(PRO2D_TIMEOUT_MS)]);
+        const [realRoot, realFile] = await Promise.all([realpath(localFolder.dirPath), realpath(candidate)]);
+        if (!isInsideRoot(realRoot, realFile)) return missing();
+        const bytes = await readLocalBoundedFile(candidate, signal);
+        if (!bytes || signal.aborted || this.localFolder !== localFolder) return missing();
+        const ext = image?.[1]?.toLowerCase();
+        const type = ext ? 'image/' + ext : 'application/json';
+        return new Response(bytes, { headers: {
+          'Content-Type': type,
+          'Content-Length': String(bytes.byteLength),
+          'Cache-Control': 'private, no-store',
+          'X-Content-Type-Options': 'nosniff',
+        } });
+      } catch { return missing(); }
+    }
+
     const active = this.active;
     if (!active || request.method !== 'GET' || !request.url.startsWith(active.local)) return missing();
     // Pro2D appends ?v=<hash> to images. The version is already in the
     // folder. Multi-view textures live in subfolders below layers/.
     try {
-      const file = request.url.slice(active.local.length).split(/[?#]/, 1)[0];
+      const file = request.url.slice(active.local.length).split(/[?#]/, 1)[0] ?? '';
       const parts = file.split('/').map(decodeURIComponent);
-      if (parts.join('/').length > 200 || parts.some((part) =>
+      if (!file || parts.join('/').length > 200 || parts.some((part) =>
         !part || part.startsWith('.') || /[\/\\\u0000-\u001f\u007f]/.test(part))) return missing();
       const model = file === 'model.json';
-      const image = parts[0] === 'layers' && /\.(png|webp)$/i.exec(parts.at(-1)!);
+      const last = parts.at(-1) ?? '';
+      const image = parts[0] === 'layers' ? /\.(png|webp)$/i.exec(last) : null;
       if (!model && !image) return missing();
       // Every retry of the model gets a fresh lookup. All its textures use
       // the same version without another lookup per layer.
@@ -145,7 +308,8 @@ export class AvatarAssets {
       if (!active.folder || active !== this.active) return missing();
       const signal = AbortSignal.any([active.stop.signal, request.signal, AbortSignal.timeout(PRO2D_TIMEOUT_MS)]);
       const response = await this.fetchFile(active.folder + file, { signal, redirect: 'error', credentials: 'omit' });
-      const type = image ? 'image/' + image[1].toLowerCase() : 'application/json';
+      const ext = image?.[1]?.toLowerCase();
+      const type = ext ? 'image/' + ext : 'application/json';
       if (!response.ok || response.headers.get('Content-Type')?.split(';')[0] !== type) {
         await response.body?.cancel();
         return missing();

@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  BACKEND_COMPARISON,
+  classifyHardware,
+  DEFAULT_LOCAL_LLM_BACKEND,
+  HARDWARE_TIERS,
+  selectLlamaCppAsset,
+  splitSpeakableSentences,
+  tierSpec,
+} from '../src/lib/hardware';
+
+test('hardware catalog exposes all 4 GPU tiers and llama_server default backend comparison', () => {
+  assert.deepEqual(
+    HARDWARE_TIERS.map((t) => t.id),
+    ['no_gpu', 'weak_gpu', 'moderate_gpu', 'strong_gpu'],
+  );
+  assert.equal(DEFAULT_LOCAL_LLM_BACKEND, 'llama_server');
+  assert.deepEqual(BACKEND_COMPARISON.map((b) => b.id), ['llama_server', 'ollama']);
+  assert.equal(tierSpec('moderate_gpu').primary.supportsVision, true);
+});
+
+test('selectLlamaCppAsset picks matching Windows, macOS, and Linux prebuilt release archives', () => {
+  const assets = [
+    { name: 'llama-b5500-bin-win-cpu-x64.zip', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b5500/llama-b5500-bin-win-cpu-x64.zip' },
+    { name: 'llama-b5500-bin-win-vulkan-x64.zip', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b5500/llama-b5500-bin-win-vulkan-x64.zip' },
+    { name: 'llama-b5500-bin-macos-arm64.tar.gz', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b5500/llama-b5500-bin-macos-arm64.tar.gz' },
+    { name: 'llama-b5500-bin-ubuntu-x64.tar.gz', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b5500/llama-b5500-bin-ubuntu-x64.tar.gz' },
+    { name: 'llama-b5500-bin-ubuntu-vulkan-x64.tar.gz', browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b5500/llama-b5500-bin-ubuntu-vulkan-x64.tar.gz' },
+  ];
+
+  assert.equal(selectLlamaCppAsset(assets, { platform: 'win32', arch: 'x64', preferGpu: true })?.name, 'llama-b5500-bin-win-vulkan-x64.zip');
+  assert.equal(selectLlamaCppAsset(assets, { platform: 'win32', arch: 'x64', preferGpu: false })?.name, 'llama-b5500-bin-win-cpu-x64.zip');
+  assert.equal(selectLlamaCppAsset(assets, { platform: 'darwin', arch: 'arm64', preferGpu: true })?.name, 'llama-b5500-bin-macos-arm64.tar.gz');
+  assert.equal(selectLlamaCppAsset(assets, { platform: 'linux', arch: 'x64', preferGpu: true })?.name, 'llama-b5500-bin-ubuntu-vulkan-x64.tar.gz');
+  assert.equal(selectLlamaCppAsset(assets, { platform: 'linux', arch: 'x64', preferGpu: false })?.name, 'llama-b5500-bin-ubuntu-x64.tar.gz');
+});
+
+test('classifyHardware routes CPU-only, weak GPU, moderate GPU, strong GPU, and Apple Silicon accurately', () => {
+  const cpuOnly = classifyHardware({
+    platform: 'win32', arch: 'x64', cpuModel: 'Intel i5-12400', cpuCores: 12,
+    ramGb: 16, gpuName: 'Intel UHD Graphics 730', vramGb: 0.5, freeDiskGb: 100,
+  });
+  assert.equal(cpuOnly.recommendedTier, 'no_gpu');
+  assert.equal(cpuOnly.gpuVendor, 'intel');
+
+  const weakGpu = classifyHardware({
+    platform: 'win32', arch: 'x64', cpuModel: 'Ryzen 5 3600', cpuCores: 12,
+    ramGb: 16, gpuName: 'NVIDIA GeForce GTX 1650', vramGb: 4, freeDiskGb: 100,
+  });
+  assert.equal(weakGpu.recommendedTier, 'weak_gpu');
+  assert.equal(weakGpu.gpuVendor, 'nvidia');
+
+  const midGpu = classifyHardware({
+    platform: 'win32', arch: 'x64', cpuModel: 'Ryzen 7 5800X', cpuCores: 16,
+    ramGb: 32, gpuName: 'NVIDIA GeForce RTX 4060', vramGb: 8, freeDiskGb: 200,
+  });
+  assert.equal(midGpu.recommendedTier, 'moderate_gpu');
+
+  const strongGpu = classifyHardware({
+    platform: 'win32', arch: 'x64', cpuModel: 'Core i9-14900K', cpuCores: 24,
+    ramGb: 64, gpuName: 'NVIDIA GeForce RTX 4090', vramGb: 24, freeDiskGb: 500,
+  });
+  assert.equal(strongGpu.recommendedTier, 'strong_gpu');
+
+  const mac16 = classifyHardware({
+    platform: 'darwin', arch: 'arm64', cpuModel: 'Apple M3 Pro', cpuCores: 12,
+    ramGb: 16, gpuName: 'Apple M3 Pro', vramGb: 0, freeDiskGb: 200,
+  });
+  assert.equal(mac16.unifiedMemory, true);
+  assert.equal(mac16.recommendedTier, 'moderate_gpu');
+
+  const mac32 = classifyHardware({
+    platform: 'darwin', arch: 'arm64', cpuModel: 'Apple M4 Max', cpuCores: 16,
+    ramGb: 36, gpuName: 'Apple M4 Max', vramGb: 0, freeDiskGb: 400,
+  });
+  assert.equal(mac32.recommendedTier, 'strong_gpu');
+});
+
+test('splitSpeakableSentences emits streaming clauses cleanly without breaking abbreviations', () => {
+  const step1 = splitSpeakableSentences('Hey there! Dr. Smith called earlier today. Wait', false);
+  assert.deepEqual(step1.sentences, ['Hey there! Dr. Smith called earlier today.']);
+  assert.equal(step1.remainder, 'Wait');
+
+  const step2 = splitSpeakableSentences(`${step1.remainder} a second, let me check.`, true);
+  assert.deepEqual(step2.sentences, ['Wait a second, let me check.']);
+  assert.equal(step2.remainder, '');
+});

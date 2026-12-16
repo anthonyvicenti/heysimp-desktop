@@ -65,9 +65,9 @@ const dockType = element<HTMLButtonElement>('dock-type');
 const dockLive = element<HTMLButtonElement>('dock-live');
 const dockMute = element<HTMLButtonElement>('dock-mute');
 const dockAppearance = element<HTMLButtonElement>('dock-appearance');
-const dockListen = element<HTMLButtonElement>('dock-listen');
+const dockListen = document.getElementById('dock-listen') as HTMLButtonElement | null;
 const dockLook = element<HTMLButtonElement>('dock-look');
-const dockModules = element<HTMLButtonElement>('dock-modules');
+const dockModules = document.getElementById('dock-modules') as HTMLButtonElement | null;
 const moduleHud = element<HTMLDivElement>('module-hud');
 const moduleTitle = element<HTMLSpanElement>('module-title');
 const moduleMode = element<HTMLButtonElement>('module-mode');
@@ -81,7 +81,7 @@ const moduleNotesToggle = element<HTMLButtonElement>('module-notes-toggle');
 const moduleNotes = element<HTMLUListElement>('module-notes');
 const listenBadge = element<HTMLButtonElement>('listen-badge');
 const watchBadge = element<HTMLButtonElement>('watch-badge');
-const dockHide = element<HTMLButtonElement>('dock-hide');
+const dockHide = document.getElementById('dock-hide') as HTMLButtonElement | null;
 const voicesEl = element<HTMLDivElement>('voices');
 const voicesList = element<HTMLOListElement>('voices-list');
 const voicesEmpty = element<HTMLParagraphElement>('voices-empty');
@@ -667,24 +667,24 @@ input.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') desk.talk(false);
 });
 
-dockType.addEventListener('click', () => (signedIn ? desk.talk(talkBar.hidden) : desk.signIn()));
+dockType.addEventListener('click', () => (signedIn ? desk.talk(talkBar.hidden) : desk.openSettings('engine')));
 dockLive.addEventListener('click', () => desk.live('toggle'));
 dockMute.addEventListener('click', () => desk.toggleVoice());
-dockAppearance.addEventListener('click', () => desk.appearance());
+dockAppearance.addEventListener('click', () => desk.openSettings());
 grab.addEventListener('contextmenu', (event) => {
   event.preventDefault();
-  desk.appearance();
+  desk.openSettings();
 });
-dockListen.addEventListener('click', () => desk.listen());
+dockListen?.addEventListener('click', () => desk.listen());
 dockLook.addEventListener('click', () => desk.lookMenu());
-dockModules.addEventListener('click', () => desk.openModules());
+dockModules?.addEventListener('click', () => desk.openSettings('modules'));
 
 const MODE_ORDER: readonly ('active' | 'company' | 'quiet' | 'review')[] = ['active', 'company', 'quiet', 'review'];
 const ROUTINE_NOTICE_RE = /^(.+ connected\. Press Stop to disconnect\.|Agent is checking for work\.)$/i;
 function drawModuleHud(mod: ModuleOverlayView | null): void {
   activeModule = mod;
   moduleHud.hidden = !mod;
-  dockModules.classList.toggle('watching', Boolean(mod));
+  dockModules?.classList.toggle('watching', Boolean(mod));
   input.placeholder = mod ? `Focus Mode · Ask about ${mod.title}…` : 'Say something…';
   if (!mod) {
     moduleNotesOpen = false;
@@ -778,7 +778,7 @@ voicesStop.addEventListener('click', () => {
 notice.addEventListener('click', () => {
   if (notice.classList.contains('clickable')) desk.openNotes();
 });
-dockHide.addEventListener('click', () => desk.hide());
+dockHide?.addEventListener('click', () => desk.hide());
 
 let press: { pointer: number; x: number; y: number; moved: boolean } | null = null;
 grab.addEventListener('pointerdown', (event) => {
@@ -865,7 +865,7 @@ desk.onEvent((event) => {
       if (on && listenBadge.hidden) captions.clear('text');
       listenBadge.hidden = !on;
       if (!on) voicesPanel.close();
-      dockListen.classList.toggle('listening', on);
+      dockListen?.classList.toggle('listening', on);
       callTalking = on && event.hearing !== '';
       listenBadge.classList.toggle('hearing', callTalking);
       refreshPose();

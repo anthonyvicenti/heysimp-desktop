@@ -1,0 +1,1579 @@
+/**
+ * Main-process controller for the ONE unified Settings modal (`settings.html`).
+ *
+ * Powers all 5 tabs (Personality, Look & Models, Voice, Modules, AI Engine),
+ * live HeySimp <-> Local mode switching, inline Sign-In, the pinned Character
+ * Strip, Pro2D photo-to-model submission + tweaks, HeySimp voice picking &
+ * cloning, built-in Pocket TTS voice cloning, embedded Modules control, and
+ * 4-tier hardware-aware Local LLM setup (Ollama + llama-server).
+ */
+import { randomUUID } from 'node:crypto';
+import { openAsBlob } from 'node:fs';
+import { open, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+import { presetById } from '../../../engine/core/characters/presets.ts';
+import {
+  addPreset,
+  cloneVoice as cloneAccountVoice,
+  createCharacter as createAccountCharacter,
+  previewVoice as previewAccountVoice,
+  setAvatar,
+  updateCharacter as updateAccountCharacter,
+} from '../../../engine/core/characters/service.ts';
+import { describeVoice, ownVoice, STOCK_VOICES } from '../../../engine/core/characters/voices.ts';
+import { CHAT_MODELS, DEFAULT_CHAT_MODEL, DEFAULT_WRITER_MODEL, modelFor } from '../../../engine/core/chatModels.ts';
+import { AVATAR_FORMATS, AVATAR_LIMITS, type AvatarDetail, type AvatarEntry, type AvatarFormat } from '../../../engine/core/contract/avatars.ts';
+import { MAX_CHARACTER_NAME_CHARS, MAX_SHEET_CHARS } from '../../../engine/core/limits.ts';
+import { ask } from '../../../engine/core/worker/ask.ts';
+import type { ClonedVoice } from '../../../engine/core/worker/client.ts';
+import {
+  availableEntry,
+  checkModelFile,
+  ModelProblem,
+  modelProblem,
+  type AvatarFile,
+  type AvatarLibrary,
+} from '../../../engine/lib/avatarLibrary.ts';
+import { characterListFrom, presetIdOf } from '../../../engine/lib/fromCore.ts';
+import {
+  buildToShow,
+  jobLine,
+  jobStatusWord,
+  NEW_AVATAR_NAME_MAX,
+  parsePro2dJob,
+  parsePro2dJobList,
+  PRO2D_POLL_MS,
+  pro2dUploadWordsFor,
+  pro2dWordsFor,
+  type Pro2dJob,
+} from '../../../engine/lib/pro2d.ts';
+import { pro2dRequests, sendPro2d } from '../../../engine/lib/pro2dRequests.ts';
+import { toBase64, type Character, type Core } from '../../shared/index.ts';
+import type { Appearance } from '../lib/appearance';
+import {
+  HARDWARE_TIERS,
+  isHardwareTierId,
+  tierSpec,
+  type HardwareProfile,
+  type HardwareTierId,
+  type LocalLlmBackend,
+} from '../lib/hardware';
+import type { ModelView } from '../lib/ipc';
+import { STARTER_BODIES } from '../lib/localStore';
+import type { SelectionView } from '../lib/models';
+import type { ProviderUpdate } from '../lib/providers';
+import type {
+  AppMode,
+  CharacterSummary,
+  LookModelItem,
+  ModulesState,
+  PersonalityState,
+  Pro2dJobSummary,
+  SettingsAction,
+  SettingsActionResult,
+  SettingsSnapshot,
+  SettingsTab,
+  SignInState,
+  VoiceOption,
+} from '../lib/settingsModal';
+import { blankDraft, LIMITS, LOCAL_BUDGET, readDraft, renderPersona, shareable, type StudioDraft } from '../lib/studio';
+import { AvatarAssets } from './avatarAssets';
+import { desktopCatalog, desktopTuning } from './avatarCatalog';
+import { exportCard, MAX_CARD_BYTES, readCard } from './characterCards';
+import type { Connections } from './connections';
+import type { LocalCompanion } from './localCompanion';
+import type { LocalLlm } from './localLlm';
+import type { ModelCleanup } from './modelCleanup';
+import type { PocketTts } from './pocketTts';
+
+export interface ModulesBridgePort {
+  snapshot(): Omit<ModulesState, 'available'>;
+  open(): void;
+  startModule(installationId: string, replay?: boolean): Promise<Omit<ModulesState, 'available'>>;
+  stopModule(): Promise<Omit<ModulesState, 'available'>>;
+  installStarter(starterId: string): Promise<Omit<ModulesState, 'available'>>;
+  installFile(): Promise<Omit<ModulesState, 'available'>>;
+  installGithub(repo: string): Promise<Omit<ModulesState, 'available'>>;
+  removeModule(installationId: string): Promise<Omit<ModulesState, 'available'>>;
+}
+
+export interface SettingsHubDeps {
+  getMode(): AppMode;
+  isFirstRun(): boolean;
+  setMode(mode: AppMode): Promise<void>;
+  getSignIn(): SignInState;
+  signInGoogle(): Promise<void>;
+  signInPassword(email: string, password: string): Promise<void>;
+  signInCancel(): void;
+  signOut(): Promise<void>;
+  getAppearance(): Appearance;
+  setAppearance(next: Appearance): void;
+  getVoiceEnabled(): boolean;
+  setVoiceEnabled(enabled: boolean): void;
+  // Cloud account hooks (null when not signed in)
+  accountCore(): Core | null;
+  accountLibrary(): AvatarLibrary | null;
+  accountCharacterId(): string | null;
+  accountChooseCharacter(id: string): Promise<void>;
+  accountEditedCharacter(row: Character): void;
+  accountRefreshModel(): Promise<void>;
+  accountAppliedModel?(character: Character, detail: AvatarDetail, tuning?: ModelView['tuning']): void;
+  accountCleanup(): ModelCleanup | null;
+  // Local mode hooks
+  localCompanion(): LocalCompanion;
+  pocketTts(): PocketTts;
+  localLlm(): LocalLlm;
+  probeHardware(): Promise<HardwareProfile>;
+  getLocalLlmConfig(): {
+    backend: LocalLlmBackend | 'compatible' | 'agent';
+    tier: HardwareTierId;
+    model: string;
+    ollamaUrl: string;
+    gameFriendlySleep: boolean;
+  };
+  saveLocalLlmConfig(patch: Partial<{
+    backend: LocalLlmBackend | 'compatible' | 'agent';
+    tier: HardwareTierId;
+    model: string;
+    ollamaUrl: string;
+    gameFriendlySleep: boolean;
+  }>): void;
+  connections(): Connections;
+  systemVoices(): Promise<string[]>;
+  // Modules hook (may be lazily created)
+  modules(): ModulesBridgePort | null;
+  // Native pickers & dialogs
+  pickModelFile(): Promise<string | null>;
+  pickPhotoFile(): Promise<string | null>;
+  pickAudioFile(): Promise<string | null>;
+  pickCardFile(): Promise<string | null>;
+  pickCardExport(): Promise<string | null>;
+  confirmDeleteModel(name: string, wearers: string[]): Promise<boolean>;
+  // Notifications & lifecycle
+  push(snapshot: SettingsSnapshot): void;
+  close(): void;
+}
+
+const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
+const MAX_VOICE_BYTES = 10 * 1024 * 1024;
+
+function errorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) return err.message.trim();
+  return fallback;
+}
+
+function mimeForImage(filePath: string): string | null {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.png') return 'image/png';
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.webp') return 'image/webp';
+  return null;
+}
+
+function summarizeJob(job: Pro2dJob): Pro2dJobSummary {
+  return {
+    jobId: job.jobId,
+    jobType: job.jobType,
+    slug: job.slug,
+    name: job.name || job.slug || 'New model',
+    status: job.status,
+    progressPct: Math.max(0, Math.min(100, Math.round(job.progressPct))),
+    line: jobLine(job),
+    statusWord: jobStatusWord(job),
+    question: job.question ? { text: job.question.text, options: [...job.question.options] } : null,
+  };
+}
+
+function draftFromAccountRow(row: Character): StudioDraft {
+  if (row.sheet) return blankDraft(row.name, row.sheet);
+  return {
+    ...blankDraft(row.name, row.personality),
+    description: row.backstory,
+    style: row.speakingStyle,
+  };
+}
+
+function draftFromLocalRecord(record: LocalCompanion['activeCharacter']): StudioDraft {
+  if (record.studio) return structuredClone(record.studio);
+  return {
+    ...blankDraft(record.name, record.personality),
+    description: record.backstory,
+    style: record.speakingStyle,
+  };
+}
+
+export class SettingsHub {
+  readonly previewAssets = new AvatarAssets();
+  private tab: SettingsTab = 'personality';
+  private notice = '';
+  private error = '';
+  private formats: AvatarFormat[] = [...AVATAR_FORMATS];
+  private accountCharacters: CharacterSummary[] = [];
+  private accountActiveRow: Character | null = null;
+  private accountChatModel = DEFAULT_CHAT_MODEL;
+  private accountSpending: { spentUsd: number; capUsd: number | null; day: string } | null = null;
+  private accountClonedVoices: ClonedVoice[] = [];
+  private accountCatalog: AvatarEntry[] = [];
+  private accountImports: AvatarFormat[] = [];
+  private pro2dJobs: Pro2dJob[] = [];
+  private pro2dPoll: ReturnType<typeof setInterval> | null = null;
+  private preview: SelectionView | null = null;
+  private pickedUpload?: AvatarFile & { requestId: string };
+  private uploadDraftId = '';
+  private uploadPhase = '';
+  private hardware: HardwareProfile | null = null;
+  private cachedSystemVoices: string[] = [];
+  private closed = false;
+  private readonly abort = new AbortController();
+
+  constructor(private readonly deps: SettingsHubDeps) {}
+
+  setTab(tab: SettingsTab): void {
+    this.tab = tab;
+    this.notice = '';
+    this.error = '';
+    this.emit();
+  }
+
+  private emit(): void {
+    if (!this.closed) this.deps.push(this.buildSnapshot());
+  }
+
+  private ensurePro2dPolling(): void {
+    const hasInFlight = this.pro2dJobs.some((j) => j.status === 'queued' || j.status === 'running' || j.status === 'needs_input');
+    if (hasInFlight && !this.pro2dPoll) {
+      this.pro2dPoll = setInterval(() => {
+        if (this.closed || this.deps.getMode() !== 'heysimp') {
+          this.stopPro2dPolling();
+          return;
+        }
+        void this.refreshPro2dJobs().then(() => this.emit()).catch(() => undefined);
+      }, PRO2D_POLL_MS);
+      this.pro2dPoll.unref?.();
+    } else if (!hasInFlight && this.pro2dPoll) {
+      this.stopPro2dPolling();
+    }
+  }
+
+  private stopPro2dPolling(): void {
+    if (this.pro2dPoll) {
+      clearInterval(this.pro2dPoll);
+      this.pro2dPoll = null;
+    }
+  }
+
+  private async refreshHardware(): Promise<void> {
+    if (this.hardware) return;
+    try {
+      this.hardware = await this.deps.probeHardware();
+      // If no tier saved yet, align with detected tier.
+      const cfg = this.deps.getLocalLlmConfig();
+      if (!cfg.model && cfg.tier !== this.hardware.recommendedTier) {
+        this.deps.saveLocalLlmConfig({ tier: this.hardware.recommendedTier });
+      }
+    } catch {
+      // Non-fatal.
+    }
+  }
+
+  private async refreshPro2dJobs(): Promise<void> {
+    const core = this.deps.accountCore();
+    if (!core) {
+      this.pro2dJobs = [];
+      this.stopPro2dPolling();
+      return;
+    }
+    try {
+      const raw = await sendPro2d(core.worker, pro2dRequests.listJobs(), this.abort.signal);
+      const parsed = parsePro2dJobList(raw);
+      if (parsed) {
+        const hadInFlight = this.pro2dJobs.some((j) => j.status === 'queued' || j.status === 'running');
+        this.pro2dJobs = parsed;
+        const nowReady = hadInFlight && parsed.some((j) => j.status === 'ready');
+        if (nowReady) await this.refreshAccountCatalog();
+      }
+    } catch {
+      // Keep last known job list.
+    }
+    this.ensurePro2dPolling();
+  }
+
+  private async refreshAccountCatalog(): Promise<void> {
+    const core = this.deps.accountCore();
+    const lib = this.deps.accountLibrary();
+    if (!core || !lib) {
+      this.accountCatalog = [];
+      this.accountImports = [];
+      return;
+    }
+    try {
+      const cat = await desktopCatalog(core, lib, this.abort.signal);
+      this.accountCatalog = cat.models.map((m) => availableEntry(m, this.formats));
+      this.accountImports = cat.imports.filter((f) => this.formats.includes(f));
+    } catch {
+      // Keep previous catalog.
+    }
+  }
+
+  async refreshAll(): Promise<void> {
+    const mode = this.deps.getMode();
+    if (mode === 'local') {
+      await this.refreshHardware();
+      const cfg = this.deps.getLocalLlmConfig();
+      await this.deps.localLlm().checkOllama(cfg.ollamaUrl, this.abort.signal).catch(() => undefined);
+      this.cachedSystemVoices = await this.deps.systemVoices().catch(() => []);
+      return;
+    }
+    const core = this.deps.accountCore();
+    if (!core) return;
+    const activeId = this.deps.accountCharacterId();
+    const [listed, archived, profile, voices, spending] = await Promise.all([
+      core.store.listCharacters().catch(() => [] as Character[]),
+      core.store.listCharacters({ archived: true }).catch(() => [] as Character[]),
+      core.store.getProfile().catch(() => null),
+      core.worker.listVoices(this.abort.signal).catch(() => [] as ClonedVoice[]),
+      core.worker.spending(this.abort.signal).catch(() => null),
+    ]);
+    const roster = characterListFrom(listed, archived).characters;
+    const byId = new Map(listed.map((c) => [c.id, c]));
+    this.accountCharacters = roster.map((entry) => {
+      const row = byId.get(entry.id);
+      const presetSlug = presetIdOf(entry.id);
+      const preset = presetSlug ? presetById(presetSlug) : undefined;
+      return {
+        id: entry.id,
+        name: entry.name,
+        avatar: row?.avatar ?? preset?.avatar ?? 'alya',
+        voice: row?.voice ?? preset?.voice ?? STOCK_VOICES[0]!.id,
+        preset: row?.preset ?? presetSlug ?? null,
+        tagline: row?.tagline ?? preset?.tagline ?? '',
+        active: entry.id === activeId,
+        archived: false,
+      };
+    });
+    this.accountActiveRow = (activeId ? byId.get(activeId) : null) ?? listed[0] ?? null;
+    this.accountChatModel = modelFor(profile?.chatModel) || DEFAULT_CHAT_MODEL;
+    this.accountClonedVoices = voices;
+    this.accountSpending = spending ? { spentUsd: spending.spentUsd, capUsd: spending.capUsd, day: spending.day } : null;
+    await Promise.all([this.refreshAccountCatalog(), this.refreshPro2dJobs()]);
+  }
+
+  private buildCharacters(): CharacterSummary[] {
+    if (this.deps.getMode() === 'heysimp') {
+      const activeId = this.deps.accountCharacterId();
+      return this.accountCharacters.map((c) => ({ ...c, active: c.id === activeId }));
+    }
+    const local = this.deps.localCompanion();
+    const activeId = local.characterId;
+    return local.listCharacters(false).map((c) => ({
+      id: c.id,
+      name: c.name,
+      avatar: c.avatar,
+      voice: c.voice,
+      preset: c.preset,
+      tagline: c.tagline,
+      active: c.id === activeId,
+      archived: c.archived,
+    }));
+  }
+
+  private buildPersonality(): PersonalityState | null {
+    const mode = this.deps.getMode();
+    const conn = this.deps.connections().profile;
+    const providerLabel = mode === 'heysimp' && conn.chat === 'heysimp'
+      ? 'HeySimp'
+      : conn.chat === 'agent'
+        ? 'Your agent'
+        : conn.label || 'Local AI';
+
+    if (mode === 'heysimp') {
+      const row = this.accountActiveRow;
+      if (!row) return null;
+      return {
+        characterId: row.id,
+        name: row.name,
+        draft: draftFromAccountRow(row),
+        canUpdate: row.preset === null,
+        maxName: MAX_CHARACTER_NAME_CHARS,
+        maxChars: MAX_SHEET_CHARS,
+        providerLabel,
+      };
+    }
+
+    const active = this.deps.localCompanion().activeCharacter;
+    return {
+      characterId: active.id,
+      name: active.name,
+      draft: draftFromLocalRecord(active),
+      canUpdate: true,
+      maxName: LIMITS.name,
+      maxChars: LOCAL_BUDGET,
+      providerLabel,
+    };
+  }
+
+  private buildLook(): SettingsSnapshot['look'] {
+    const mode = this.deps.getMode();
+    if (mode === 'heysimp') {
+      const wearing = this.accountActiveRow?.avatar ?? 'alya';
+      const models: LookModelItem[] = this.accountCatalog.map((m) => ({
+        slug: m.slug,
+        name: m.name,
+        source: m.source,
+        format: m.format,
+        wearing: m.slug === wearing,
+        owned: m.source === 'generated' || m.source === 'uploaded',
+        ...(m.unavailable ? { unavailable: m.unavailable } : {}),
+        actions: m.actions,
+      }));
+      const top = buildToShow(this.pro2dJobs, Date.now(), new Set());
+      return {
+        wearing,
+        appearance: this.deps.getAppearance(),
+        models,
+        canUploadFile: this.accountImports.length > 0,
+        canMakeFromPhoto: Boolean(this.deps.accountCore()),
+        preview: this.preview,
+        activeJob: top ? summarizeJob(top) : null,
+        recentJobs: this.pro2dJobs.slice(0, 6).map(summarizeJob),
+        ...(this.pickedUpload ? { pickedUpload: { name: this.pickedUpload.name, size: this.pickedUpload.size } } : {}),
+        ...(this.uploadPhase ? { uploadPhase: this.uploadPhase } : {}),
+        note: '',
+        error: '',
+      };
+    }
+
+    const local = this.deps.localCompanion();
+    const wearing = local.activeCharacter.avatar;
+    const starterItems: LookModelItem[] = STARTER_BODIES.map((body) => ({
+      slug: body.slug,
+      name: body.name,
+      source: body.builtin ? 'builtin' : 'starter',
+      format: 'pro2d',
+      wearing: body.slug === wearing,
+      owned: false,
+      actions: ['preview', 'apply'],
+    }));
+    const localItems: LookModelItem[] = local.listModels().map((m) => ({
+      slug: m.slug,
+      name: m.name,
+      source: 'local',
+      format: m.format,
+      wearing: m.slug === wearing,
+      owned: true,
+      actions: ['preview', 'apply', 'rename', 'delete'],
+    }));
+    return {
+      wearing,
+      appearance: this.deps.getAppearance(),
+      models: [...starterItems, ...localItems],
+      canUploadFile: true,
+      canMakeFromPhoto: false,
+      preview: this.preview,
+      activeJob: null,
+      recentJobs: [],
+      note: '',
+      error: '',
+    };
+  }
+
+  private buildVoice(): SettingsSnapshot['voice'] {
+    const mode = this.deps.getMode();
+    const muted = !this.deps.getVoiceEnabled();
+    const profileView = this.deps.connections().profile.view(false);
+    const pocket = this.deps.pocketTts();
+    const pocketStatus = pocket.statusView();
+
+    if (mode === 'heysimp') {
+      const stock: VoiceOption[] = STOCK_VOICES.map((v) => ({
+        id: v.id,
+        name: v.name,
+        detail: describeVoice(v),
+        gender: v.gender,
+        kind: 'stock',
+      }));
+      const cloned: VoiceOption[] = this.accountClonedVoices.map((c) => ({
+        id: ownVoice(c.id),
+        name: c.name,
+        detail: c.status === 'ready' ? 'Your cloned voice' : c.problem || `Status: ${c.status}`,
+        kind: 'cloned',
+        status: c.status,
+        removable: true,
+      }));
+      return {
+        muted,
+        provider: profileView.voice,
+        selectedVoiceId: this.accountActiveRow?.voice ?? STOCK_VOICES[0]!.id,
+        voices: [...cloned, ...stock],
+        pocketStatus: pocketStatus.status,
+        pocketProgress: pocketStatus.progress,
+        pocketNote: pocketStatus.note,
+        canClone: Boolean(this.deps.accountCore()),
+        compatible: { ...profileView.tts },
+        systemVoice: profileView.systemVoice,
+        systemVoices: [...this.cachedSystemVoices],
+      };
+    }
+
+    const pocketVoices: VoiceOption[] = pocket.listVoices().map((v) => ({
+      id: v.id,
+      name: v.name,
+      detail: v.description,
+      kind: v.kind === 'custom' ? 'pocket_custom' : 'pocket_preset',
+      removable: v.kind === 'custom',
+    }));
+    const localVoiceProvider = profileView.voice === 'heysimp' ? 'pocket' : profileView.voice;
+    const localCharVoice = this.deps.localCompanion().characterVoice;
+    const selectedPocket = pocketVoices.some((v) => v.id === localCharVoice)
+      ? localCharVoice
+      : (profileView.pocketVoice || 'alya');
+
+    return {
+      muted,
+      provider: localVoiceProvider,
+      selectedVoiceId: selectedPocket,
+      voices: pocketVoices,
+      pocketStatus: pocketStatus.status,
+      pocketProgress: pocketStatus.progress,
+      pocketNote: pocketStatus.note,
+      canClone: true,
+      compatible: { ...profileView.tts },
+      systemVoice: profileView.systemVoice,
+      systemVoices: [...this.cachedSystemVoices],
+    };
+  }
+
+  private buildModules(): ModulesState {
+    const mod = this.deps.modules();
+    if (!mod) {
+      return { available: false, runningTitle: null, runningMode: null, modules: [], notice: '' };
+    }
+    return { available: true, ...mod.snapshot() };
+  }
+
+  private buildEngine(): SettingsSnapshot['engine'] {
+    const connView = this.deps.connections().profile.view(false);
+    const llmStatus = this.deps.localLlm().status();
+    const localCfg = this.deps.getLocalLlmConfig();
+
+    return {
+      heysimp: {
+        chatModel: this.accountChatModel,
+        models: CHAT_MODELS.map(({ id, name, about }) => ({ id, name, about })),
+        spending: this.accountSpending,
+        chatOverride: connView.chat,
+        ollamaUrl: connView.ollama.url,
+        ollamaModel: connView.ollama.model,
+        compatible: { ...connView.llm },
+        agentPaired: connView.paired,
+        workBridgeAvailable: Boolean(this.deps.accountCore()),
+      },
+      local: {
+        backend: localCfg.backend,
+        hardware: this.hardware,
+        tiers: HARDWARE_TIERS,
+        selectedTier: localCfg.tier,
+        ollamaRunning: llmStatus.ollamaRunning,
+        ollamaUrl: localCfg.ollamaUrl || llmStatus.ollamaUrl,
+        ollamaModels: llmStatus.ollamaModels,
+        selectedModel: localCfg.model || llmStatus.activeModel,
+        llamaServerInstalled: llmStatus.llamaServerInstalled,
+        installedGgufs: llmStatus.installedGgufs,
+        setupState: llmStatus.state,
+        setupProgress: llmStatus.progress,
+        setupNote: llmStatus.note,
+        gameFriendlySleep: localCfg.gameFriendlySleep,
+        compatible: { ...connView.llm },
+        agentPaired: connView.paired,
+      },
+    };
+  }
+
+  private buildStatus(): { ok: boolean; label: string } {
+    const mode = this.deps.getMode();
+    if (mode === 'heysimp') {
+      const signIn = this.deps.getSignIn();
+      if (!signIn.signedIn) return { ok: false, label: 'Sign in to connect' };
+      const who = this.accountActiveRow?.name || 'Connected';
+      return { ok: true, label: `HeySimp · ${who}` };
+    }
+    const cfg = this.deps.getLocalLlmConfig();
+    const llm = this.deps.localLlm().status();
+    if (cfg.backend === 'ollama') {
+      if (llm.ollamaRunning && (cfg.model || llm.ollamaModels.length)) {
+        return { ok: true, label: `Local · ${cfg.model || llm.ollamaModels[0]}` };
+      }
+      return { ok: false, label: 'Local · Set up Ollama' };
+    }
+    if (cfg.backend === 'llama_server') {
+      if (llm.llamaServerInstalled && (cfg.model || llm.installedGgufs.length)) {
+        return { ok: true, label: `Local · ${cfg.model || llm.installedGgufs[0]}` };
+      }
+      return { ok: false, label: 'Local · Set up engine' };
+    }
+    if (cfg.backend === 'compatible') {
+      const model = this.deps.connections().profile.view(false).llm.model;
+      return model ? { ok: true, label: `Local · ${model}` } : { ok: false, label: 'Local · Add API model' };
+    }
+    return { ok: true, label: 'Local · Agent' };
+  }
+
+  buildSnapshot(): SettingsSnapshot {
+    const mode = this.deps.getMode();
+    return {
+      mode,
+      tab: this.tab,
+      firstRun: this.deps.isFirstRun(),
+      signIn: this.deps.getSignIn(),
+      characters: this.buildCharacters(),
+      activeCharacterId: mode === 'heysimp' ? this.deps.accountCharacterId() : this.deps.localCompanion().characterId,
+      personality: this.buildPersonality(),
+      look: this.buildLook(),
+      voice: this.buildVoice(),
+      modules: this.buildModules(),
+      engine: this.buildEngine(),
+      status: this.buildStatus(),
+      notice: this.notice,
+      error: this.error,
+    };
+  }
+
+  private async selectLocalPreview(slug: string): Promise<void> {
+    const local = this.deps.localCompanion();
+    const localModel = local.listModels().find((m) => m.slug === slug);
+    if (localModel) {
+      const file = local.modelFilePath(slug);
+      if (!file) throw new Error('Model file missing on disk.');
+      const url = this.previewAssets.selectLocalPackage(file, localModel.format);
+      this.preview = {
+        model: {
+          slug: localModel.slug,
+          name: localModel.name,
+          source: 'uploaded',
+          format: localModel.format,
+          revision: localModel.revision,
+          mappingRevision: 0,
+          size: localModel.size,
+          actions: ['preview', 'apply', 'rename', 'delete'],
+        },
+        url,
+        draft: false,
+        asset: { format: localModel.format, revision: localModel.revision, mappingRevision: 0, packaged: true, mapping: null },
+      };
+      return;
+    }
+
+    const starter = STARTER_BODIES.find((b) => b.slug === slug);
+    if (!starter) throw new Error('Model not found.');
+    const folder = local.starterFolderPath(slug);
+    const url = folder ? this.previewAssets.selectLocalFolder(folder) : null;
+    if (!folder) this.previewAssets.clear();
+    this.preview = {
+      model: {
+        slug: starter.slug,
+        name: starter.name,
+        source: starter.builtin ? 'builtin' : 'starter',
+        format: 'pro2d',
+        revision: folder ? 'local-starter' : 'bundled',
+        mappingRevision: 0,
+        size: 0,
+        actions: ['preview', 'apply'],
+      },
+      url,
+      draft: false,
+      asset: { format: 'pro2d', revision: folder ? 'local-starter' : 'bundled', mappingRevision: 0, packaged: false, mapping: null },
+    };
+  }
+
+  private async selectAccountPreview(slug: string): Promise<void> {
+    const core = this.deps.accountCore();
+    const library = this.deps.accountLibrary();
+    if (!core || !library) throw new Error('Sign in to preview HeySimp models.');
+    const entry = this.accountCatalog.find((m) => m.slug === slug);
+    if (!entry) throw new Error('Model not found.');
+    const detail: AvatarDetail = entry.source === 'uploaded' ? await library.detail(entry.slug, this.abort.signal) : entry;
+    const tuning = await desktopTuning(core, detail, this.abort.signal);
+    const model = availableEntry(detail, this.formats);
+    const packaged = model.source === 'uploaded';
+    const url = packaged
+      ? this.previewAssets.selectUpload(model, (m, sig) => library.access(m, sig))
+      : this.previewAssets.select(core.worker, model.slug, model);
+    this.preview = {
+      model,
+      url,
+      draft: Boolean(this.uploadDraftId),
+      asset: {
+        format: model.format,
+        revision: model.revision,
+        mappingRevision: model.mappingRevision,
+        packaged,
+        mapping: detail.mapping ?? null,
+        tuning,
+      },
+    };
+  }
+
+  async act(action: SettingsAction): Promise<SettingsActionResult> {
+    if (this.closed) return { snapshot: this.buildSnapshot() };
+    this.error = '';
+    this.notice = '';
+
+    try {
+      switch (action.type) {
+        case 'snapshot': {
+          await this.refreshAll();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'setMode': {
+          this.preview = null;
+          this.previewAssets.clear();
+          this.pickedUpload = undefined;
+          this.uploadDraftId = '';
+          await this.deps.setMode(action.mode);
+          await this.refreshAll();
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'setTab': {
+          this.tab = action.tab;
+          if (action.tab === 'engine' || action.tab === 'voice' || action.tab === 'look') {
+            await this.refreshAll();
+          }
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'signInGoogle': {
+          await this.deps.signInGoogle();
+          await this.refreshAll();
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'signInPassword': {
+          await this.deps.signInPassword(action.email, action.password);
+          await this.refreshAll();
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'signInCancel': {
+          this.deps.signInCancel();
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'signOut': {
+          await this.deps.signOut();
+          this.accountCharacters = [];
+          this.accountActiveRow = null;
+          this.accountCatalog = [];
+          this.pro2dJobs = [];
+          this.stopPro2dPolling();
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+
+        // --- Characters & Personality ---
+        case 'selectCharacter': {
+          this.preview = null;
+          this.previewAssets.clear();
+          if (this.deps.getMode() === 'heysimp') {
+            await this.deps.accountChooseCharacter(action.id);
+            await this.refreshAll();
+          } else {
+            this.deps.localCompanion().chooseCharacter(action.id);
+          }
+          this.notice = 'Switched character.';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'createCharacter': {
+          const preset = action.presetId ? presetById(action.presetId) : undefined;
+          if (this.deps.getMode() === 'heysimp') {
+            const core = this.deps.accountCore();
+            if (!core) throw new Error('Sign in to create a HeySimp character.');
+            const row = preset
+              ? await addPreset(core.store, preset.id)
+              : await createAccountCharacter(core.store, {
+                  name: action.name.trim(),
+                  personality: action.personality.trim() || 'Warm, friendly and curious.',
+                  voice: STOCK_VOICES[0]!.id,
+                  avatar: action.avatar || 'alya',
+                });
+            await this.deps.accountChooseCharacter(row.id);
+            await this.refreshAll();
+          } else {
+            const local = this.deps.localCompanion();
+            if (preset) {
+              const existing = local.listCharacters(true).find((c) => c.preset === preset.id || c.id === preset.id);
+              if (existing) {
+                if (existing.archived) local.archiveCharacter(existing.id, false);
+                local.chooseCharacter(existing.id);
+              } else {
+                const created = local.createCharacter({
+                  name: preset.name,
+                  personality: preset.personality,
+                  avatar: preset.avatar,
+                  voice: preset.id,
+                  preset: preset.id,
+                  tagline: preset.tagline,
+                  traits: [...preset.traits],
+                });
+                local.chooseCharacter(created.id);
+              }
+            } else {
+              const created = local.createCharacter({
+                name: action.name.trim(),
+                personality: action.personality.trim() || 'Warm, curious and friendly.',
+                avatar: action.avatar || 'alya',
+                voice: 'alya',
+              });
+              local.chooseCharacter(created.id);
+            }
+          }
+          this.notice = 'Character ready.';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'archiveCharacter': {
+          if (this.deps.getMode() === 'heysimp') {
+            const core = this.deps.accountCore();
+            if (!core) throw new Error('Sign in first.');
+            await core.store.archiveCharacter(action.id);
+            const remaining = await core.store.listCharacters();
+            if (remaining[0]) await this.deps.accountChooseCharacter(remaining[0].id);
+            await this.refreshAll();
+          } else {
+            this.deps.localCompanion().archiveCharacter(action.id, true);
+          }
+          this.notice = 'Character archived.';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'savePersonality': {
+          const draft = readDraft(action.draft);
+          const rendered = renderPersona(draft);
+          if (!draft.name || !rendered) throw new Error('Enter a name and personality.');
+          if (this.deps.getMode() === 'heysimp') {
+            const core = this.deps.accountCore();
+            const row = this.accountActiveRow;
+            if (!core || !row) throw new Error('Choose a character first.');
+            const createNew = action.createNew || row.preset !== null;
+            const changes = {
+              name: draft.name,
+              voice: row.voice,
+              ...(createNew ? { avatar: row.avatar } : {}),
+              personality: draft.personality,
+              backstory: draft.description,
+              speakingStyle: draft.style,
+              sheet: rendered,
+            };
+            const saved = createNew
+              ? await createAccountCharacter(core.store, changes)
+              : await updateAccountCharacter(core.store, row.id, changes);
+            if (!saved) throw new Error('Could not save character.');
+            if (saved.id === row.id) this.deps.accountEditedCharacter(saved);
+            else await this.deps.accountChooseCharacter(saved.id);
+            await this.refreshAll();
+          } else {
+            const local = this.deps.localCompanion();
+            if (action.createNew) {
+              const created = local.createCharacter({
+                name: draft.name,
+                personality: rendered,
+                studio: draft,
+                avatar: local.activeCharacter.avatar,
+                voice: local.activeCharacter.voice,
+              });
+              local.chooseCharacter(created.id);
+            } else {
+              local.updateCharacter(local.characterId, {
+                name: draft.name,
+                personality: rendered,
+                backstory: draft.description,
+                speakingStyle: draft.style,
+                studio: draft,
+              });
+            }
+          }
+          this.notice = 'Personality saved.';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'assistPersonality': {
+          const draft = readDraft(action.draft);
+          const prompt = JSON.stringify({
+            name: draft.name,
+            personality: draft.personality,
+            traits: draft.traits,
+            style: draft.style,
+            description: draft.description,
+          });
+          const messages = [
+            {
+              role: 'system' as const,
+              content: 'Rewrite this character personality into one or two vivid, natural paragraphs under 900 characters. Return only the revised personality text.',
+            },
+            { role: 'user' as const, content: prompt },
+          ];
+          let assistedText = '';
+          if (this.deps.getMode() === 'heysimp' && this.deps.accountCore()) {
+            const answer = await ask(this.deps.accountCore()!.worker, {
+              feature: 'character', model: DEFAULT_WRITER_MODEL, messages, maxTokens: 600,
+            }, 60_000, this.abort.signal);
+            assistedText = answer.text.trim();
+          } else {
+            const cfg = this.deps.getLocalLlmConfig();
+            const llm = this.deps.localLlm();
+            if (cfg.backend === 'ollama' && cfg.model) {
+              assistedText = await llm.chatStreamOllama(cfg.ollamaUrl, cfg.model, messages, { signal: this.abort.signal });
+            } else if (cfg.backend === 'llama_server' && cfg.model) {
+              const spec = tierSpec(cfg.tier);
+              await llm.ensureLlamaServer({ preferGpu: cfg.tier !== 'no_gpu', signal: this.abort.signal });
+              await llm.startLlamaServer(cfg.model, {
+                ctxSize: spec.primary.ctxSize,
+                gpuLayers: cfg.tier === 'no_gpu' ? 0 : 99,
+                signal: this.abort.signal,
+              });
+              assistedText = await llm.chatStreamLlamaServer(messages, { signal: this.abort.signal });
+            } else {
+              assistedText = await this.deps.connections().profile.complete(messages, this.abort.signal);
+            }
+          }
+          return { snapshot: this.buildSnapshot(), assistedText };
+        }
+        case 'importCard': {
+          const file = await this.deps.pickCardFile();
+          if (!file) return { snapshot: this.buildSnapshot() };
+          const ext = path.extname(file).toLowerCase();
+          if (!['.png', '.json', '.charx', '.txt'].includes(ext)) throw new Error('Choose a PNG, JSON, CHARX, or TXT card.');
+          const fh = await open(file, 'r');
+          let bytes: Buffer;
+          try {
+            const info = await fh.stat();
+            if (!info.isFile() || info.size <= 0 || info.size > MAX_CARD_BYTES) throw new Error('Card must be under 32 MB.');
+            bytes = Buffer.alloc(info.size);
+            await fh.read(bytes, 0, info.size, 0);
+          } finally {
+            await fh.close();
+          }
+          const parsed = readCard(bytes, ext);
+          const draft = { ...blankDraft(parsed.data.name, parsed.data.personality), ...parsed.data };
+          return { snapshot: this.buildSnapshot(), importedDraft: { draft, warnings: parsed.warnings, format: parsed.format } };
+        }
+        case 'exportCard': {
+          const draft = readDraft(action.draft);
+          const dest = await this.deps.pickCardExport();
+          if (!dest) return { snapshot: this.buildSnapshot(), exported: false };
+          const json = exportCard(shareable(draft));
+          await writeFile(dest, json, { mode: 0o600 });
+          this.notice = 'Exported V2 character card.';
+          this.emit();
+          return { snapshot: this.buildSnapshot(), exported: true };
+        }
+
+        // --- Look & Models ---
+        case 'listModels': {
+          this.formats = AVATAR_FORMATS.filter((f) => action.formats.includes(f));
+          await this.refreshAll();
+          const wearing = this.deps.getMode() === 'heysimp'
+            ? (this.accountActiveRow?.avatar ?? 'alya')
+            : this.deps.localCompanion().activeCharacter.avatar;
+          if (!this.preview) {
+            try {
+              if (this.deps.getMode() === 'heysimp') await this.selectAccountPreview(wearing);
+              else await this.selectLocalPreview(wearing);
+            } catch {
+              // Ignore preview errors when listing.
+            }
+          }
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'previewModel': {
+          if (this.deps.getMode() === 'heysimp') await this.selectAccountPreview(action.slug);
+          else await this.selectLocalPreview(action.slug);
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'useModel': {
+          const slug = action.slug ?? this.preview?.model.slug;
+          if (!slug) throw new Error('Choose a model first.');
+          if (this.deps.getMode() === 'heysimp') {
+            const core = this.deps.accountCore();
+            const library = this.deps.accountLibrary();
+            const charId = this.deps.accountCharacterId();
+            if (!core || !library || !charId) throw new Error('Sign in and select a character first.');
+            if (this.uploadDraftId) {
+              const savedDetail = await library.save(this.uploadDraftId, action.mapping);
+              this.uploadDraftId = '';
+              await this.refreshAccountCatalog();
+              await this.selectAccountPreview(savedDetail.slug);
+            }
+            const saved = await setAvatar(core.store, charId, slug);
+            if (!saved) throw new Error('Could not apply model.');
+            this.accountActiveRow = saved;
+            if (this.deps.accountAppliedModel && this.preview && this.preview.model.slug === slug) {
+              this.deps.accountAppliedModel(saved, { ...this.preview.model, mapping: this.preview.asset.mapping }, this.preview.asset.tuning);
+            } else {
+              await this.deps.accountRefreshModel();
+            }
+          } else {
+            const local = this.deps.localCompanion();
+            local.updateCharacter(local.characterId, { avatar: slug });
+          }
+          this.notice = 'Look updated.';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'saveModel': {
+          if (this.deps.getMode() === 'heysimp' && this.uploadDraftId) {
+            const library = this.deps.accountLibrary();
+            if (!library) throw new Error('Sign in first.');
+            const savedDetail = await library.save(this.uploadDraftId, action.mapping);
+            this.uploadDraftId = '';
+            await this.refreshAccountCatalog();
+            await this.selectAccountPreview(savedDetail.slug);
+            this.notice = 'Model saved to your library.';
+          }
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'pickModelFile': {
+          const file = await this.deps.pickModelFile();
+          if (!file) return { snapshot: this.buildSnapshot() };
+          if (this.deps.getMode() === 'local') {
+            const record = await this.deps.localCompanion().importModel(file);
+            await this.selectLocalPreview(record.slug);
+            this.notice = `Imported ${record.name}.`;
+            this.emit();
+            return { snapshot: this.buildSnapshot() };
+          }
+          const body = await openAsBlob(file);
+          const name = path.basename(file);
+          const kind = checkModelFile({ name, size: body.size });
+          if (!this.accountImports.some((f) => (kind === 'zip' ? f !== 'vrm' : f === 'vrm'))) {
+            throw new ModelProblem('Uploads for this format are unavailable.');
+          }
+          this.pickedUpload = { name, size: body.size, body, requestId: randomUUID() };
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'confirmUploadModel': {
+          const library = this.deps.accountLibrary();
+          const picked = this.pickedUpload;
+          if (!library || !picked) throw new Error('Choose a model file first.');
+          const result = await library.upload(picked, picked.requestId, (phase) => {
+            this.uploadPhase = phase;
+            this.emit();
+          }, this.abort.signal);
+          this.uploadPhase = '';
+          if (!result.model || (result.state !== 'valid' && result.state !== 'saved')) {
+            if (result.state === 'failed') {
+              picked.requestId = randomUUID();
+              await library.cancel(result.id).catch(() => undefined);
+            }
+            throw new ModelProblem(result.error || 'Model validation is still running. Retry in a moment.');
+          }
+          this.pickedUpload = undefined;
+          this.uploadDraftId = result.state === 'saved' ? '' : result.id;
+          await this.refreshAccountCatalog();
+          await this.selectAccountPreview(result.model.slug);
+          this.notice = 'Preview ready. Click Use this look to apply.';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'cancelModelUpload': {
+          this.pickedUpload = undefined;
+          this.uploadPhase = '';
+          const draft = this.uploadDraftId;
+          this.uploadDraftId = '';
+          if (draft) await this.deps.accountLibrary()?.cancel(draft).catch(() => undefined);
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'renameModel': {
+          const clean = action.name.trim();
+          if (!clean || clean.length > AVATAR_LIMITS.name) throw new Error('Use 1–64 characters.');
+          if (this.deps.getMode() === 'local') {
+            this.deps.localCompanion().renameModel(action.slug, clean);
+            await this.selectLocalPreview(action.slug);
+          } else {
+            const library = this.deps.accountLibrary();
+            const entry = this.accountCatalog.find((m) => m.slug === action.slug);
+            if (!library || !entry) throw new Error('Model not found.');
+            await library.update(entry.slug, { revision: entry.revision, name: clean });
+            await this.refreshAccountCatalog();
+            await this.selectAccountPreview(entry.slug);
+          }
+          this.notice = 'Model renamed.';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'deleteModel': {
+          if (this.deps.getMode() === 'local') {
+            const local = this.deps.localCompanion();
+            const model = local.listModels().find((m) => m.slug === action.slug);
+            if (!model) throw new Error('Model not found.');
+            const wearers = local.listCharacters(true).filter((c) => c.avatar === action.slug).map((c) => c.name);
+            if (!await this.deps.confirmDeleteModel(model.name, wearers)) return { snapshot: this.buildSnapshot() };
+            local.deleteModel(action.slug);
+            this.preview = null;
+            this.previewAssets.clear();
+          } else {
+            const core = this.deps.accountCore();
+            const library = this.deps.accountLibrary();
+            const cleanup = this.deps.accountCleanup();
+            const entry = this.accountCatalog.find((m) => m.slug === action.slug);
+            if (!core || !library || !cleanup || !entry) throw new Error('Model not found.');
+            if (!await this.deps.confirmDeleteModel(entry.name, [])) return { snapshot: this.buildSnapshot() };
+            await cleanup.retire(core, library, entry.slug);
+            this.preview = null;
+            this.previewAssets.clear();
+            await this.refreshAccountCatalog();
+            await this.deps.accountRefreshModel();
+          }
+          this.notice = 'Model deleted.';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'makeFromPhoto': {
+          const core = this.deps.accountCore();
+          if (!core) throw new Error('Sign in to HeySimp to generate a Pro2D avatar from a photo.');
+          const file = await this.deps.pickPhotoFile();
+          if (!file) return { snapshot: this.buildSnapshot() };
+          const mime = mimeForImage(file);
+          if (!mime) throw new Error('Choose a PNG, JPEG, or WebP portrait.');
+          const bytes = await readFile(file);
+          if (!bytes.length || bytes.length > MAX_PHOTO_BYTES) throw new Error('Choose a portrait image up to 15 MB.');
+          const name = action.name.trim().slice(0, NEW_AVATAR_NAME_MAX) || path.basename(file, path.extname(file)).slice(0, NEW_AVATAR_NAME_MAX);
+          try {
+            const raw = await sendPro2d(core.worker, pro2dRequests.createJob({
+              image: bytes.toString('base64'),
+              mime,
+              name,
+            }), this.abort.signal);
+            const job = parsePro2dJob(raw);
+            if (job) this.pro2dJobs = [job, ...this.pro2dJobs.filter((j) => j.jobId !== job.jobId)];
+            await this.refreshPro2dJobs();
+            this.notice = `Submitted "${name}". Your new Pro2D model is building.`;
+          } catch (err) {
+            throw new Error(pro2dUploadWordsFor(err, 'Could not submit your photo right now.'));
+          }
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'tweakModel': {
+          const core = this.deps.accountCore();
+          if (!core) throw new Error('Sign in to tweak a model.');
+          const prompt = action.prompt.trim();
+          if (!prompt) throw new Error('Describe the tweak you want.');
+          const entry = this.accountCatalog.find((m) => m.slug === action.slug);
+          try {
+            const raw = await sendPro2d(core.worker, pro2dRequests.edit(action.slug, {
+              prompt,
+              parentHash: entry?.revision ?? null,
+            }), this.abort.signal);
+            const job = parsePro2dJob(raw);
+            if (job) this.pro2dJobs = [job, ...this.pro2dJobs.filter((j) => j.jobId !== job.jobId)];
+            await this.refreshPro2dJobs();
+            this.notice = 'Tweak submitted.';
+          } catch (err) {
+            throw new Error(pro2dUploadWordsFor(err, 'Could not submit that tweak.'));
+          }
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'copyStarterModel': {
+          const core = this.deps.accountCore();
+          if (!core) throw new Error('Sign in first.');
+          try {
+            const raw = await sendPro2d(core.worker, pro2dRequests.copy(action.slug, action.name ?? null), this.abort.signal);
+            const job = parsePro2dJob(raw);
+            if (job) this.pro2dJobs = [job, ...this.pro2dJobs.filter((j) => j.jobId !== job.jobId)];
+            await this.refreshPro2dJobs();
+            this.notice = 'Copying starter so you can customize it.';
+          } catch (err) {
+            throw new Error(pro2dWordsFor(err, 'Could not copy that starter.'));
+          }
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'replyPro2dJob': {
+          const core = this.deps.accountCore();
+          if (!core) throw new Error('Sign in first.');
+          try {
+            await sendPro2d(core.worker, pro2dRequests.reply(action.jobId, action.answer), this.abort.signal);
+            await this.refreshPro2dJobs();
+            this.notice = 'Answer sent.';
+          } catch (err) {
+            throw new Error(pro2dUploadWordsFor(err, 'Could not send that answer.'));
+          }
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'refreshPro2dJobs': {
+          await this.refreshPro2dJobs();
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'setAppearance': {
+          this.deps.setAppearance(action.appearance);
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+
+        // --- Voice ---
+        case 'setMuted': {
+          this.deps.setVoiceEnabled(!action.muted);
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'selectVoice': {
+          if (this.deps.getMode() === 'heysimp') {
+            const core = this.deps.accountCore();
+            const row = this.accountActiveRow;
+            if (!core || !row) throw new Error('Choose a character first.');
+            if (action.provider && action.provider !== this.deps.connections().profile.voice) {
+              const cur = this.deps.connections().profile.view(false);
+              this.deps.connections().profile.save({ ...cur, voice: action.provider });
+            }
+            if (row.preset !== null) {
+              // Presets can update voice by creating a copy OR if voice is changed on custom chars.
+              // If user picks a voice for a preset, save directly via updateCharacter if allowed; otherwise clone.
+              const updated = await updateAccountCharacter(core.store, row.id, {
+                name: row.name,
+                personality: row.personality,
+                backstory: row.backstory,
+                speakingStyle: row.speakingStyle,
+                traits: row.traits,
+                sheet: row.sheet,
+                voice: action.voiceId,
+              });
+              if (updated) {
+                this.accountActiveRow = updated;
+                this.deps.accountEditedCharacter(updated);
+              }
+            } else {
+              const updated = await updateAccountCharacter(core.store, row.id, {
+                name: row.name,
+                personality: row.personality,
+                backstory: row.backstory,
+                speakingStyle: row.speakingStyle,
+                traits: row.traits,
+                sheet: row.sheet,
+                voice: action.voiceId,
+              });
+              if (updated) {
+                this.accountActiveRow = updated;
+                this.deps.accountEditedCharacter(updated);
+              }
+            }
+          } else {
+            const local = this.deps.localCompanion();
+            local.updateCharacter(local.characterId, { voice: action.voiceId });
+            const cur = this.deps.connections().profile.view(false);
+            const nextProvider = action.provider ?? (cur.voice === 'heysimp' ? 'pocket' : cur.voice);
+            this.deps.connections().profile.save({ ...cur, voice: nextProvider, pocketVoice: action.voiceId });
+          }
+          this.notice = 'Voice updated.';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'previewVoice': {
+          let audioBase64 = '';
+          const sampleLine = "Hi, it's me. This is how I sound when we talk.";
+          if (this.deps.getMode() === 'heysimp') {
+            const core = this.deps.accountCore();
+            if (!core) throw new Error('Sign in to preview HeySimp voices.');
+            const clip = await previewAccountVoice(core.worker, action.voiceId, this.abort.signal);
+            audioBase64 = toBase64(clip.audio);
+          } else {
+            const cur = this.deps.connections().profile.view(false);
+            const voiceMode = cur.voice === 'heysimp' ? 'pocket' : cur.voice;
+            if (voiceMode === 'pocket') {
+              const pocket = this.deps.pocketTts();
+              if (!pocket.ready) {
+                await pocket.prepare((f) => {
+                  this.emit();
+                  void f;
+                }, this.abort.signal);
+              }
+              audioBase64 = await pocket.speak(sampleLine, { voiceId: action.voiceId, signal: this.abort.signal });
+            } else {
+              audioBase64 = await this.deps.connections().profile.speak(sampleLine, this.abort.signal);
+            }
+          }
+          return { snapshot: this.buildSnapshot(), audioBase64 };
+        }
+        case 'cloneVoice': {
+          const file = await this.deps.pickAudioFile();
+          if (!file) return { snapshot: this.buildSnapshot() };
+          const name = action.name.trim() || path.basename(file, path.extname(file)).slice(0, 40);
+          if (this.deps.getMode() === 'heysimp') {
+            const core = this.deps.accountCore();
+            if (!core) throw new Error('Sign in to clone a voice on HeySimp.');
+            const bytes = await readFile(file);
+            if (!bytes.length || bytes.length > MAX_VOICE_BYTES) throw new Error('Choose a recording up to 10 MB.');
+            const blob = new Blob([bytes]);
+            await cloneAccountVoice(core.worker, name, blob, { bytes: bytes.length, head: bytes.subarray(0, 16) }, this.abort.signal);
+            await this.refreshAll();
+            this.notice = `Voice "${name}" submitted for cloning.`;
+          } else {
+            const added = await this.deps.pocketTts().importVoice(name, file);
+            this.deps.localCompanion().updateCharacter(this.deps.localCompanion().characterId, { voice: added.id });
+            const cur = this.deps.connections().profile.view(false);
+            this.deps.connections().profile.save({ ...cur, voice: 'pocket', pocketVoice: added.id });
+            this.notice = `Added local voice "${added.name}".`;
+          }
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'deleteVoice': {
+          if (this.deps.getMode() === 'heysimp') {
+            const core = this.deps.accountCore();
+            if (!core) throw new Error('Sign in first.');
+            const rawId = action.voiceId.startsWith('own:') ? action.voiceId.slice(4) : action.voiceId;
+            await core.worker.deleteVoice(rawId, this.abort.signal);
+            await this.refreshAll();
+          } else {
+            await this.deps.pocketTts().deleteVoice(action.voiceId);
+          }
+          this.notice = 'Voice removed.';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'setupPocketTts': {
+          const pocket = this.deps.pocketTts();
+          await pocket.prepare(() => this.emit(), this.abort.signal);
+          const cur = this.deps.connections().profile.view(false);
+          if (this.deps.getMode() === 'local') {
+            this.deps.connections().profile.save({ ...cur, voice: 'pocket' });
+          }
+          this.notice = 'Pocket TTS is ready.';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'saveVoiceAdvanced': {
+          const cur = this.deps.connections().profile.view(false);
+          const next: ProviderUpdate = {
+            ...cur,
+            voice: action.provider,
+            ...(action.systemVoice !== undefined ? { systemVoice: action.systemVoice } : {}),
+            ...(action.compatible
+              ? {
+                  tts: {
+                    url: action.compatible.url,
+                    model: action.compatible.model,
+                    voice: action.compatible.voice,
+                    hasKey: cur.tts.hasKey,
+                  },
+                  ...(action.compatible.key !== undefined ? { ttsKey: action.compatible.key } : {}),
+                }
+              : {}),
+          };
+          this.deps.connections().profile.save(next);
+          this.notice = 'Voice settings saved.';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+
+        // --- Modules ---
+        case 'refreshModules': {
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'startModule': {
+          const mod = this.deps.modules();
+          if (!mod) throw new Error('Modules unavailable in this build.');
+          await mod.startModule(action.installationId, action.replay);
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'stopModule': {
+          const mod = this.deps.modules();
+          if (mod) await mod.stopModule();
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'installStarterModule': {
+          const mod = this.deps.modules();
+          if (!mod) throw new Error('Modules unavailable.');
+          await mod.installStarter(action.starterId);
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'installModuleFile': {
+          const mod = this.deps.modules();
+          if (!mod) throw new Error('Modules unavailable.');
+          await mod.installFile();
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'installModuleGithub': {
+          const mod = this.deps.modules();
+          if (!mod) throw new Error('Modules unavailable.');
+          await mod.installGithub(action.repo);
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'removeModule': {
+          const mod = this.deps.modules();
+          if (!mod) throw new Error('Modules unavailable.');
+          await mod.removeModule(action.installationId);
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'openModulesWindow': {
+          this.deps.modules()?.open();
+          return { snapshot: this.buildSnapshot() };
+        }
+
+        // --- AI Engine ---
+        case 'setHeySimpChatModel': {
+          const core = this.deps.accountCore();
+          if (!core) throw new Error('Sign in first.');
+          const chosen = modelFor(action.modelId);
+          await core.store.updateProfile({ chatModel: chosen });
+          this.accountChatModel = chosen;
+          const cur = this.deps.connections().profile.view(false);
+          if (cur.chat !== 'heysimp') {
+            this.deps.connections().profile.save({ ...cur, chat: 'heysimp' });
+          }
+          this.notice = 'Chat model updated.';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'setLocalBackend': {
+          this.deps.saveLocalLlmConfig({ backend: action.backend });
+          if (action.backend === 'ollama' || action.backend === 'llama_server') {
+            this.deps.localLlm().setBackend(action.backend);
+          }
+          if (action.backend === 'ollama') {
+            const cfg = this.deps.getLocalLlmConfig();
+            const found = await this.deps.localLlm().checkOllama(cfg.ollamaUrl, this.abort.signal);
+            if (found.running && found.models.length && !cfg.model) {
+              this.deps.saveLocalLlmConfig({ model: found.models[0]! });
+            }
+          } else if (action.backend === 'llama_server') {
+            const cfg = this.deps.getLocalLlmConfig();
+            const installed = this.deps.localLlm().listInstalledGgufs();
+            if (installed.length && (!cfg.model || !installed.includes(cfg.model))) {
+              this.deps.saveLocalLlmConfig({ model: installed[0]! });
+            }
+          }
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'setLocalTier': {
+          if (!isHardwareTierId(action.tier)) throw new Error('Unknown hardware tier.');
+          this.deps.saveLocalLlmConfig({ tier: action.tier });
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'setupLocalTier': {
+          const spec = tierSpec(action.tier);
+          const opt = action.useAlternative ? spec.alternative : spec.primary;
+          const llm = this.deps.localLlm();
+          llm.setBackend(action.backend);
+          this.deps.saveLocalLlmConfig({ backend: action.backend, tier: action.tier });
+          if (action.backend === 'ollama') {
+            const url = this.deps.getLocalLlmConfig().ollamaUrl;
+            const check = await llm.checkOllama(url, this.abort.signal);
+            if (!check.running) {
+              throw new Error('Ollama is not running on this PC. Start Ollama first, or switch back to Built-in (llama-server).');
+            }
+            if (!check.models.includes(opt.ollamaTag)) {
+              await llm.pullOllamaModel(opt.ollamaTag, url, () => this.emit(), this.abort.signal);
+            }
+            this.deps.saveLocalLlmConfig({ model: opt.ollamaTag });
+            const cur = this.deps.connections().profile.view(false);
+            this.deps.connections().profile.save({ ...cur, chat: 'ollama', ollama: { url, model: opt.ollamaTag } });
+            this.notice = `${opt.name} is ready in Ollama.`;
+          } else {
+            await llm.ensureLlamaServer({
+              preferGpu: action.tier !== 'no_gpu',
+              progress: () => this.emit(),
+              signal: this.abort.signal,
+            });
+            await llm.downloadGguf(opt, () => this.emit(), this.abort.signal);
+            this.deps.saveLocalLlmConfig({ model: opt.ggufFilename });
+            const cur = this.deps.connections().profile.view(false);
+            this.deps.connections().profile.save({ ...cur, chat: 'llama_server' });
+            this.notice = `${opt.name} is ready to run locally.`;
+          }
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'selectLocalModel': {
+          const url = action.ollamaUrl?.trim() || this.deps.getLocalLlmConfig().ollamaUrl;
+          this.deps.saveLocalLlmConfig({ model: action.model.trim(), ollamaUrl: url });
+          const cfg = this.deps.getLocalLlmConfig();
+          const cur = this.deps.connections().profile.view(false);
+          if (cfg.backend === 'ollama') {
+            this.deps.connections().profile.save({ ...cur, chat: 'ollama', ollama: { url, model: action.model.trim() } });
+          } else if (cfg.backend === 'llama_server') {
+            this.deps.connections().profile.save({ ...cur, chat: 'llama_server' });
+          }
+          this.notice = `Selected ${action.model.trim()}.`;
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'refreshLocalEngine': {
+          this.hardware = null;
+          await this.refreshHardware();
+          const cfg = this.deps.getLocalLlmConfig();
+          await this.deps.localLlm().checkOllama(cfg.ollamaUrl, this.abort.signal);
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'setGameFriendlySleep': {
+          this.deps.saveLocalLlmConfig({ gameFriendlySleep: action.enabled });
+          this.deps.localLlm().setGameFriendlySleep(action.enabled);
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'saveCompatibleLlm': {
+          const cur = this.deps.connections().profile.view(false);
+          this.deps.connections().profile.save({
+            ...cur,
+            chat: 'compatible',
+            llm: { url: action.url, model: action.model, hasKey: cur.llm.hasKey },
+            ...(action.key !== undefined ? { llmKey: action.key } : {}),
+          });
+          if (this.deps.getMode() === 'local') {
+            this.deps.saveLocalLlmConfig({ backend: 'compatible', model: action.model });
+          }
+          this.notice = 'Custom API model saved.';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'copyAgentPrompt': {
+          await this.deps.connections().act('copyAgent', undefined, this.abort.signal);
+          this.notice = 'Setup prompt copied. Paste it into your AI agent.';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'copyWorkBridge': {
+          await this.deps.connections().act('copyCodex', undefined, this.abort.signal);
+          this.notice = 'Work bridge instructions copied.';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'close': {
+          this.deps.close();
+          return { snapshot: this.buildSnapshot() };
+        }
+      }
+    } catch (err) {
+      this.error = modelProblem(err, errorMessage(err, 'Could not complete that action.'));
+      this.emit();
+      return { snapshot: this.buildSnapshot() };
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    this.stopPro2dPolling();
+    this.abort.abort();
+    this.previewAssets.clear();
+  }
+}

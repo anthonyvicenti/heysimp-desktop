@@ -147,7 +147,24 @@ test('an address that is not the app scheme is not served', () => {
 
 test('a window is on its own page only at exactly that page', () => {
   assert.deepEqual(
-    [isOwnPage('app://overlay/overlay.html', 'overlay.html'), isOwnPage('app://stage/index.html', 'overlay.html')],
-    [true, false],
+    [
+      isOwnPage('app://overlay/overlay.html', 'overlay.html'),
+      isOwnPage('app://stage/index.html', 'overlay.html'),
+      isOwnPage('app://overlay/settings.html', 'settings.html'),
+      isOwnPage('app://overlay/overlay.html', 'settings.html'),
+    ],
+    [true, false, true, false],
   );
+});
+
+test('the unified settings modal page, stylesheet, and script are served under zero-network CSP', () => {
+  const html = pageFor('app://overlay/settings.html');
+  const css = pageFor('app://overlay/settings.css');
+  const js = pageFor('app://overlay/js/settings.js');
+  assert.deepEqual([html?.root, html?.relative], ['app', 'settings.html']);
+  assert.deepEqual([css?.root, css?.relative], ['app', 'settings.css']);
+  assert.deepEqual([js?.root, js?.relative], ['renderer', 'settings.js']);
+  const policy = html?.headers['Content-Security-Policy'] ?? '';
+  assert.match(policy, /script-src 'self'(;|$)/);
+  assert.equal(/https?:|\*|unsafe/.test(policy), false);
 });

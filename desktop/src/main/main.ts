@@ -1,16 +1,15 @@
 /**
- * HeySimp on the desktop: the character at the edge of the screen, signed in
- * to the same account as the phone and the website.
+ * HeySimp Desktop — Unified Single-Overlay + One-Settings-Modal Main Process.
  *
- * - Talking to her: typed, or live talk (spoken, hands-free; heard on this
- *   computer by Hearing, her turns run by the phone's own call engine).
- * - Their computer's AI sessions (system 2, through the hub): what they ask
- *   for goes to a session when the PC router says so, and she tells them when
- *   it is done, or when a session asks something (Companion).
+ * Both HeySimp (cloud account) and Local Mode (Whisper + Pocket TTS + local
+ * Ollama / llama-server) run on the exact same transparent floating desktop
+ * overlay. One unified Settings modal (`settings.html`) handles mode switching,
+ * inline sign-in, character switching & personality, starter & custom models
+ * (plus Pro2D photo-to-model submission), voices (HeySimp & Pocket TTS cloning),
+ * embedded Modules, and 4-tier hardware-aware AI Engine setup.
  *
- * This process holds the sign-in, talks to the network, and runs the
- * microphone's words. The windows only draw, under a content policy with no
- * network; they ask for things over IPC and are told what to show.
+ * All windows stay zero-network under strict CSP; credentials, network calls,
+ * speech models, and local LLM processes live strictly in this main process.
  */
 import { existsSync, mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -44,34 +43,36 @@ import {
 import { isOwnPage, OVERLAY_ORIGIN, pageFor, SCHEME } from '../lib/appPages';
 import { overlayBounds } from '../lib/appearance';
 import { cleanRects, draggedTo, type Point, pointInRects, type Rect } from '../lib/geometry';
-import { type ModuleOverlayCommand, type ModuleOverlayView, type OverlayEvent, type SignInEvent } from '../lib/ipc';
+import { DEFAULT_LOCAL_LLM_BACKEND, type HardwareTierId, type LocalLlmBackend, tierSpec } from '../lib/hardware';
+import { type ModuleOverlayCommand, type ModuleOverlayView, type OverlayEvent } from '../lib/ipc';
+import type { AppMode, ModulesState, SettingsAction, SettingsTab, SignInState } from '../lib/settingsModal';
 import { Account, type Sealer, SignInProblem } from './account';
 import { AppSound } from './appSound';
 import { CallAppSound } from './callAppSound';
-import type { ListenView } from './mind/callSense';
-import { Mind } from './mind/mind';
-import { type AiSettings, type Task, TASKS } from './mind/providers';
-import type { WatchView } from './mind/screenSense';
 import { Companion, type CompanionView } from './companion';
-import { WEB_URL } from './config';
-import { ModelCleanup } from './modelCleanup';
-import { Models } from './models';
+import { Connections } from './connections';
 import { FocusSession, parseEmotionPrefix } from './focusMode';
-import { type ModuleAskResult, moduleContextSection } from './moduleContext';
-import type { ModelsAction } from '../lib/models';
+import { probeHardware } from './hardwareProbe';
 import { Hearing, SAMPLE_RATE } from './hearing';
 import { ListenAudioRouter } from './listenRouter';
-import { captureForWatch, captureScreen as captureScreenForOverlay } from './screenCapture';
-import { createMainLogger, type Settings, SettingsStore } from './settingsStore';
+import { LocalCompanion } from './localCompanion';
+import { LocalLlm } from './localLlm';
 import { LocalSpeech } from './localSpeech';
-import { WhisperTalk } from './whisperTalk';
-import { AccountStudio } from './accountStudio';
-import { Studio, studioCache } from './studio';
-import { Connections } from './connections';
-import { Welcome } from './welcome';
+import type { ListenView } from './mind/callSense';
+import { Mind } from './mind/mind';
+import { type AiSettings, type Task } from './mind/providers';
+import type { WatchView } from './mind/screenSense';
+import { ModelCleanup } from './modelCleanup';
+import { type ModuleAskResult, moduleContextSection } from './moduleContext';
+import { PocketTts } from './pocketTts';
+import { captureForWatch, captureScreen as captureScreenForOverlay } from './screenCapture';
+import { SettingsHub, type ModulesBridgePort } from './settingsHub';
+import { createMainLogger, type Settings, SettingsStore } from './settingsStore';
 import { LiveTalk, type TalkView } from './talk';
-import { appearanceMenu, characterMenu, lookMenu, sameTray, type TrayActs, trayMenu, type TrayState, trayToolTip } from './tray';
+import { characterMenu, lookMenu, simpleTrayMenu } from './tray';
 import { MAX_NAME_CHARS, SpeakerModel, VoiceBook, VoiceStore } from './voices';
+import { Welcome } from './welcome';
+import { WhisperTalk } from './whisperTalk';
 import { DEFAULT_CHAT_MODEL, LISTENED_CALL_LABEL, modelFor } from '../../shared/index.ts';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -85,15 +86,13 @@ const HIDE_SHORTCUT = 'CommandOrControl+Shift+H';
 const MUTE_SHORTCUT = 'CommandOrControl+Shift+M';
 const LISTEN_SHORTCUT = 'CommandOrControl+Shift+L';
 const LOOK_SHORTCUT = 'CommandOrControl+Shift+K';
-/** On a call: the next thing said is for her (starts live talk if it's off). */
 const HER_SHORTCUT = 'CommandOrControl+Shift+J';
-/** After her voice stops, the call's sound is ignored a moment longer (the speakers' tail). */
+
 const VOICE_TAIL_MS = 700;
 const HOVER_WATCH_MS = 60;
-/** The most microphone samples taken in one message (two seconds). */
 const MAX_AUDIO_SAMPLES = SAMPLE_RATE * 2;
-/** With neither live talk nor listen-in on for this long, the recogniser's thread and its models are let go. */
 const HEARING_REST_MS = 5 * 60_000;
+const QUIT_SAVE_MS = 12_000;
 
 protocol.registerSchemesAsPrivileged([
   { scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
@@ -102,53 +101,7 @@ protocol.registerSchemesAsPrivileged([
 const settingsStore = new SettingsStore(() => app.getPath('userData'));
 const log = createMainLogger(() => app.getPath('userData'));
 
-let overlay: BrowserWindow | null = null;
-let signInWindow: BrowserWindow | null = null;
-let modelsWindow: BrowserWindow | null = null;
-let models: Models | null = null;
-let tray: Tray | null = null;
-let settings: Settings = settingsStore.data;
-let hot: Rect[] = [];
-let hover = false;
-let talkOpen = false;
-let ignoring: boolean | null = null;
-let drag: { pointer: Point; window: Point; width: number; height: number } | null = null;
-let hoverWatch: NodeJS.Timeout | null = null;
-let shortcutWorks = false;
-let signInBusy = false;
-let signInNote = '';
-let talkView: TalkView = { phase: 'idle', caption: '', heard: '', muted: false, ears: 'all', herName: '', note: '' };
-let listenView: ListenView = { on: false, hearing: '', lines: 0, heardCall: false, heardYou: false, notes: 'none', notesPath: '' };
-/** Live talk wants the microphone. */
-let talkMic = false;
-/** Clips of her voice playing, by id, with when each started. */
-const playing = new Map<string, number>();
-/** The overlay may still be waiting for a typed clip to start. */
-let pendingVoice: { id: string; until: number } | null = null;
-let voiceTailUntil = 0;
-let userFirstName = '';
-
-const keychain: Sealer = {
-  available: () => {
-    if (!safeStorage.isEncryptionAvailable()) return false;
-    // With no keychain on Linux, Electron "seals" with a fixed password that protects nothing.
-    return process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text';
-  },
-  seal: (plain) => safeStorage.encryptString(plain),
-  open: (sealed) => safeStorage.decryptString(sealed),
-};
-
-let welcomeWindow: BrowserWindow | null = null;
-let speech: LocalSpeech;
-let liveHearing: WhisperTalk;
-let welcome: Welcome;
-let connections: Connections;
-let studioWindow: BrowserWindow | null = null;
-let studio: Studio | undefined;
-let providerWindow: BrowserWindow | null = null;
-let providerAbort: AbortController | undefined;
-interface EmbeddedModulesHost {
-  open(): void;
+interface EmbeddedModulesHost extends ModulesBridgePort {
   act(command: ModuleOverlayCommand): Promise<void>;
   ask(question: string, timeoutMs?: number): Promise<ModuleAskResult>;
   summarizeMatch(timeoutMs?: number): Promise<string>;
@@ -156,41 +109,85 @@ interface EmbeddedModulesHost {
   state(): ModuleOverlayView | null;
   close(): Promise<void>;
 }
+
+const keychain: Sealer = {
+  available: () => {
+    if (!safeStorage.isEncryptionAvailable()) return false;
+    return process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text';
+  },
+  seal: (plain) => safeStorage.encryptString(plain),
+  open: (sealed) => safeStorage.decryptString(sealed),
+};
+
+// --- Core app state -------------------------------------------------------------------------
+
+let appMode: AppMode = 'local';
+let firstRun = false;
+let settings: Settings = settingsStore.data;
+let overlay: BrowserWindow | null = null;
+let settingsWindow: BrowserWindow | null = null;
+let settingsHub: SettingsHub | null = null;
+let tray: Tray | null = null;
+let traySignature = '';
+let desktopShellReady = false;
+
+let hot: Rect[] = [];
+let hover = false;
+let talkOpen = false;
+let ignoring: boolean | null = null;
+let drag: { pointer: Point; window: Point; width: number; height: number } | null = null;
+let hoverWatch: NodeJS.Timeout | null = null;
+let shortcutWorks = false;
+
+let signInBusy = false;
+let signInNote = '';
+let signInEmail = '';
+let userFirstName = '';
+
+let talkView: TalkView = { phase: 'idle', caption: '', heard: '', muted: false, ears: 'all', herName: '', note: '' };
+let localTalkActive = false;
+let localTalkMuted = false;
+let listenView: ListenView = { on: false, hearing: '', lines: 0, heardCall: false, heardYou: false, notes: 'none', notesPath: '' };
+let talkMic = false;
+const playing = new Map<string, number>();
+let pendingVoice: { id: string; until: number } | null = null;
+let voiceTailUntil = 0;
+
+let speech: LocalSpeech;
+let pocketTts: PocketTts;
+let localLlm: LocalLlm;
+let liveHearing: WhisperTalk;
+let localCompanion: LocalCompanion;
+let welcomeStub: Welcome;
+let connections: Connections;
+let account: Account;
+let hearing: Hearing | null = null;
+let hearingRest: NodeJS.Timeout | null = null;
+let speaker: SpeakerModel | null = null;
+let voiceStore: VoiceStore | null = null;
+let voiceBook: VoiceBook | null = null;
+let voicesSent = '';
+
+let companion: Companion | null = null;
+let talk: LiveTalk | null = null;
+let mind: Mind | null = null;
+let listenAudio: ListenAudioRouter | null = null;
+let watchView: WatchView = { on: false, tool: '', looking: false };
+let unsubscribeAccount: (() => void) | undefined;
+
 let embeddedModules: EmbeddedModulesHost | null = null;
 let focus: FocusSession | null = null;
 let focusAbort: AbortController | null = null;
 let moduleSpokenKey = '';
 let moduleAskRouting = false;
-let account: Account;
-let hearing: Hearing;
-let hearingRest: NodeJS.Timeout | null = null;
-/** Telling the call's voices apart (voices.ts). */
-let speaker: SpeakerModel;
-let voiceStore: VoiceStore;
-let voiceBook: VoiceBook;
-let voicesSent = '';
-
-/** The voices on this call, for the overlay's panel, when they change. */
-function sendVoices(): void {
-  const message: OverlayEvent = { type: 'voices', voices: voiceBook.views(), canSave: voiceStore.canSave, ready: speaker.ready };
-  const json = JSON.stringify(message);
-  if (json === voicesSent) return;
-  voicesSent = json;
-  send(message);
-}
-let companion: Companion;
-let talk: LiveTalk;
-/** Her mind on this computer: the call, the screen, when to speak up, and where each model call runs (mind/). */
-let mind: Mind;
-let listenAudio: ListenAudioRouter;
-let watchView: WatchView = { on: false, tool: '', looking: false };
+let savedBeforeQuit = false;
 
 process.on('uncaughtException', (failure) => log('uncaught', failure));
-// A crash in native code (the speech recogniser, the GPU) leaves a minidump in the same folder › Crashpad; nothing is sent.
 crashReporter.start({ uploadToServer: false });
 process.on('unhandledRejection', (failure) => log('unhandled', failure));
 
-/** Something for her bubble: one short line, whatever the failure said. */
+// --- Shared helpers -------------------------------------------------------------------------
+
 function notice(text: string): void {
   const line = text.replace(/\s+/g, ' ').trim();
   send({ type: 'notice', text: line.length > 160 ? `${line.slice(0, 157)}…` : line });
@@ -206,23 +203,124 @@ function aiSettings(): AiSettings {
   return settings.ai;
 }
 
-// --- the overlay --------------------------------------------------------------------------
+function localLlmConfig(): {
+  backend: LocalLlmBackend | 'compatible' | 'agent';
+  tier: HardwareTierId;
+  model: string;
+  ollamaUrl: string;
+  gameFriendlySleep: boolean;
+} {
+  return settings.localLlm ?? {
+    backend: DEFAULT_LOCAL_LLM_BACKEND,
+    tier: 'moderate_gpu',
+    model: '',
+    ollamaUrl: 'http://127.0.0.1:11434',
+    gameFriendlySleep: true,
+  };
+}
+
+function saveLocalLlmConfig(patch: Partial<ReturnType<typeof localLlmConfig>>): void {
+  settings.localLlm = { ...localLlmConfig(), ...patch };
+  saveSettings();
+}
+
+function isReadyToChat(): boolean {
+  return appMode === 'local' || Boolean(companion?.signedIn);
+}
+
+function activeCharacterName(): string {
+  if (appMode === 'heysimp') return companion?.characterName || 'HeySimp';
+  return localCompanion?.characterName || 'Alya';
+}
+
+function activeCharacterPersona(): { name: string; personality?: string; speakingStyle?: string } | null {
+  if (appMode === 'heysimp') {
+    const p = companion?.characterPersona;
+    return p ? { ...p, ...(userFirstName ? { userName: userFirstName } : {}) } : null;
+  }
+  return localCompanion?.characterPersona ?? null;
+}
+
+function pushSettingsSnapshot(): void {
+  if (!settingsHub || !settingsWindow || settingsWindow.isDestroyed()) return;
+  settingsWindow.webContents.send('settings:snapshot', settingsHub.buildSnapshot());
+}
+
+function signInState(): SignInState {
+  return {
+    signedIn: Boolean(companion?.signedIn),
+    email: signInEmail,
+    busy: signInBusy,
+    note: signInNote,
+  };
+}
+
+function firstName(metadata: Record<string, unknown> | undefined): string {
+  const full = metadata?.full_name ?? metadata?.name ?? '';
+  return typeof full === 'string' ? (full.trim().split(/\s+/)[0] ?? '').slice(0, 40) : '';
+}
+
+function copySetup(message: string): boolean {
+  try {
+    clipboard.writeText(message);
+    return clipboard.readText().replace(/\r\n/g, '\n') === message;
+  } catch {
+    return false;
+  }
+}
+
+const cleanText = (value: unknown, max: number): string => (typeof value === 'string' ? value.slice(0, max) : '');
+
+// --- Overlay window -------------------------------------------------------------------------
 
 function send(event: OverlayEvent): void {
   if (!overlay || overlay.isDestroyed()) return;
   overlay.webContents.send('desk:event', event);
 }
 
+function sendVoices(): void {
+  if (!voiceBook || !voiceStore || !speaker) return;
+  const message: OverlayEvent = { type: 'voices', voices: voiceBook.views(), canSave: voiceStore.canSave, ready: speaker.ready };
+  const json = JSON.stringify(message);
+  if (json === voicesSent) return;
+  voicesSent = json;
+  send(message);
+}
+
 function pushStatus(): void {
   send({
     type: 'status',
-    signedIn: companion.signedIn,
+    signedIn: isReadyToChat(),
     frame: settings.appearance.frame,
     voice: settings.voice,
     watchesHover: process.platform !== 'linux',
     shortcut: shortcutWorks ? TYPE_SHORTCUT.replace('CommandOrControl', 'Ctrl') : '',
   });
   refreshTray();
+}
+
+function pushActiveView(): void {
+  if (appMode === 'heysimp' && companion?.signedIn) {
+    companion.push();
+  } else if (appMode === 'local') {
+    localCompanion.push();
+  } else {
+    // HeySimp selected while signed out: still show Alya cleanly on stage.
+    send({
+      type: 'view',
+      signedIn: false,
+      character: 'Sign in',
+      characterId: null,
+      model: null,
+      switching: false,
+      busy: false,
+      sessions: [],
+      ask: null,
+      sends: [],
+      noticed: '',
+      error: '',
+    });
+  }
 }
 
 function applyMouse(): void {
@@ -241,7 +339,6 @@ function setHover(inside: boolean): void {
   applyMouse();
 }
 
-/** On Linux a click-through window hears nothing of the pointer, so it is looked for. */
 function watchHover(on: boolean): void {
   if (process.platform !== 'linux') return;
   if (!on) {
@@ -273,7 +370,7 @@ function shown(visible: boolean): void {
   watchHover(visible);
   send({ type: 'visible', visible });
   refreshTray();
-  if (visible) {
+  if (visible && appMode === 'heysimp' && companion?.signedIn) {
     companion.tick();
     void companion.refreshModel();
   }
@@ -291,8 +388,6 @@ function hideOverlay(): void {
   shown(false);
 }
 
-/** Resizing and moving use the same monitor limits. Save the final top left
- * with the size so a restart doesn't shift her by the change in height. */
 function fitOverlay(): void {
   if (!overlay || overlay.isDestroyed()) return;
   const old = overlay.getBounds();
@@ -351,8 +446,8 @@ function createOverlay(): BrowserWindow {
 
 function setTalk(open: boolean): void {
   if (!overlay || overlay.isDestroyed()) return;
-  if (open && !companion.signedIn) {
-    openSignIn();
+  if (open && !isReadyToChat()) {
+    openSettings('engine');
     return;
   }
   if (talkOpen === open) return;
@@ -367,299 +462,15 @@ function setTalk(open: boolean): void {
   applyMouse();
 }
 
-// --- live talk -----------------------------------------------------------------------------
-
-function toggleLiveTalk(): void {
-  if (!companion.signedIn) {
-    openSignIn();
-    return;
-  }
-  if (talk.active) {
-    talk.end();
-    return;
-  }
-  if (companion.switching || !companion.characterId) return notice('Wait for your character to load first.');
-  if (overlay && !overlay.isVisible()) showOverlay();
-  void liveHearing.prepare().catch(() => notice('Whisper could not start. Try again from Live talk.'));
-  void talk.start((text) => notice(text));
-}
-
-// --- listen-in, and looking at the screen ---------------------------------------------------
-
-function applyMic(): void {
-  send({ type: 'mic', on: talkMic || (mind?.call.active ?? false) });
-}
-
-/** Her voice is playing (or just stopped): the computer's sound has her in it. */
-function herVoice(): boolean {
-  const now = Date.now();
-  for (const [id, at] of playing) if (now - at > 60_000) playing.delete(id);
-  return playing.size > 0 || now < voiceTailUntil;
-}
-
-async function toggleListen(): Promise<void> {
-  const owner = companion.core;
-  if (!owner) {
-    openSignIn();
-    return;
-  }
-  if (mind.call.active) {
-    stopListening();
-    return;
-  }
-  if (companion.switching || !companion.characterId) return notice('Wait for your character to load first.');
-  if (overlay && !overlay.isVisible()) showOverlay();
-  await listenAudio.start(hearing, () => companion.core === owner && !companion.switching, startListening);
-}
-
-/** Called synchronously after rechecking the account that asked for listen-in. */
-function startListening(): void {
-  mind.startListening();
-  talk.refreshEars();
-  // Telling voices apart starts when it's ready (a one-time 40 MB download); until then lines are just "the call".
-  if (!speaker.ready) {
-    void speaker
-      .prepare()
-      .then(() => {
-        log('voices: ready');
-        sendVoices();
-      })
-      .catch((failure) => log('voices: preparing failed', failure));
-  }
-  applyMic();
-}
-
-/** Resolves once the call's notes and her memory of it are saved (or failed). */
-function stopListening(): Promise<void> {
-  if (!(mind?.call.active ?? false)) return Promise.resolve();
-  listenAudio.stop();
-  const saved = mind.stopListening();
-  talk.refreshEars();
-  applyMic();
-  restHearingLater();
-  return saved;
-}
-
-/**
- * Hearing is wanted while live talk or listen-in is on. A while after the last
- * of them ends, its thread is ended and the models let go; the next live talk
- * or listen-in prepares it again, as the first one did.
- */
-function restHearingLater(): void {
-  if (hearingRest) clearTimeout(hearingRest);
-  hearingRest = null;
-  if ((!hearing.ready && !speech?.ready) || talk.active || mind.call.active) return;
-  hearingRest = setTimeout(() => {
-    hearingRest = null;
-    if ((!hearing.ready && !speech?.ready) || talk.active || mind.call.active) return;
-    log('hearing: not wanted for a while; models unloaded');
-    hearing.close();
-    speech?.close();
-    sendVoices();
-  }, HEARING_REST_MS);
-}
-
-/** Quitting while listening in: this long for the call to be saved first. */
-const QUIT_SAVE_MS = 12_000;
-let savedBeforeQuit = false;
-
-async function openNotes(file = ''): Promise<void> {
-  const folder = path.join(app.getPath('documents'), 'HeySimp Notes');
-  mkdirSync(folder, { recursive: true });
-  await shell.openPath(file || folder);
-}
-
-function firstName(metadata: Record<string, unknown> | undefined): string {
-  const full = metadata?.full_name ?? metadata?.name ?? '';
-  return typeof full === 'string' ? (full.trim().split(/\s+/)[0] ?? '').slice(0, 40) : '';
-}
-
-function stopWatching(): void {
-  if (!mind?.stopWatching()) return;
-  log('watch: stopped');
-  notice('👁 Stopped watching your screen.');
-}
-
-async function startWatchingFromMenu(): Promise<void> {
-  if (!companion.signedIn) {
-    openSignIn();
-    return;
-  }
-  if (companion.switching || !companion.characterId) {
-    notice('Wait for your character to load first.');
-    return;
-  }
-  await mind.providers.resolve('vision');
-  const hasLocal = Boolean(mind.providers.where('vision', false));
-  const tool = hasLocal ? null : 'server';
-  const where = await mind.watch(
-    'Watch my screen continuously and comment briefly when something interesting or helpful happens.',
-    tool,
-    (choice) => setAi('vision', choice),
-  );
-  if (where) {
-    log(`watch: started on ${where} (menu)`);
-    notice(`👁 Watching your screen every 10s (${where})…`);
-  } else {
-    notice("Couldn't start watching your screen right now.");
-  }
-}
-
-/** Where one of her tasks runs (the tray's "Her AI"). */
-function setAi(task: Task, choice: AiSettings[Task]): void {
-  settings.ai = { ...settings.ai, [task]: choice };
+function setVoice(on: boolean): void {
+  settings.voice = on;
   saveSettings();
-  log(`ai: ${task} set to ${choice}`);
-  refreshTray();
+  if (!on) send({ type: 'stop-voice' });
+  pushStatus();
+  pushSettingsSnapshot();
 }
 
-const captureScreen = (): Promise<string | null> => captureScreenForOverlay(overlay);
-
-// --- signing in ----------------------------------------------------------------------------
-
-function openSignIn(): BrowserWindow {
-  if (signInWindow && !signInWindow.isDestroyed()) {
-    signInWindow.show();
-    signInWindow.focus();
-    return signInWindow;
-  }
-  const window = new BrowserWindow({
-    width: 420,
-    height: 520,
-    resizable: false,
-    maximizable: false,
-    fullscreenable: false,
-    show: false,
-    title: 'Sign in to HeySimp',
-    backgroundColor: '#17141f',
-    webPreferences: {
-      preload: path.join(PRELOAD_DIR, 'signin.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      webSecurity: true,
-      spellcheck: false,
-      devTools: !app.isPackaged,
-    },
-  });
-  window.setMenuBarVisibility(false);
-  window.once('ready-to-show', () => window.show());
-  window.on('closed', () => {
-    if (signInWindow === window) signInWindow = null;
-    if (!companion?.signedIn) account.cancelSignIn();
-  });
-  signInWindow = window;
-  void window.loadURL(`${OVERLAY_ORIGIN}/signin.html`);
-  return window;
-}
-
-function pushSignIn(): void {
-  if (!signInWindow || signInWindow.isDestroyed()) return;
-  const payload: SignInEvent = { busy: signInBusy, note: signInNote };
-  signInWindow.webContents.send('signin:event', payload);
-}
-
-async function signIn(run: () => Promise<void>): Promise<void> {
-  if (signInBusy) return;
-  const source = signInWindow;
-  signInBusy = true;
-  signInNote = '';
-  pushSignIn();
-  try {
-    await run();
-    if (source !== signInWindow || (welcomeWindow && welcome.view().mode !== 'account')) {
-      if (!overlay) await account.signOut();
-      return;
-    }
-    if (welcomeWindow) await connectAccount(true);
-    signInWindow?.close();
-  } catch (failure) {
-    signInNote =
-      failure instanceof SignInProblem || failure instanceof Error ? failure.message : 'Sign-in failed. Try again.';
-  } finally {
-    signInBusy = false;
-    pushSignIn();
-  }
-}
-
-async function signOut(): Promise<void> {
-  stopListening();
-  mind.stopWatching();
-  talk.end();
-  await account.signOut();
-}
-
-function cleanupForAccount(): ModelCleanup {
-  return new ModelCleanup(app.getPath('userData'), companion.owner);
-}
-
-async function startCompanion(userId: string): Promise<void> {
-  await companion.start(userId);
-  const core = companion.core;
-  const library = companion.models;
-  if (!core || !library || companion.owner !== userId) return;
-  try {
-    if (await cleanupForAccount().resume(core, library) && companion.core === core) await companion.refreshModel();
-  } catch {
-    if (companion.core === core) notice('Model cleanup is incomplete. It will resume on your next sign-in.');
-  }
-}
-
-function openModels(): void {
-  const core = companion.core;
-  const library = companion.models;
-  const characterId = companion.characterId;
-  if (!core || !library) { openSignIn(); return; }
-  if (!characterId || companion.switching) return notice('Choose a character first.');
-  void companion.refreshModel();
-  if (modelsWindow) {
-    modelsWindow.show();
-    modelsWindow.focus();
-    return;
-  }
-  const win = modelsWindow = new BrowserWindow({
-    title: 'HeySimp · Models', width: 850, height: 680, minWidth: 700, minHeight: 510, show: false,
-    backgroundColor: '#171521',
-    webPreferences: {
-      preload: path.join(PRELOAD_DIR, 'models.js'),
-      contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true,
-      spellcheck: false, devTools: !app.isPackaged,
-    },
-  });
-  win.setMenuBarVisibility(false);
-  const current = () => !win.isDestroyed() && modelsWindow === win &&
-    companion.core === core && companion.characterId === characterId;
-  const panel = models = new Models({
-    core, library, characterId, current, cleanup: cleanupForAccount(),
-    changed: () => { if (current()) void companion.refreshModel(); },
-    applied: (character, detail, tuning) => { if (current()) companion.applied(character, detail, tuning); },
-    progress: (phase) => { if (current()) win.webContents.send('models:progress', phase); },
-    pick: async () => {
-      const picked = await dialog.showOpenDialog(win, {
-        title: 'Upload model', properties: ['openFile'],
-        filters: [{ name: 'VRM or runtime ZIP', extensions: ['vrm', 'zip'] }, { name: 'All files', extensions: ['*'] }],
-      });
-      return picked.canceled ? null : picked.filePaths[0] ?? null;
-    },
-    confirm: async (name, people) => {
-      const result = await dialog.showMessageBox(win, {
-        type: 'warning', buttons: ['Cancel', people.length ? 'Switch to Alya and delete' : 'Delete'],
-        defaultId: 0, cancelId: 0, message: 'Delete ' + name + ' from your library?',
-        detail: people.length ? 'Characters using this model will switch to Alya.\n\n' + people.join('\n')
-          : 'No characters use this model. Deletion cannot be undone.',
-      });
-      return result.response === 1;
-    },
-  });
-  win.once('closed', () => {
-    panel.close();
-    if (win === modelsWindow) { modelsWindow = null; models = null; }
-  });
-  win.once('ready-to-show', () => { if (current()) win.show(); });
-  void win.loadURL(OVERLAY_ORIGIN + '/models.html');
-}
-
-// --- the tray ------------------------------------------------------------------------------
+// --- Tray -----------------------------------------------------------------------------------
 
 function trayIcon(): NativeImage {
   const size = 16;
@@ -679,153 +490,1142 @@ function trayIcon(): NativeImage {
   return nativeImage.createFromBitmap(pixels, { width: size, height: size });
 }
 
-/** What the tray's menu on show was made from (tray.ts); null when it has to be made again whatever. */
-let trayShown: TrayState | null = null;
-
-function trayState(): TrayState {
-  const ai = aiSettings();
-  return {
-    appearance: settings.appearance,
-    visible: overlay?.isVisible() ?? false,
-    signedIn: companion?.signedIn ?? false,
-    liveTalk: talk?.active ?? false,
-    voice: settings.voice,
-    listening: mind?.call.active ?? false,
-    notes: settings.notes,
-    watching: mind?.screen.active ? mind.screen.toolName : null,
-    savedVoices: voiceBook.savedCount,
-    ai: TASKS.map((task) => ({ task, choice: ai[task], where: mind?.providers.where(task, task !== 'vision') ?? '' })),
-    custom: ai.custom,
-  };
-}
-
-const trayActs: TrayActs = {
-  studio: openStudio,
-  providers: openProviders,
-  modules: openModules,
-  models: openModels,
-  setAppearance: (next) => {
-    settings.appearance = next;
-    fitOverlay();
-    pushStatus();
-  },
-  showHer: () => showOverlay(),
-  hideHer: () => hideOverlay(),
-  typeToHer: () => setTalk(true),
-  toggleLiveTalk: () => toggleLiveTalk(),
-  toggleVoice: () => setVoice(!settings.voice),
-  toggleListen: () => void toggleListen(),
-  toggleNotes: () => {
-    settings.notes = !settings.notes;
-    saveSettings();
-  },
-  openNotes: () => void openNotes(),
-  look: () => void companion.lookNow(),
-  stopWatching: () => stopWatching(),
-  setAi: (task, choice) => setAi(task, choice),
-  ownCommand: () => {
-    if (!settings.ai.custom) {
-      // A starting point to edit: Ollama with a vision model, the picture as {image}.
-      settings.ai = { ...settings.ai, custom: 'ollama run llava {image}' };
-      saveSettings();
-    }
-    void shell.openPath(settingsStore.file());
-  },
-  talkToHer: () => (talk.active ? talk.nextLineIsHers() : toggleLiveTalk()),
-  forgetVoices: () => {
-    voiceBook.forgetAll();
-    sendVoices();
-    notice('Forgot every voice you named. Their voice prints are deleted from this computer.');
-  },
-  website: () => void shell.openExternal(WEB_URL),
-  signIn: () => openSignIn(),
-  signOut: () => void signOut(),
-  quit: () => app.quit(),
-  ticked: (act) => {
-    trayShown = null;
-    act();
-    refreshTray();
-  },
-};
-
-/** The tray's menu, made again only when what it shows has changed. */
 function refreshTray(): void {
   if (!tray) return;
-  const state = trayState();
-  if (sameTray(trayShown, state)) return;
-  trayShown = state;
-  tray.setToolTip(trayToolTip(state));
-  tray.setContextMenu(Menu.buildFromTemplate(trayMenu(state, trayActs)));
+  const state = {
+    visible: overlay?.isVisible() ?? false,
+    mode: appMode,
+    voice: settings.voice,
+    liveTalk: appMode === 'heysimp' ? (talk?.active ?? false) : localTalkActive,
+    character: activeCharacterName(),
+  };
+  const sig = JSON.stringify(state);
+  if (sig === traySignature) return;
+  traySignature = sig;
+  tray.setToolTip(`HeySimp · ${state.character} (${state.mode === 'heysimp' ? 'HeySimp' : 'Local'})`);
+  tray.setContextMenu(Menu.buildFromTemplate(simpleTrayMenu(state, {
+    showHer: () => showOverlay(),
+    hideHer: () => hideOverlay(),
+    openSettings: () => openSettings(),
+    toggleLiveTalk: () => toggleLiveTalk(),
+    toggleVoice: () => setVoice(!settings.voice),
+    quit: () => app.quit(),
+  })));
 }
 
-function setVoice(on: boolean): void {
-  settings.voice = on;
+function ensureDesktopShell(): void {
+  if (desktopShellReady) return;
+  desktopShellReady = true;
+  createOverlay();
+  screen.on('display-metrics-changed', fitOverlay);
+  screen.on('display-removed', fitOverlay);
+  try {
+    tray = new Tray(trayIcon());
+    tray.on('double-click', () => openSettings());
+  } catch {
+    tray = null;
+  }
+  shortcutWorks = globalShortcut.register(TYPE_SHORTCUT, () => setTalk(!talkOpen));
+  globalShortcut.register(LIVE_SHORTCUT, () => toggleLiveTalk());
+  globalShortcut.register(HIDE_SHORTCUT, () => (overlay?.isVisible() ? hideOverlay() : showOverlay()));
+  globalShortcut.register(MUTE_SHORTCUT, () => setVoice(!settings.voice));
+  globalShortcut.register(LISTEN_SHORTCUT, () => void toggleListen());
+  globalShortcut.register(LOOK_SHORTCUT, () => void triggerLookOnce());
+  globalShortcut.register(HER_SHORTCUT, () => {
+    if (talk?.active) talk.nextLineIsHers();
+    else toggleLiveTalk();
+  });
+  refreshTray();
+}
+
+// --- Live talk & audio (both Local and HeySimp) ---------------------------------------------
+
+function applyMic(): void {
+  send({ type: 'mic', on: talkMic || localTalkActive || (mind?.call.active ?? false) });
+}
+
+function herVoice(): boolean {
+  const now = Date.now();
+  for (const [id, at] of playing) if (now - at > 60_000) playing.delete(id);
+  return playing.size > 0 || now < voiceTailUntil;
+}
+
+function pushLocalTalkView(phase: TalkView['phase'], heard = '', caption = '', note = ''): void {
+  talkView = {
+    phase,
+    caption,
+    heard,
+    muted: localTalkMuted,
+    ears: 'all',
+    herName: localCompanion.characterName,
+    note,
+  };
+  send({ type: 'live', ...talkView });
+  refreshTray();
+}
+
+function stopLocalTalk(): void {
+  if (!localTalkActive) return;
+  localTalkActive = false;
+  localTalkMuted = false;
+  liveHearing.setListener(null);
+  applyMic();
+  pushLocalTalkView('idle');
+  restHearingLater();
+}
+
+function startLocalTalk(): void {
+  if (overlay && !overlay.isVisible()) showOverlay();
+  localTalkActive = true;
+  localTalkMuted = false;
+  pushLocalTalkView('starting', '', '', 'Preparing Whisper on this PC…');
+  applyMic();
+  void liveHearing.prepare((f) => {
+    if (localTalkActive) pushLocalTalkView('starting', '', '', `Preparing Whisper… ${Math.round(f * 100)}%`);
+  }).then(() => {
+    if (!localTalkActive) return;
+    pushLocalTalkView('listening');
+    liveHearing.setListener((words, isFinal) => {
+      if (!localTalkActive || localTalkMuted) return;
+      if (!isFinal) {
+        pushLocalTalkView('listening', words);
+        return;
+      }
+      const clean = words.trim();
+      if (!clean) return;
+      pushLocalTalkView('thinking', '');
+      void handleSay(clean).finally(() => {
+        if (localTalkActive) pushLocalTalkView('listening');
+      });
+    });
+  }).catch(() => {
+    stopLocalTalk();
+    notice('Whisper could not start. Check your connection and try Live talk again.');
+  });
+}
+
+function toggleLiveTalk(): void {
+  if (appMode === 'local') {
+    if (localTalkActive) stopLocalTalk();
+    else startLocalTalk();
+    return;
+  }
+  if (!companion?.signedIn || !talk) {
+    openSettings('engine');
+    return;
+  }
+  if (talk.active) {
+    talk.end();
+    return;
+  }
+  if (companion.switching || !companion.characterId) return notice('Wait for your character to load first.');
+  if (overlay && !overlay.isVisible()) showOverlay();
+  void liveHearing.prepare().catch(() => notice('Whisper could not start. Try again from Live talk.'));
+  void talk.start((text) => notice(text));
+}
+
+function restHearingLater(): void {
+  if (hearingRest) clearTimeout(hearingRest);
+  hearingRest = null;
+  if ((!hearing?.ready && !speech?.ready) || talk?.active || localTalkActive || mind?.call.active) return;
+  hearingRest = setTimeout(() => {
+    hearingRest = null;
+    if ((!hearing?.ready && !speech?.ready) || talk?.active || localTalkActive || mind?.call.active) return;
+    log('hearing: idle; models unloaded');
+    hearing?.close();
+    speech?.close();
+    sendVoices();
+  }, HEARING_REST_MS);
+}
+
+async function toggleListen(): Promise<void> {
+  if (appMode !== 'heysimp' || !companion?.core || !mind || !listenAudio || !hearing) {
+    notice('Call listen-in is available in HeySimp mode.');
+    return;
+  }
+  const owner = companion.core;
+  if (mind.call.active) {
+    await stopListening();
+    return;
+  }
+  if (companion.switching || !companion.characterId) return notice('Wait for your character to load first.');
+  if (overlay && !overlay.isVisible()) showOverlay();
+  await listenAudio.start(hearing, () => companion?.core === owner && !companion.switching, startListening);
+}
+
+function startListening(): void {
+  if (!mind || !talk || !speaker) return;
+  mind.startListening();
+  talk.refreshEars();
+  if (!speaker.ready) {
+    void speaker.prepare().then(() => sendVoices()).catch((failure) => log('voices: preparing failed', failure));
+  }
+  applyMic();
+}
+
+function stopListening(): Promise<void> {
+  if (!(mind?.call.active ?? false)) return Promise.resolve();
+  listenAudio?.stop();
+  const saved = mind!.stopListening();
+  talk?.refreshEars();
+  applyMic();
+  restHearingLater();
+  return saved;
+}
+
+async function openNotes(file = ''): Promise<void> {
+  const folder = path.join(app.getPath('documents'), 'HeySimp Notes');
+  mkdirSync(folder, { recursive: true });
+  await shell.openPath(file || folder);
+}
+
+function stopWatching(): void {
+  if (!mind?.stopWatching()) return;
+  log('watch: stopped');
+  notice('👁 Stopped watching your screen.');
+}
+
+async function startWatchingFromMenu(): Promise<void> {
+  if (appMode !== 'heysimp' || !companion?.signedIn || !mind) {
+    notice('Continuous watch is available in HeySimp mode.');
+    return;
+  }
+  if (companion.switching || !companion.characterId) return notice('Wait for your character to load first.');
+  await mind.providers.resolve('vision');
+  const hasLocal = Boolean(mind.providers.where('vision', false));
+  const tool = hasLocal ? null : 'server';
+  const where = await mind.watch(
+    'Watch my screen continuously and comment briefly when something interesting or helpful happens.',
+    tool,
+    (choice) => setAi('vision', choice),
+  );
+  if (where) notice(`👁 Watching your screen every 10s (${where})…`);
+  else notice("Couldn't start watching your screen right now.");
+}
+
+function setAi(task: Task, choice: AiSettings[Task]): void {
+  settings.ai = { ...settings.ai, [task]: choice };
   saveSettings();
-  if (!on) send({ type: 'stop-voice' });
-  pushStatus();
+  log(`ai: ${task} set to ${choice}`);
 }
 
-// --- messages from the windows --------------------------------------------------------------
+const captureScreen = (): Promise<string | null> => captureScreenForOverlay(overlay);
+
+async function ensureLocalLlamaReady(model: string, signal?: AbortSignal): Promise<void> {
+  const cfg = localLlmConfig();
+  const spec = tierSpec(cfg.tier);
+  const preferGpu = cfg.tier !== 'no_gpu';
+  await localLlm.ensureLlamaServer({ preferGpu, signal });
+  try {
+    await localLlm.startLlamaServer(model, {
+      ctxSize: spec.primary.ctxSize,
+      gpuLayers: preferGpu ? 99 : 0,
+      signal,
+    });
+  } catch (err) {
+    if (!preferGpu || signal?.aborted) throw err;
+    log('localLlm: GPU start failed, retrying on CPU', err);
+    await localLlm.startLlamaServer(model, {
+      ctxSize: Math.min(spec.primary.ctxSize, 4096),
+      gpuLayers: 0,
+      signal,
+    });
+  }
+}
+
+async function triggerLookOnce(): Promise<void> {
+  if (appMode === 'heysimp' && companion?.signedIn) {
+    await companion.lookNow();
+    return;
+  }
+  // Local Mode offline screenshot look (via built-in llama-server or Ollama multimodal model).
+  const cfg = localLlmConfig();
+  const isOllama = cfg.backend === 'ollama' && Boolean(cfg.model);
+  const llamaModel = cfg.backend === 'llama_server' ? (cfg.model || localLlm.listInstalledGgufs()[0] || '') : '';
+  if (!isOllama && !llamaModel) {
+    notice('Set up a vision-capable model (like Gemma 4 E4B or Qwen3.5 4B) in Settings → AI Engine to look at your screen locally.');
+    return;
+  }
+  notice('👀 Looking at your screen…');
+  const image = await captureScreen().catch(() => null);
+  if (!image) {
+    notice("Couldn't capture your screen.");
+    return;
+  }
+  try {
+    const persona = localCompanion.characterPersona;
+    const visionMessages = [
+      {
+        role: 'system' as const,
+        content: `You are ${persona.name}. ${persona.personality}\nBriefly comment in 1-2 natural spoken sentences on what you see on the user's screen.`,
+      },
+      { role: 'user' as const, content: 'Take a look at my screen and tell me what you notice.', images: [image] },
+    ];
+    let reply: string;
+    if (isOllama) {
+      reply = await localLlm.chatStreamOllama(cfg.ollamaUrl, cfg.model, visionMessages);
+    } else {
+      await ensureLocalLlamaReady(llamaModel);
+      reply = await localLlm.chatStreamLlamaServer(visionMessages);
+    }
+    await localCompanion.speakFocusReply(reply, 'curious', { aloud: settings.voice });
+  } catch {
+    notice('Your current local model could not read images. Try Gemma 4 E2B/E4B or Qwen3.5 4B in Settings → AI Engine.');
+  }
+}
+
+// --- Local Mode LLM & Pocket TTS pipelines --------------------------------------------------
+
+async function localReplyStream(
+  messages: { role: 'system' | 'user' | 'assistant'; content: string }[],
+  onDelta: (delta: string) => void,
+  signal: AbortSignal,
+): Promise<string> {
+  const cfg = localLlmConfig();
+  if (cfg.backend === 'llama_server') {
+    const model = cfg.model || localLlm.listInstalledGgufs()[0] || '';
+    if (!model) throw new Error('Set up a local model in Settings → AI Engine first.');
+    await ensureLocalLlamaReady(model, signal);
+    return localLlm.chatStreamLlamaServer(messages, { signal, onDelta });
+  }
+  if (cfg.backend === 'ollama') {
+    let model = cfg.model;
+    if (!model) {
+      const check = await localLlm.checkOllama(cfg.ollamaUrl, signal);
+      if (check.running && check.models.length) {
+        model = check.models[0]!;
+        saveLocalLlmConfig({ model });
+      }
+    }
+    if (!model) {
+      throw new Error('Set up a local model in Settings → AI Engine first.');
+    }
+    return localLlm.chatStreamOllama(cfg.ollamaUrl, model, messages, { signal, onDelta });
+  }
+  if (cfg.backend === 'compatible') {
+    const out = await connections.profile.complete(messages, signal);
+    onDelta(out);
+    return out;
+  }
+  // CLI agent fallback
+  const lastUser = messages.findLast((m) => m.role === 'user')?.content ?? '';
+  const out = await connections.assistAgent(lastUser, signal);
+  onDelta(out);
+  return out;
+}
+
+async function localSpeak(sentence: string, voiceId: string, signal: AbortSignal): Promise<string> {
+  const profileView = connections.profile.view(false);
+  const voiceMode = profileView.voice === 'heysimp' ? 'pocket' : profileView.voice;
+  if (voiceMode === 'pocket') {
+    if (!pocketTts.ready && pocketTts.isInstalled()) {
+      await pocketTts.prepare(() => pushSettingsSnapshot(), signal);
+    }
+    if (pocketTts.ready) {
+      return pocketTts.speak(sentence, { voiceId, signal });
+    }
+    // Pocket TTS weights not downloaded yet — stay silent with captions unless user sets it up or picks system voice.
+    return '';
+  }
+  return connections.profile.speak(sentence, signal);
+}
+
+// --- Chat & Focus routing -------------------------------------------------------------------
+
+async function handleFocusSay(message: string): Promise<void> {
+  if (!focus?.active) return;
+  focusAbort?.abort();
+  const controller = new AbortController();
+  focusAbort = controller;
+  moduleAskRouting = true;
+  send({ type: 'writing', text: 'Thinking…' });
+  try {
+    const res = await focus.reply(message, controller.signal);
+    if (controller.signal.aborted || focusAbort !== controller) {
+      send({ type: 'writing', text: '' });
+      return;
+    }
+    if (!res?.text) {
+      send({ type: 'writing', text: '' });
+      return;
+    }
+    const state = embeddedModules?.state();
+    if (state) moduleSpokenKey = `${state.runId}:${state.caption.trim() || res.text}`;
+    if (appMode === 'heysimp' && companion?.signedIn) {
+      await companion.speakFocusReply(res.text, res.emotion, { aloud: settings.voice && !state?.offline });
+    } else {
+      await localCompanion.speakFocusReply(res.text, res.emotion, { aloud: settings.voice && !state?.offline });
+    }
+  } finally {
+    moduleAskRouting = false;
+    if (focusAbort === controller) focusAbort = null;
+  }
+}
+
+async function handleSay(message: string): Promise<void> {
+  if (focus?.active) {
+    await handleFocusSay(message);
+    return;
+  }
+  if (appMode === 'heysimp') {
+    if (!companion?.signedIn) {
+      openSettings('engine');
+      return;
+    }
+    await companion.say(message);
+  } else {
+    await localCompanion.say(message);
+  }
+}
+
+// --- Embedded Modules (works in BOTH Local & HeySimp without popping a second window) -------
+
+function ensureEmbeddedModules(): EmbeddedModulesHost | null {
+  if (embeddedModules) return embeddedModules;
+  const dev = !app.isPackaged;
+  const directory = dev ? path.join(ROOT, '..', 'companion', 'dist') : path.join(process.resourcesPath, 'modules');
+  const entry = path.join(directory, 'embedded.cjs');
+  if (!existsSync(entry)) return null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const loaded = require(entry) as {
+      startEmbeddedModules?: (
+        el: typeof electron,
+        opts: {
+          distDir: string;
+          onModuleRun: (state: ModuleOverlayView | null) => void;
+          onModulesChange?: (snapshot: Omit<ModulesState, 'available'>) => void;
+          hasDesktopVoice?: () => boolean;
+          desktopCharacter?: () => { name: string; personality?: string; speakingStyle?: string; userName?: string } | null;
+          accountChat?: () => {
+            label: string;
+            chat: (
+              messages: readonly { role: 'system' | 'user' | 'assistant'; content: string }[],
+              opts: { maxTokens: number; signal?: AbortSignal },
+            ) => Promise<string | null>;
+          } | null;
+          sealer?: Sealer;
+        },
+      ) => EmbeddedModulesHost;
+    };
+    if (typeof loaded.startEmbeddedModules !== 'function') return null;
+    moduleSpokenKey = '';
+    embeddedModules = loaded.startEmbeddedModules(electron, {
+      distDir: directory,
+      hasDesktopVoice: () => (appMode === 'heysimp' ? Boolean(companion?.signedIn && companion.voice) : settings.voice),
+      desktopCharacter: () => activeCharacterPersona(),
+      accountChat: () => {
+        if (appMode === 'heysimp' && companion?.core) {
+          return {
+            label: `HeySimp · ${companion.characterName || 'Account'}`,
+            chat: async (messages, opts) => {
+              const activeCore = companion?.core;
+              if (!activeCore) return null;
+              const profile = await activeCore.store.getProfile().catch(() => null);
+              const model = modelFor(profile?.chatModel) || DEFAULT_CHAT_MODEL;
+              const stream = await activeCore.worker.chat(
+                { model, messages: [...messages], feature: 'chat', maxTokens: opts.maxTokens, temperature: 0.7 },
+                opts.signal,
+              );
+              let out = '';
+              for await (const chunk of stream) out += chunk;
+              return out.trim() || null;
+            },
+          };
+        }
+        const cfg = localLlmConfig();
+        if (cfg.backend === 'llama_server') {
+          const model = cfg.model || localLlm.listInstalledGgufs()[0] || '';
+          if (model) {
+            return {
+              label: `Local · ${model}`,
+              chat: async (messages, opts) => {
+                try {
+                  await ensureLocalLlamaReady(model, opts.signal);
+                  const out = await localLlm.chatStreamLlamaServer([...messages], { signal: opts.signal });
+                  return out.trim() || null;
+                } catch {
+                  return null;
+                }
+              },
+            };
+          }
+        }
+        if (cfg.backend === 'ollama' && cfg.model) {
+          return {
+            label: `Local · ${cfg.model}`,
+            chat: async (messages, opts) => {
+              try {
+                const out = await localLlm.chatStreamOllama(cfg.ollamaUrl, cfg.model, [...messages], { signal: opts.signal });
+                return out.trim() || null;
+              } catch {
+                return null;
+              }
+            },
+          };
+        }
+        return null;
+      },
+      sealer: keychain,
+      onModulesChange: () => pushSettingsSnapshot(),
+      onModuleRun: (state) => {
+        focus?.onModuleState(state);
+        send({ type: 'module', module: state });
+        pushSettingsSnapshot();
+        if (!state || state.status !== 'running') {
+          moduleSpokenKey = '';
+          return;
+        }
+        const rawCaption = state.caption.trim();
+        if (!rawCaption || moduleAskRouting) return;
+        const key = `${state.runId}:${rawCaption}`;
+        if (key === moduleSpokenKey) return;
+        moduleSpokenKey = key;
+        const parsed = focus ? focus.recordCallout(rawCaption) : parseEmotionPrefix(rawCaption);
+        if (!parsed.text) return;
+        if (appMode === 'heysimp' && companion?.signedIn) {
+          void companion.speakFocusReply(parsed.text, parsed.emotion, {
+            aloud: !state.muted && settings.voice && !state.offline,
+            skipIfSpeaking: true,
+          });
+        } else {
+          void localCompanion.speakFocusReply(parsed.text, parsed.emotion, {
+            aloud: !state.muted && settings.voice && !state.offline,
+            skipIfSpeaking: true,
+          });
+        }
+      },
+    });
+    return embeddedModules;
+  } catch (failure) {
+    log('modules: failed to initialize embedded host', failure);
+    return null;
+  }
+}
+
+function ensureFocusSession(): void {
+  if (focus) return;
+  focus = new FocusSession({
+    askModule: (message, timeoutMs) =>
+      embeddedModules
+        ? embeddedModules.ask(message, timeoutMs)
+        : Promise.resolve({ status: 'unavailable', reason: 'No active module.' }),
+    summarizeMatch: (timeoutMs) => (embeddedModules ? embeddedModules.summarizeMatch(timeoutMs) : Promise.resolve('')),
+    setLastMatchSummary: (summary) => embeddedModules?.setLastMatchSummary(summary),
+    fallbackChat: async (messages, signal) => {
+      if (appMode === 'heysimp' && companion?.core) {
+        const core = companion.core;
+        const profile = await core.store.getProfile().catch(() => null);
+        const model = modelFor(profile?.chatModel) || DEFAULT_CHAT_MODEL;
+        const stream = await core.worker.chat(
+          { model, messages: [...messages], feature: 'chat', maxTokens: 220, temperature: 0.7 },
+          signal,
+        );
+        let out = '';
+        for await (const chunk of stream) out += chunk;
+        return out.trim() || null;
+      }
+      try {
+        return await localReplyStream([...messages], () => undefined, signal ?? new AbortController().signal);
+      } catch {
+        return null;
+      }
+    },
+    persona: () => activeCharacterPersona(),
+    saveEpisode: async (summary, startedAt, endedAt) => {
+      const core = companion?.core;
+      const characterId = companion?.characterId;
+      if (appMode !== 'heysimp' || !core || !characterId) return;
+      await core.store.addEpisode(characterId, { summary, startedAt, endedAt });
+    },
+    onEnterFocus: () => {
+      if (mind?.screen.active) stopWatching();
+    },
+    log: (text) => log(text),
+  });
+}
+
+// --- Account / HeySimp Mode lifecycle -------------------------------------------------------
+
+function changeProfile(userId: string | null): void {
+  connections?.close();
+  connections = new Connections(app.getPath('userData'), userId, keychain, {
+    speech,
+    pocket: pocketTts,
+    copy: copySetup,
+    notice,
+    modules: () => openSettings('modules'),
+    welcome: () => welcomeStub,
+    character: () => activeCharacterName(),
+    canChange: () => (userId ? !(companion?.busy || talk?.active || mind?.call.active) : !localCompanion?.busy),
+  });
+}
+
+function cleanupForAccount(): ModelCleanup | null {
+  if (!companion?.owner) return null;
+  return new ModelCleanup(app.getPath('userData'), companion.owner);
+}
+
+async function startCompanionSession(userId: string): Promise<void> {
+  if (!companion) return;
+  await companion.start(userId);
+  const core = companion.core;
+  const library = companion.models;
+  if (!core || !library || companion.owner !== userId) return;
+  try {
+    const cleanup = cleanupForAccount();
+    if (cleanup && await cleanup.resume(core, library) && companion.core === core) await companion.refreshModel();
+  } catch {
+    if (companion.core === core) notice('Model cleanup is incomplete. It will resume on your next sign-in.');
+  }
+}
+
+function teardownHeySimpSession(): void {
+  unsubscribeAccount?.();
+  unsubscribeAccount = undefined;
+  void stopListening();
+  talk?.end();
+  talk = null;
+  listenAudio?.stop();
+  listenAudio = null;
+  mind?.stopWatching();
+  mind = null;
+  companion?.stop();
+  companion = null;
+  hearing?.close();
+  hearing = null;
+  speaker = null;
+  voiceStore = null;
+  voiceBook = null;
+  signInEmail = '';
+}
+
+async function startHeySimpSession(userId: string, userName: string, email: string): Promise<void> {
+  teardownHeySimpSession();
+  changeProfile(userId);
+  userFirstName = userName;
+  signInEmail = email;
+  hearing = new Hearing(path.join(app.getPath('userData'), 'models'), {
+    log: (text) => log(text),
+    stopped: (failure) => {
+      log('hearing: its thread stopped', failure);
+      sendVoices();
+      if (mind?.call.active) notice('She stopped hearing the call. Turn listen-in off and on again.');
+    },
+  });
+  speaker = new SpeakerModel(path.join(app.getPath('userData'), 'models'), hearing);
+  voiceStore = new VoiceStore(path.join(app.getPath('userData'), 'voices.sealed'), keychain);
+  voiceBook = new VoiceBook(voiceStore.load(), (saved) => {
+    try {
+      voiceStore?.save(saved);
+    } catch (failure) {
+      log('voices: saving failed', failure);
+    }
+  });
+  companion = new Companion({
+    createWorker: (options) => connections.worker(options),
+    token: (userId) => account.tokenFor(userId),
+    supabase: account.supabase,
+    inCall: () => Boolean(talk?.active || mind?.call.active),
+    speaking: () => herVoice() || !!(pendingVoice && pendingVoice.until > Date.now()),
+    onCharacterChanged: () => {
+      listenAudio?.stop();
+      mind?.resetCharacter();
+      pushSettingsSnapshot();
+    },
+    onView: (view: CompanionView) => {
+      if (appMode === 'heysimp') {
+        send({ type: 'view', ...view });
+        refreshTray();
+      }
+    },
+    onWriting: (writing) => { if (appMode === 'heysimp') send({ type: 'writing', text: writing }); },
+    onSaid: (said) => {
+      if (appMode !== 'heysimp') return;
+      pendingVoice = said.audio ? { id: said.id, until: Date.now() + 9000 } : null;
+      send({ type: 'said', ...said });
+    },
+    voiceOn: () => settings.voice,
+    idleSeconds: () => powerMonitor.getSystemIdleTime(),
+    visible: () => overlay?.isVisible() ?? false,
+    sayInTalk: (note, outcome) => (talk?.active ? (note ? talk.sayUpdate(note, outcome) : false) : null),
+    notify: (title, body) => {
+      if (Notification.isSupported()) new Notification({ title, body, silent: true }).show();
+    },
+    extraContext: () => {
+      const sections = mind?.sections() ?? [];
+      const mod = moduleContextSection(embeddedModules?.state() ?? null);
+      return mod ? [...sections, mod] : sections;
+    },
+    captureScreen,
+    notice: (text) => notice(text),
+    log: (text) => log(text),
+    see: async (image, question, acct, signal) => (await mind!.look(Buffer.from(image, 'base64'), question, acct, signal)).text,
+    speak: (note, aloud) => mind!.speak('report', note, aloud),
+  });
+  listenAudio = new ListenAudioRouter({
+    appSound: new AppSound((samples) => mind?.call.hearThem(samples)),
+    callAppSound: new CallAppSound((samples) => mind?.call.hearThem(samples)),
+    isActive: () => mind?.call.active ?? false,
+    view: () => listenView,
+    setWindowLoopback: (on) => send({ type: 'app-sound', on }),
+    onFailedToStart: () => { void stopListening(); },
+    notice,
+    log,
+  });
+  mind = new Mind({
+    ai: {
+      settings: aiSettings,
+      server: () => companion?.core?.worker ?? null,
+      onFound: () => refreshTray(),
+      log: (text) => log(text),
+    },
+    name: () => userFirstName,
+    character: () => companion?.characterName ?? '',
+    say: (note, aloud, signal) =>
+      talk?.active
+        ? new Promise<string | null>((resolve) => {
+            if (!talk!.sayUpdate(note, (said) => resolve(said ? note : null), signal)) resolve(null);
+          })
+        : (companion?.sayAside(note, aloud, signal) ?? Promise.resolve(null)),
+    herBusy: () => herVoice() || Boolean(talk?.active && talkView.phase !== 'listening'),
+    mood: (emotion) => send({ type: 'mood', emotion }),
+    call: {
+      them: hearing.channel(true),
+      you: hearing.channel(false),
+      voices: {
+        startCall: () => voiceBook?.startCall(),
+        place: (audio, text) => (speaker?.ready && voiceBook ? voiceBook.placeLine(speaker.print(audio), text) : null),
+        label: (line) => voiceBook?.lineLabel(line) ?? '',
+        endCall: () => voiceBook?.endCall(),
+      },
+      othersSpoke: () => talk?.othersSpoke(),
+      herVoice,
+    },
+    notes: {
+      notesWanted: () => settings.notes,
+      notesFolder: () => path.join(app.getPath('documents'), 'HeySimp Notes'),
+      owner: () => {
+        const core = companion?.core;
+        const characterId = companion?.characterId;
+        if (!core || !characterId) return null;
+        const present = () => companion?.core === core;
+        return {
+          present,
+          remember: async (brief, startedAt, endedAt) => {
+            if (!present()) return;
+            await core.store.addEpisode(characterId, {
+              summary: `${LISTENED_CALL_LABEL}${brief}`.slice(0, 600),
+              startedAt: new Date(startedAt),
+              endedAt: new Date(endedAt),
+            });
+          },
+        };
+      },
+    },
+    answeringLate: () => talk?.answeringLate(),
+    answerFocus: async (words, signal) => {
+      if (!focus?.active) return null;
+      moduleAskRouting = true;
+      try {
+        const res = await focus.reply(words, signal);
+        if (!res?.text || signal.aborted) return null;
+        const state = embeddedModules?.state();
+        if (state) moduleSpokenKey = `${state.runId}:${state.caption.trim() || res.text}`;
+        await companion?.speakFocusReply(res.text, res.emotion, { aloud: settings.voice && !state?.offline });
+        return res.text;
+      } finally {
+        moduleAskRouting = false;
+      }
+    },
+    capture: captureForWatch,
+    onWatchView: (view) => {
+      watchView = view;
+      send({ type: 'watch', ...view });
+    },
+    onListenView: (view) => {
+      const saved = view.notes === 'saved' && listenView.notes !== 'saved';
+      const failed = view.notes === 'failed' && listenView.notes !== 'failed';
+      listenView = view;
+      send({ type: 'listen', ...view });
+      sendVoices();
+      if (saved) send({ type: 'notice', text: '📝 Call notes saved in Documents › HeySimp Notes' });
+      if (failed) send({ type: 'notice', text: "Couldn't write the call notes this time." });
+    },
+    log: (text) => log(text),
+  });
+  void mind.providers.warm();
+  talk = new LiveTalk({
+    core: () => companion?.core ?? null,
+    characterId: () => companion?.characterId ?? null,
+    voice: () => companion?.voice ?? '',
+    hearing: liveHearing,
+    context: () => companion?.context() ?? [],
+    route: (message, turn) => companion?.noteFor(message, turn) ?? Promise.resolve(''),
+    answered: (turn) => companion?.answered(turn),
+    expressions: () => companion?.expressions ?? [],
+    play: (id, audio, face) => send({ type: 'play', id, audio, face }),
+    stopPlayback: () => send({ type: 'stop-voice' }),
+    microphone: (on) => {
+      talkMic = on;
+      applyMic();
+    },
+    onACall: () => mind?.call.active ?? false,
+    herName: () => companion?.characterName ?? '',
+    onLine: (line) => {
+      companion?.noteLine(line);
+      mind?.talkLine(line.speaker, line.text, line.id);
+    },
+    onUnline: (id) => companion?.forgetLine(id),
+    focusReply: (message, signal) => (focus?.active ? focus.asLiveTalkReply(message, signal) : null),
+    onView: (view) => {
+      talkView = view;
+      send({ type: 'live', ...view });
+      refreshTray();
+      if (view.phase === 'idle') restHearingLater();
+      if (view.phase === 'listening' || view.phase === 'idle') companion?.tick();
+    },
+  });
+
+  let activeUserId = userId;
+  unsubscribeAccount = account.onChange((signedIn, newSignIn) => {
+    const nextUserId = signedIn?.user.id ?? '';
+    if (signedIn && activeUserId === nextUserId && !newSignIn) return;
+    if (!signedIn || activeUserId !== nextUserId || newSignIn) {
+      void stopListening();
+      talk?.end();
+      send({ type: 'stop-voice' });
+      mind?.resetAccount();
+      pendingVoice = null;
+      playing.clear();
+      companion?.stop();
+    }
+    userFirstName = firstName(signedIn?.user.user_metadata);
+    signInEmail = signedIn?.user.email ?? '';
+    activeUserId = nextUserId;
+    if (signedIn && appMode === 'heysimp') {
+      changeProfile(signedIn.user.id);
+      void startCompanionSession(signedIn.user.id).then(() => {
+        pushStatus();
+        pushSettingsSnapshot();
+      });
+    } else {
+      pushStatus();
+      pushActiveView();
+      pushSettingsSnapshot();
+    }
+  });
+
+  await startCompanionSession(userId);
+  pushStatus();
+  pushActiveView();
+  pushSettingsSnapshot();
+}
+
+async function runSignIn(action: () => Promise<void>): Promise<void> {
+  if (signInBusy) return;
+  signInBusy = true;
+  signInNote = '';
+  pushSettingsSnapshot();
+  try {
+    await action();
+    const kept = await account.session();
+    if (kept) {
+      appMode = 'heysimp';
+      firstRun = false;
+      settings.mode = 'heysimp';
+      saveSettings();
+      await startHeySimpSession(kept.user.id, firstName(kept.user.user_metadata), kept.user.email ?? '');
+    }
+  } catch (failure) {
+    signInNote = failure instanceof SignInProblem || failure instanceof Error ? failure.message : 'Sign-in failed. Try again.';
+  } finally {
+    signInBusy = false;
+    pushSettingsSnapshot();
+  }
+}
+
+async function switchAppMode(next: AppMode): Promise<void> {
+  firstRun = false;
+  if (appMode === next && (next === 'local' || companion?.signedIn)) return;
+  stopLocalTalk();
+  send({ type: 'stop-voice' });
+  appMode = next;
+  settings.mode = next;
+  saveSettings();
+
+  if (next === 'local') {
+    teardownHeySimpSession();
+    changeProfile(null);
+    pushStatus();
+    localCompanion.refreshModel();
+    pushActiveView();
+    return;
+  }
+
+  // Switching to HeySimp: restore saved session if available; otherwise Settings shows inline Sign-In.
+  await account.supabase.auth.startAutoRefresh().catch(() => undefined);
+  const kept = await account.session().catch(() => null);
+  if (kept) {
+    await startHeySimpSession(kept.user.id, firstName(kept.user.user_metadata), kept.user.email ?? '');
+  } else {
+    pushStatus();
+    pushActiveView();
+  }
+}
+
+// --- The ONE unified Settings modal ---------------------------------------------------------
+
+function openSettings(tab?: SettingsTab): void {
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    if (tab && settingsHub) settingsHub.setTab(tab);
+    if (settingsWindow.isMinimized()) settingsWindow.restore();
+    settingsWindow.show();
+    settingsWindow.focus();
+    return;
+  }
+
+  const win = new BrowserWindow({
+    title: 'HeySimp · Settings',
+    width: 960,
+    height: 680,
+    minWidth: 820,
+    minHeight: 580,
+    show: false,
+    autoHideMenuBar: true,
+    backgroundColor: '#181222',
+    webPreferences: {
+      preload: path.join(PRELOAD_DIR, 'settings.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      spellcheck: false,
+      devTools: !app.isPackaged,
+    },
+  });
+  win.setMenuBarVisibility(false);
+  settingsWindow = win;
+
+  const hub = new SettingsHub({
+    getMode: () => appMode,
+    isFirstRun: () => firstRun,
+    setMode: (mode) => switchAppMode(mode),
+    getSignIn: () => signInState(),
+    signInGoogle: () => runSignIn(() =>
+      account.signInWithGoogle(async (url) => {
+        signInNote = 'Finish signing in in your browser…';
+        pushSettingsSnapshot();
+        await shell.openExternal(url);
+      }),
+    ),
+    signInPassword: (email, password) => runSignIn(() => account.signInWithPassword(email, password)),
+    signInCancel: () => {
+      account.cancelSignIn();
+      signInNote = '';
+    },
+    signOut: async () => {
+      await account.signOut();
+      teardownHeySimpSession();
+      changeProfile(null);
+      pushStatus();
+      pushActiveView();
+    },
+    getAppearance: () => settings.appearance,
+    setAppearance: (next) => {
+      settings.appearance = next;
+      fitOverlay();
+      pushStatus();
+    },
+    getVoiceEnabled: () => settings.voice,
+    setVoiceEnabled: (enabled) => setVoice(enabled),
+    accountCore: () => companion?.core ?? null,
+    accountLibrary: () => companion?.models ?? null,
+    accountCharacterId: () => companion?.characterId ?? null,
+    accountChooseCharacter: async (id) => {
+      if (companion) await companion.chooseCharacter(id);
+    },
+    accountEditedCharacter: (row) => {
+      companion?.editedCharacter(row);
+    },
+    accountRefreshModel: async () => {
+      if (companion) await companion.refreshModel();
+    },
+    accountAppliedModel: (character, detail, tuning) => {
+      companion?.applied(character, detail, tuning);
+    },
+    accountCleanup: () => cleanupForAccount(),
+    localCompanion: () => localCompanion,
+    pocketTts: () => pocketTts,
+    localLlm: () => localLlm,
+    probeHardware: () => probeHardware(path.join(app.getPath('userData'), 'models'), {
+      gpuInfo: () => app.getGPUInfo('complete'),
+    }),
+    getLocalLlmConfig: () => localLlmConfig(),
+    saveLocalLlmConfig: (patch) => saveLocalLlmConfig(patch),
+    connections: () => connections,
+    systemVoices: () => speech.voices(),
+    modules: () => ensureEmbeddedModules(),
+    pickModelFile: async () => {
+      const picked = await dialog.showOpenDialog(win, {
+        title: 'Import VRM or Pro2D ZIP model',
+        properties: ['openFile'],
+        filters: [{ name: 'VRM or Pro2D ZIP', extensions: ['vrm', 'zip'] }, { name: 'All files', extensions: ['*'] }],
+      });
+      return picked.canceled ? null : (picked.filePaths[0] ?? null);
+    },
+    pickPhotoFile: async () => {
+      const picked = await dialog.showOpenDialog(win, {
+        title: 'Choose portrait image for new Pro2D model',
+        properties: ['openFile'],
+        filters: [{ name: 'Portrait images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+      });
+      return picked.canceled ? null : (picked.filePaths[0] ?? null);
+    },
+    pickAudioFile: async () => {
+      const picked = await dialog.showOpenDialog(win, {
+        title: 'Choose voice clip (3–15s recording)',
+        properties: ['openFile'],
+        filters: appMode === 'local'
+          ? [{ name: 'WAV audio', extensions: ['wav'] }]
+          : [{ name: 'Audio files', extensions: ['wav', 'mp3', 'm4a', 'ogg', 'webm', 'flac'] }],
+      });
+      return picked.canceled ? null : (picked.filePaths[0] ?? null);
+    },
+    pickCardFile: async () => {
+      const picked = await dialog.showOpenDialog(win, {
+        title: 'Import character card',
+        properties: ['openFile'],
+        filters: [{ name: 'Character cards', extensions: ['png', 'json', 'charx', 'txt'] }],
+      });
+      return picked.canceled ? null : (picked.filePaths[0] ?? null);
+    },
+    pickCardExport: async () => {
+      const picked = await dialog.showSaveDialog(win, {
+        title: 'Export character card',
+        defaultPath: `${activeCharacterName() || 'Character'}.json`,
+        filters: [{ name: 'Character Card V2', extensions: ['json'] }],
+      });
+      return picked.canceled ? null : (picked.filePath ?? null);
+    },
+    confirmDeleteModel: async (name, people) => {
+      const result = await dialog.showMessageBox(win, {
+        type: 'warning',
+        buttons: ['Cancel', people.length ? 'Switch to Alya and delete' : 'Delete'],
+        defaultId: 0,
+        cancelId: 0,
+        message: `Delete ${name}?`,
+        detail: people.length
+          ? `Characters using this model will switch to Alya:\n\n${people.join('\n')}`
+          : 'Deletion cannot be undone.',
+      });
+      return result.response === 1;
+    },
+    push: (snapshot) => {
+      if (!win.isDestroyed()) win.webContents.send('settings:snapshot', snapshot);
+    },
+    close: () => {
+      if (!win.isDestroyed()) win.close();
+    },
+  });
+  if (tab) hub.setTab(tab);
+  settingsHub = hub;
+
+  win.once('ready-to-show', () => win.show());
+  win.once('closed', () => {
+    hub.close();
+    if (settingsWindow === win) {
+      settingsWindow = null;
+      settingsHub = null;
+    }
+  });
+  void win.loadURL(`${OVERLAY_ORIGIN}/settings.html`);
+}
+
+// --- IPC listeners --------------------------------------------------------------------------
 
 function fromOverlay(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
   return overlay !== null && !overlay.isDestroyed() && event.sender === overlay.webContents &&
     isOwnPage(event.senderFrame?.url ?? '', 'overlay.html');
 }
 
-function fromSignIn(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
-  return signInWindow !== null && !signInWindow.isDestroyed() && event.sender === signInWindow.webContents &&
-    isOwnPage(event.senderFrame?.url ?? '', 'signin.html');
+function fromSettings(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+  return settingsWindow !== null && !settingsWindow.isDestroyed() && event.sender === settingsWindow.webContents &&
+    event.senderFrame === settingsWindow.webContents.mainFrame &&
+    isOwnPage(event.senderFrame.url, 'settings.html');
 }
 
-const text = (value: unknown, max: number): string => (typeof value === 'string' ? value.slice(0, max) : '');
-
 async function showCharacters(): Promise<void> {
-  if (!overlay || companion.switching) return;
+  if (!overlay) return;
+  if (appMode === 'local') {
+    const choices = localCompanion.characterChoices();
+    const items = [
+      ...characterMenu(choices, localCompanion.characterId, (id) => {
+        localCompanion.chooseCharacter(id);
+        pushSettingsSnapshot();
+      }),
+      { type: 'separator' as const },
+      { label: 'Manage characters in Settings…', click: () => openSettings('personality') },
+    ];
+    Menu.buildFromTemplate(items).popup({ window: overlay });
+    return;
+  }
+  if (!companion?.core || companion.switching) {
+    openSettings('personality');
+    return;
+  }
   const owner = companion.core;
-  if (!owner) return;
   try {
     const choices = await companion.characterChoices();
     if (owner !== companion.core || !overlay?.isVisible()) return;
-    if (!choices.length) return notice('No characters available.');
-    const items = characterMenu(choices, companion.characterId, (id) => {
-      if (owner === companion.core) void companion.chooseCharacter(id);
-    });
+    const items = [
+      ...characterMenu(choices, companion.characterId, (id) => {
+        if (owner === companion?.core) void companion.chooseCharacter(id);
+      }),
+      { type: 'separator' as const },
+      { label: 'Manage characters in Settings…', click: () => openSettings('personality') },
+    ];
     Menu.buildFromTemplate(items).popup({ window: overlay });
   } catch {
-    if (owner === companion.core) notice("Couldn't load your characters. Try again.");
+    if (owner === companion?.core) notice("Couldn't load your characters. Try again.");
   }
 }
 
 function listen(): void {
-  ipcMain.handle('models:action', async (event, action: ModelsAction) => {
-    if (!modelsWindow || modelsWindow.isDestroyed() || event.sender !== modelsWindow.webContents ||
-      event.senderFrame !== modelsWindow.webContents.mainFrame ||
-      !isOwnPage(event.senderFrame.url, 'models.html')) return null;
-    return models?.act(action) ?? null;
+  ipcMain.handle('settings:action', async (event, action: SettingsAction) => {
+    if (!fromSettings(event) || !settingsHub) return null;
+    return settingsHub.act(action);
   });
+
   ipcMain.handle('desk:characters', async (event) => {
     if (fromOverlay(event)) await showCharacters();
   });
   ipcMain.on('desk:expressions', (event, model: unknown, revision: unknown, list: unknown) => {
-    if (fromOverlay(event)) companion.drawn(model, revision, list);
+    if (fromOverlay(event) && appMode === 'heysimp') companion?.drawn(model, revision, list);
   });
   ipcMain.on('desk:retry-model', (event) => {
-    if (fromOverlay(event)) void companion.refreshModel();
+    if (!fromOverlay(event)) return;
+    if (appMode === 'heysimp') void companion?.refreshModel();
+    else localCompanion.refreshModel();
+  });
+  ipcMain.on('desk:open-settings', (event, rawTab: unknown) => {
+    if (!fromOverlay(event)) return;
+    const tab = rawTab === 'personality' || rawTab === 'look' || rawTab === 'voice' || rawTab === 'modules' || rawTab === 'engine'
+      ? rawTab : undefined;
+    openSettings(tab);
   });
   ipcMain.on('desk:appearance', (event) => {
-    if (!fromOverlay(event) || !overlay) return;
-    Menu.buildFromTemplate(appearanceMenu(settings.appearance, trayActs)).popup({ window: overlay });
+    if (fromOverlay(event)) openSettings('look');
   });
   ipcMain.on('desk:ready', (event) => {
     if (!fromOverlay(event)) return;
     pushStatus();
-    companion.push();
+    pushActiveView();
     send({ type: 'live', ...talkView });
     send({ type: 'module', module: embeddedModules?.state() ?? null });
   });
   ipcMain.on('desk:hot', (event, rects: unknown) => {
-    if (!fromOverlay(event)) return;
-    hot = cleanRects(rects);
+    if (fromOverlay(event)) hot = cleanRects(rects);
   });
   ipcMain.on('desk:hover', (event, inside: unknown) => {
     if (fromOverlay(event)) setHover(inside === true);
@@ -851,8 +1651,10 @@ function listen(): void {
   });
   ipcMain.handle('desk:history', async (event, before: unknown) => {
     if (!fromOverlay(event)) return [];
+    const cursor = typeof before === 'string' && before ? before.slice(0, 64) : undefined;
+    if (appMode === 'local') return localCompanion.history(cursor);
     try {
-      return await companion.history(typeof before === 'string' && before ? before.slice(0, 64) : undefined);
+      return await (companion?.history(cursor) ?? Promise.resolve([]));
     } catch (failure) {
       log('history failed', failure);
       return null;
@@ -860,37 +1662,40 @@ function listen(): void {
   });
   ipcMain.on('desk:say', (event, message: unknown) => {
     if (!fromOverlay(event)) return;
-    const clean = text(message, 2000).trim();
+    const clean = cleanText(message, 2000).trim();
     if (!clean) return;
-    if (focus?.active) {
-      void handleFocusSay(clean);
-      return;
-    }
-    void companion.say(clean);
+    void handleSay(clean);
   });
   ipcMain.on('desk:hush', (event) => {
     if (!fromOverlay(event)) return;
     focusAbort?.abort();
     focusAbort = null;
-    companion.hush();
+    companion?.hush();
+    localCompanion.hush();
     send({ type: 'stop-voice' });
-    if (talk.active) talk.interrupt();
+    if (talk?.active) talk.interrupt();
   });
   ipcMain.on('desk:live', (event, what: unknown) => {
     if (!fromOverlay(event)) return;
     if (what === 'toggle') toggleLiveTalk();
-    else if (what === 'mute') talk.toggleMute();
+    else if (what === 'mute') {
+      if (appMode === 'local') {
+        localTalkMuted = !localTalkMuted;
+        pushLocalTalkView(localTalkActive ? 'listening' : 'idle');
+      } else {
+        talk?.toggleMute();
+      }
+    }
   });
   ipcMain.on('desk:audio', (event, samples: unknown, source: unknown) => {
     if (!fromOverlay(event)) return;
     if (!(samples instanceof Float32Array) || samples.length === 0 || samples.length > MAX_AUDIO_SAMPLES) return;
     if (source === 'app') {
-      mind.call.hearThem(samples);
+      mind?.call.hearThem(samples);
       return;
     }
-    // Whisper consumes the samples before the call recorder can transfer the buffer.
-    if (talk.active && talkMic) liveHearing.hear(samples);
-    mind.call.hearYou(samples);
+    if ((talk?.active && talkMic) || (localTalkActive && !localTalkMuted)) liveHearing.hear(samples);
+    mind?.call.hearYou(samples);
   });
   ipcMain.on('desk:listen', (event) => {
     if (fromOverlay(event)) void toggleListen();
@@ -900,28 +1705,32 @@ function listen(): void {
   });
   ipcMain.on('desk:name-voice', (event, id: unknown, name: unknown) => {
     if (!fromOverlay(event) || typeof id !== 'number' || !Number.isInteger(id) || typeof name !== 'string') return;
-    if (voiceBook.name(id, name.slice(0, MAX_NAME_CHARS))) {
-      log('voices: a voice was named');
-      sendVoices();
-    }
+    if (voiceBook?.name(id, name.slice(0, MAX_NAME_CHARS))) sendVoices();
   });
   ipcMain.on('desk:look', (event) => {
-    if (fromOverlay(event)) void companion.lookNow();
+    if (fromOverlay(event)) void triggerLookOnce();
   });
   ipcMain.on('desk:look-menu', (event) => {
     if (!fromOverlay(event) || !overlay) return;
-    if (!companion.signedIn) {
-      openSignIn();
+    if (appMode === 'local') {
+      void triggerLookOnce();
+      return;
+    }
+    if (!companion?.signedIn) {
+      openSettings('engine');
       return;
     }
     const watching = mind?.screen.active ? mind.screen.toolName : null;
-    Menu.buildFromTemplate(
-      lookMenu(watching, {
-        look: () => void companion.lookNow(),
+    const items = [
+      ...lookMenu(watching, {
+        look: () => void triggerLookOnce(),
         startWatching: () => void startWatchingFromMenu(),
         stopWatching: () => stopWatching(),
       }),
-    ).popup({ window: overlay });
+      { type: 'separator' as const },
+      { label: mind?.call.active ? 'Stop call listen-in' : 'Listen in on a call', click: () => void toggleListen() },
+    ];
+    Menu.buildFromTemplate(items).popup({ window: overlay });
   });
   ipcMain.on('desk:open-notes', (event) => {
     if (fromOverlay(event)) void openNotes(listenView.notesPath);
@@ -932,23 +1741,23 @@ function listen(): void {
     if (pendingVoice?.id === id) pendingVoice = null;
     if (status === 'started') playing.set(id, Date.now());
     else if (playing.delete(id)) voiceTailUntil = Date.now() + VOICE_TAIL_MS;
-    talk.playback(id, status, typeof duration === 'number' && Number.isFinite(duration) ? duration : undefined);
-    if (status !== 'started') companion.tick();
+    talk?.playback(id, status, typeof duration === 'number' && Number.isFinite(duration) ? duration : undefined);
+    if (status !== 'started') companion?.tick();
   });
   ipcMain.on('desk:undo-send', (event, id: unknown) => {
-    if (fromOverlay(event)) companion.undoSend(text(id, 80));
+    if (fromOverlay(event)) companion?.undoSend(cleanText(id, 80));
   });
   ipcMain.on('desk:answer-ask', (event, id: unknown, answer: unknown) => {
-    if (fromOverlay(event)) void companion.answerAsk(text(id, 100), text(answer, 1000));
+    if (fromOverlay(event)) void companion?.answerAsk(cleanText(id, 100), cleanText(answer, 1000));
   });
   ipcMain.on('desk:dismiss-ask', (event, id: unknown) => {
-    if (fromOverlay(event)) companion.dismissAsk(text(id, 100));
+    if (fromOverlay(event)) companion?.dismissAsk(cleanText(id, 100));
   });
   ipcMain.on('desk:voice', (event) => {
     if (fromOverlay(event)) setVoice(!settings.voice);
   });
   ipcMain.on('desk:open-modules', (event) => {
-    if (fromOverlay(event)) openModules();
+    if (fromOverlay(event)) openSettings('modules');
   });
   ipcMain.on('desk:module-action', (event, command: unknown) => {
     if (!fromOverlay(event) || !embeddedModules || !command || typeof command !== 'object') return;
@@ -964,7 +1773,7 @@ function listen(): void {
       const mode = (command as { mode?: unknown }).mode;
       if (mode === 'active' || mode === 'company' || mode === 'quiet' || mode === 'review') void embeddedModules.act({ type, mode });
     } else if (type === 'ask' || type === 'correct') {
-      const question = text((command as { text?: unknown }).text, 240);
+      const question = cleanText((command as { text?: unknown }).text, 240);
       if (question || type === 'correct') void embeddedModules.act({ type, text: question });
     }
   });
@@ -972,55 +1781,25 @@ function listen(): void {
     if (fromOverlay(event)) hideOverlay();
   });
   ipcMain.on('desk:sign-in', (event) => {
-    if (fromOverlay(event)) openSignIn();
-  });
-
-  ipcMain.on('signin:ready', (event) => {
-    if (fromSignIn(event)) pushSignIn();
-  });
-  ipcMain.on('signin:google', (event) => {
-    if (!fromSignIn(event)) return;
-    void signIn(() =>
-      account.signInWithGoogle(async (url) => {
-        if (!signInWindow || (welcomeWindow && welcome.view().mode !== 'account')) return;
-        signInNote = 'Finish signing in in your browser…';
-        pushSignIn();
-        await shell.openExternal(url);
-      }),
-    );
-  });
-  ipcMain.on('signin:password', (event, email: unknown, password: unknown) => {
-    if (!fromSignIn(event)) return;
-    void signIn(() => account.signInWithPassword(text(email, 320), text(password, 200)));
-  });
-  ipcMain.on('signin:cancel', (event) => {
-    if (fromSignIn(event)) account.cancelSignIn();
+    if (fromOverlay(event)) openSettings('engine');
   });
 }
 
-// --- locking the windows down ------------------------------------------------------------
+// --- Zero-network CSP lockdown --------------------------------------------------------------
 
 function lockDown(): void {
   const web = session.defaultSession;
-  // The windows never use the network: this process does the talking.
   web.webRequest.onBeforeRequest(
     { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*', 'ftp://*/*', 'file://*/*'] },
     (_details, callback) => callback({ cancel: true }),
   );
-  // The two conversation windows can ask for audio. The stage and sign-in page cannot.
   const micFor = (contents: Electron.WebContents | null, permission: string) =>
-    permission === 'media' && !!contents && (
-      (overlay !== null && !overlay.isDestroyed() && contents === overlay.webContents) ||
-      (welcomeWindow !== null && !welcomeWindow.isDestroyed() && contents === welcomeWindow.webContents &&
-        welcome.view().mode === 'local' && welcome.view().speech === 'ready')
-    );
+    permission === 'media' && !!contents && overlay !== null && !overlay.isDestroyed() && contents === overlay.webContents;
   web.setPermissionRequestHandler((contents, permission, callback, details) => {
     const audioOnly = !('mediaTypes' in details) || (details.mediaTypes ?? []).every((t) => t === 'audio');
     callback(micFor(contents, permission) && audioOnly);
   });
   web.setPermissionCheckHandler((contents, permission) => micFor(contents, permission));
-  // Windows and macOS: the computer's sound for listen-in, asked for by the overlay as a screen
-  // share whose picture it drops at once. Only while listening in.
   web.setDisplayMediaRequestHandler((request, callback) => {
     const fromUs = overlay !== null && !overlay.isDestroyed() && request.frame?.url.startsWith(OVERLAY_ORIGIN) === true;
     if (!fromUs || !(mind?.call.active ?? false) || process.platform === 'linux') {
@@ -1044,8 +1823,9 @@ function lockDown(): void {
   protocol.handle(SCHEME, async (request) => {
     const page = request.method === 'GET' ? pageFor(request.url) : null;
     if (page === null) {
-      if (models?.assets.owns(request.url)) return models.assets.serve(request);
-      if (overlay && companion) return companion.avatars.serve(request);
+      if (settingsHub?.previewAssets.owns(request.url)) return settingsHub.previewAssets.serve(request);
+      if (appMode === 'local' && localCompanion?.avatars.owns(request.url)) return localCompanion.avatars.serve(request);
+      if (companion?.avatars.owns(request.url)) return companion.avatars.serve(request);
       return new Response('Not found', { status: 404 });
     }
     try {
@@ -1058,667 +1838,99 @@ function lockDown(): void {
   });
 }
 
-// --- starting --------------------------------------------------------------------------------
+// --- Boot -----------------------------------------------------------------------------------
 
 async function start(): Promise<void> {
   log(`start ${app.getVersion()} ${process.platform} ${process.arch} electron ${process.versions.electron}`);
   if (process.platform === 'darwin') app.dock?.hide();
   lockDown();
   listen();
+
   const folder = app.getPath('userData');
+  settings = settingsStore.load();
+
   const bundledWhisper = app.isPackaged && process.platform === 'win32'
     ? path.join(process.resourcesPath, 'whisper')
     : undefined;
-  speech = new LocalSpeech(path.join(folder, 'models'),
-    bundledWhisper && existsSync(bundledWhisper) ? bundledWhisper : undefined);
-  ipcMain.handle('welcome', (event, action: unknown, arg: unknown, extra: unknown) => {
-    if (!welcomeWindow || welcomeWindow.isDestroyed() || event.sender !== welcomeWindow.webContents ||
-      event.senderFrame !== event.sender.mainFrame || !isOwnPage(event.senderFrame?.url ?? '', 'welcome.html')) return;
-    return welcome.act(action, arg, extra);
-  });
-  ipcMain.handle('studio', (event, action: unknown, input: unknown, create: unknown) => {
-    const win = studioWindow;
-    if (!win || !studio || win.isDestroyed() || event.sender !== win.webContents ||
-      event.senderFrame !== win.webContents.mainFrame || !isOwnPage(event.senderFrame?.url ?? '', 'studio.html')) return;
-    if (action === 'close') return win.close();
-    return studio.act(action, input, create);
-  });
-  ipcMain.handle('providers', (event, action: unknown, input: unknown) => {
-    const win = providerWindow;
-    if (!win || !providerAbort || win.isDestroyed() || event.sender !== win.webContents ||
-      event.senderFrame !== win.webContents.mainFrame || !isOwnPage(event.senderFrame?.url ?? '', 'providers.html')) return;
-    if (action === 'close') return win.close();
-    return connections.act(action, input, providerAbort.signal);
-  });
-  await launchWelcome(false);
-}
+  const bundledPocket = app.isPackaged
+    ? path.join(process.resourcesPath, 'pocket-tts')
+    : undefined;
+  const starterDirs = [
+    path.join(folder, 'local', 'starters'),
+    ...(app.isPackaged ? [path.join(process.resourcesPath, 'starters')] : [path.join(ROOT, '..', 'engine', 'assets', 'characters')]),
+  ];
 
-function copySetup(message: string): boolean {
-  try {
-    clipboard.writeText(message);
-    return clipboard.readText().replace(/\r\n/g, '\n') === message;
-  } catch { return false; }
-}
-
-function changeProfile(userId: string | null): void {
-  studioWindow?.destroy();
-  providerWindow?.destroy();
-  connections?.close();
-  connections = new Connections(app.getPath('userData'), userId, keychain, {
-    speech, copy: copySetup, notice, modules: openModules,
-    welcome: () => welcome, character: () => companion?.characterName ?? '',
-    canChange: () => userId ? !companion.busy && !talk.active && !mind.call.active
-      : welcome.view().agent !== 'responding',
+  speech = new LocalSpeech(path.join(folder, 'models'), bundledWhisper && existsSync(bundledWhisper) ? bundledWhisper : undefined);
+  pocketTts = new PocketTts(
+    path.join(folder, 'models'),
+    path.join(folder, 'local', 'voices'),
+    bundledPocket && existsSync(bundledPocket) ? bundledPocket : undefined,
+  );
+  localLlm = new LocalLlm(path.join(folder, 'models'), {
+    onStatus: () => pushSettingsSnapshot(),
   });
-}
-
-function openStudio(): void {
-  if (studioWindow) { studioWindow.show(); studioWindow.focus(); return; }
-  if (providerWindow) { providerWindow.focus(); return; }
-  const owner = connections;
-  const connected = owner.profile.connected;
-  const core = connected ? companion.core : null;
-  const id = connected ? companion.characterId : null;
-  if (connected && (!core || !id)) return notice('Choose a character first.');
-  const active = () => owner === connections && (connected ? core === companion.core && id === companion.characterId
-    : welcome.view().mode === 'local');
-  const busy = () => connected ? companion.busy || talk.active || mind.call.active : welcome.view().agent === 'responding';
-  if (busy()) return notice('Finish the current conversation turn or call first.');
-  const win = new BrowserWindow({
-    title: 'HeySimp · Character studio', width: 780, height: 780, minWidth: 480, minHeight: 540,
-    show: false, autoHideMenuBar: true, backgroundColor: '#f8f3fc',
-    parent: welcomeWindow ?? undefined, modal: !!welcomeWindow,
-    webPreferences: { preload: path.join(PRELOAD_DIR, 'studio.js'), contextIsolation: true, nodeIntegration: false,
-      sandbox: true, spellcheck: false, devTools: !app.isPackaged },
-  });
-  studioWindow = win;
-  const editor = studio = new Studio({
-    connections: owner, welcome, active, busy,
-    account: core && id ? {
-      worker: core.worker,
-      editor: new AccountStudio(core, id, () => active() && !busy() && !win.isDestroyed(),
-        studioCache(path.join(app.getPath('userData'), 'studio'), keychain)),
-      saved: async (row) => {
-        if (row.id === id) companion.editedCharacter(row);
-        else await companion.chooseCharacter(row.id);
-        if (companion.core === core) notice(companion.characterId === row.id
-          ? 'Character saved.' : 'Saved. Choose your new character from the character menu.');
-      },
-    } : undefined,
-    pick: async () => {
-      const chosen = await dialog.showOpenDialog(win, {
-        title: 'Import a character card', properties: ['openFile'],
-        filters: [{ name: 'Character cards', extensions: ['png', 'json', 'charx', 'txt'] }],
-      });
-      return chosen.canceled ? null : chosen.filePaths[0] ?? null;
-    },
-    destination: async () => {
-      const chosen = await dialog.showSaveDialog(win, {
-        title: 'Export character card', defaultPath: 'Character.json',
-        filters: [{ name: 'Character Card V2', extensions: ['json'] }],
-      });
-      return chosen.canceled ? null : chosen.filePath ?? null;
-    },
-  });
-  win.once('ready-to-show', () => win.show());
-  win.once('closed', () => {
-    editor.close();
-    if (studioWindow === win) { studioWindow = null; studio = undefined; }
-  });
-  void win.loadURL(OVERLAY_ORIGIN + '/studio.html').catch(() => {
-    if (!win.isDestroyed()) win.destroy();
-  });
-}
-
-function openProviders(): void {
-  if (studioWindow) { studioWindow.focus(); return; }
-  if (providerWindow) { providerWindow.show(); providerWindow.focus(); return; }
-  const win = new BrowserWindow({
-    title: 'HeySimp · AI & voice', width: 540, height: 700, minWidth: 375, minHeight: 460, show: false,
-    parent: welcomeWindow ?? undefined, modal: !!welcomeWindow, autoHideMenuBar: true,
-    backgroundColor: '#f8f3fc',
-    webPreferences: { preload: path.join(PRELOAD_DIR, 'providers.js'), contextIsolation: true,
-      nodeIntegration: false, sandbox: true, spellcheck: false, devTools: !app.isPackaged },
-  });
-  providerWindow = win;
-  const task = providerAbort = new AbortController();
-  win.once('ready-to-show', () => win.show());
-  win.once('closed', () => {
-    task.abort();
-    if (providerWindow === win) { providerAbort = undefined; providerWindow = null; }
-  });
-  void win.loadURL(OVERLAY_ORIGIN + '/providers.html').catch(() => {
-    if (!win.isDestroyed()) win.destroy();
-  });
-}
-
-async function handleFocusSay(message: string): Promise<void> {
-  if (!focus?.active || !companion?.signedIn) return;
-  focusAbort?.abort();
-  const controller = new AbortController();
-  focusAbort = controller;
-  moduleAskRouting = true;
-  send({ type: 'writing', text: 'Thinking…' });
-  try {
-    const res = await focus.reply(message, controller.signal);
-    if (controller.signal.aborted || focusAbort !== controller) {
-      send({ type: 'writing', text: '' });
-      return;
-    }
-    if (!res?.text) {
-      send({ type: 'writing', text: '' });
-      return;
-    }
-    const state = embeddedModules?.state();
-    if (state) moduleSpokenKey = `${state.runId}:${state.caption.trim() || res.text}`;
-    await companion.speakFocusReply(res.text, res.emotion, { aloud: settings.voice && !state?.offline });
-  } finally {
-    moduleAskRouting = false;
-    if (focusAbort === controller) focusAbort = null;
-  }
-}
-
-function openModules(): void {
-  if (embeddedModules) {
-    embeddedModules.open();
-    return;
-  }
-  const dev = !app.isPackaged;
-  const directory = dev ? path.join(ROOT, '..', 'companion', 'dist') : path.join(process.resourcesPath, 'modules');
-  const entry = path.join(directory, 'embedded.cjs');
-  if (!existsSync(entry)) {
-    dialog.showErrorBox('Modules unavailable', 'This copy is missing its module library. Build companion or download HeySimp again.');
-    return;
-  }
-  try {
-    // Load the embedded single-process module host (no detached 2nd Electron process).
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const loaded = require(entry) as {
-      startEmbeddedModules?: (
-        el: typeof electron,
-        opts: {
-          distDir: string;
-          onModuleRun: (state: ModuleOverlayView | null) => void;
-          hasDesktopVoice?: () => boolean;
-          desktopCharacter?: () => { name: string; personality?: string; speakingStyle?: string; userName?: string } | null;
-          accountChat?: () => {
-            label: string;
-            chat: (
-              messages: readonly { role: 'system' | 'user' | 'assistant'; content: string }[],
-              opts: { maxTokens: number; signal?: AbortSignal },
-            ) => Promise<string | null>;
-          } | null;
-          sealer?: Sealer;
-        },
-      ) => EmbeddedModulesHost;
-    };
-    if (typeof loaded.startEmbeddedModules !== 'function') throw Error('embedded modules entry missing');
-    moduleSpokenKey = '';
-    embeddedModules = loaded.startEmbeddedModules(electron, {
-      distDir: directory,
-      hasDesktopVoice: () => Boolean(companion?.signedIn && companion?.voice),
-      desktopCharacter: () => {
-        const p = companion?.characterPersona;
-        return p ? { ...p, ...(userFirstName ? { userName: userFirstName } : {}) } : null;
-      },
-      accountChat: () => {
-        const core = companion?.core;
-        if (!core) return null;
-        return {
-          label: `HeySimp · ${companion.characterName || 'Account'}`,
-          chat: async (messages, opts) => {
-            const activeCore = companion?.core;
-            if (!activeCore) return null;
-            const profile = await activeCore.store.getProfile().catch(() => null);
-            const model = modelFor(profile?.chatModel) || DEFAULT_CHAT_MODEL;
-            const stream = await activeCore.worker.chat(
-              { model, messages: [...messages], feature: 'chat', maxTokens: opts.maxTokens, temperature: 0.7 },
-              opts.signal,
-            );
-            let out = '';
-            for await (const chunk of stream) out += chunk;
-            return out.trim() || null;
-          },
-        };
-      },
-      sealer: keychain,
-      onModuleRun: (state) => {
-        focus?.onModuleState(state);
-        send({ type: 'module', module: state });
-        if (!state || state.status !== 'running') {
-          moduleSpokenKey = '';
-          return;
-        }
-        const rawCaption = state.caption.trim();
-        if (!rawCaption || moduleAskRouting) return;
-        const key = `${state.runId}:${rawCaption}`;
-        if (key === moduleSpokenKey) return;
-        moduleSpokenKey = key;
-        const parsed = focus ? focus.recordCallout(rawCaption) : parseEmotionPrefix(rawCaption);
-        if (!parsed.text) return;
-        void companion?.speakFocusReply(parsed.text, parsed.emotion, {
-          aloud: !state.muted && settings.voice && !state.offline,
-          skipIfSpeaking: true,
-        });
-      },
-    });
-    embeddedModules.open();
-  } catch (failure) {
-    log('modules: failed to open embedded host', failure);
-    dialog.showErrorBox('Modules unavailable', 'Could not open the module library.');
-  }
-}
-
-function leaveLogin(): void {
-  signInWindow?.close();
-  account?.cancelSignIn();
-  if (account) void account.supabase.auth.stopAutoRefresh();
-}
-
-async function launchWelcome(reset: boolean): Promise<void> {
-  changeProfile(null);
-  const instance = new Welcome({
-    profile: connections.profile,
-    studio: openStudio,
-    providers: openProviders,
-    ollama: () => connections.quickOllama(),
-    folder: path.join(app.getPath('userData'), 'local'),
-    speech,
-    push: (view) => {
-      if (welcomeWindow && !welcomeWindow.isDestroyed()) welcomeWindow.webContents.send('welcome:view', view);
-    },
-    copy: copySetup,
-    connect: async () => { await connectAccount(true); },
-    back: leaveLogin,
-    modules: openModules,
-  });
-  welcome = instance;
-  if (reset) await instance.choose('home');
-  if (instance.view().mode === 'account') {
-    try { if (await connectAccount(false)) return; } catch { log('Account restore unavailable.'); }
-    await instance.choose('home');
-  }
-  instance.resume();
-  const win = new BrowserWindow({
-    width: 848, height: 582, minWidth: 540, minHeight: 540, show: false, autoHideMenuBar: true,
-    backgroundColor: '#1b1325', title: 'HeySimp',
-    webPreferences: { preload: path.join(PRELOAD_DIR, 'welcome.js'), contextIsolation: true,
-      nodeIntegration: false, sandbox: true, spellcheck: false, devTools: !app.isPackaged },
-  });
-  welcomeWindow = win;
-  win.once('ready-to-show', () => win.show());
-  win.on('closed', () => {
-    if (welcomeWindow !== win) return;
-    welcomeWindow = null;
-    instance.close();
-    app.quit();
-  });
-  await win.loadURL(OVERLAY_ORIGIN + '/welcome.html');
-}
-
-let connecting = false;
-async function connectAccount(interactive: boolean): Promise<boolean> {
-  if (connecting || welcome.view().mode !== 'account') return false;
-  connecting = true;
-  try {
-    if (!account) account = new Account(path.join(app.getPath('userData'), 'account.json'), keychain);
-    else await account.supabase.auth.startAutoRefresh();
-    const kept = await account.session();
-    if (welcome.view().mode !== 'account') { leaveLogin(); return false; }
-    if (!kept) {
-      if (interactive) openSignIn();
-      return false;
-    }
-    welcome.connected();
-    welcome.close();
-    const old = welcomeWindow;
-    welcomeWindow = null;
-    old?.destroy();
-    signInWindow?.close();
-    try {
-      await startConnected(interactive, kept.user.id, firstName(kept.user.user_metadata));
-    } catch (error) {
-      log('Unable to initialize account desktop', error);
-      endConnected();
-      dialog.showErrorBox('HeySimp', 'Could not open your character. Check the connection, then try signing in again.');
-    }
-    return true;
-  } finally { connecting = false; }
-}
-
-let unsubscribe: (() => void) | undefined;
-function endConnected(): void {
-  unsubscribe?.();
-  unsubscribe = undefined;
-  screen.off('display-metrics-changed', fitOverlay);
-  screen.off('display-removed', fitOverlay);
-  watchHover(false);
-  globalShortcut.unregisterAll();
-  tray?.destroy();
-  tray = null;
-  trayShown = null;
-  talk?.end();
-  listenAudio?.stop();
-  focusAbort?.abort();
-  focusAbort = null;
-  focus?.onModuleState(null);
-  focus = null;
-  mind?.stopWatching();
-  companion?.stop();
-  if (hearingRest) clearTimeout(hearingRest);
-  hearing?.close();
-  liveHearing?.close();
-  overlay?.destroy();
-  overlay = null;
-  modelsWindow?.destroy();
-  modelsWindow = null;
-  signInWindow?.destroy();
-  signInWindow = null;
-  playing.clear();
-  pendingVoice = null;
-  talkOpen = false;
-  hot = [];
-  hover = false;
-  void launchWelcome(true);
-}
-
-async function startConnected(first: boolean, userId: string, userName: string): Promise<void> {
-  changeProfile(userId);
-  userFirstName = userName;
-  settings = settingsStore.load();
+  localLlm.setGameFriendlySleep(localLlmConfig().gameFriendlySleep);
   liveHearing = new WhisperTalk(speech, notice);
-  hearing = new Hearing(path.join(app.getPath('userData'), 'models'), {
-    log: (text) => log(text),
-    stopped: (failure) => {
-      log('hearing: its thread stopped', failure);
-      sendVoices();
-      if (mind.call.active) notice('She stopped hearing the call. Turn listen-in off and on again.');
-    },
-  });
-  speaker = new SpeakerModel(path.join(app.getPath('userData'), 'models'), hearing);
-  voiceStore = new VoiceStore(path.join(app.getPath('userData'), 'voices.sealed'), keychain);
-  voiceBook = new VoiceBook(voiceStore.load(), (saved) => {
-    try {
-      voiceStore.save(saved);
-    } catch (failure) {
-      log('voices: saving failed', failure);
-    }
-    refreshTray();
-  });
-  companion = new Companion({
-    createWorker: options => connections.worker(options),
-    token: (userId) => account.tokenFor(userId),
-    supabase: account.supabase,
-    inCall: () => talk.active || mind.call.active,
+  account = new Account(path.join(folder, 'account.json'), keychain);
+
+  localCompanion = new LocalCompanion({
+    folder: path.join(folder, 'local'),
+    startersDir: starterDirs,
+    replyStream: localReplyStream,
+    speak: localSpeak,
+    voiceOn: () => settings.voice,
     speaking: () => herVoice() || !!(pendingVoice && pendingVoice.until > Date.now()),
-    onCharacterChanged: () => {
-      studioWindow?.close();
-      modelsWindow?.close();
-      // Also invalidate a listen-in that was still preparing the microphone.
-      listenAudio.stop();
-      mind.resetCharacter();
+    onView: (view) => {
+      if (appMode === 'local') {
+        send({ type: 'view', ...view });
+        refreshTray();
+      }
     },
-    onView: (view: CompanionView) => {
-      send({ type: 'view', ...view });
-      refreshTray();
-    },
-    onWriting: (writing) => send({ type: 'writing', text: writing }),
+    onWriting: (writing) => { if (appMode === 'local') send({ type: 'writing', text: writing }); },
     onSaid: (said) => {
+      if (appMode !== 'local') return;
       pendingVoice = said.audio ? { id: said.id, until: Date.now() + 9000 } : null;
       send({ type: 'said', ...said });
     },
-    voiceOn: () => settings.voice,
-    idleSeconds: () => powerMonitor.getSystemIdleTime(),
-    visible: () => overlay?.isVisible() ?? false,
-    sayInTalk: (note, outcome) => (talk.active ? (note ? talk.sayUpdate(note, outcome) : false) : null),
-    notify: (title, body) => {
-      if (Notification.isSupported()) new Notification({ title, body, silent: true }).show();
-    },
-    extraContext: () => {
-      const sections = mind?.sections() ?? [];
-      const mod = moduleContextSection(embeddedModules?.state() ?? null);
-      return mod ? [...sections, mod] : sections;
-    },
-    captureScreen,
-    notice: (text) => notice(text),
-    log: (text) => log(text),
-    see: async (image, question, account, signal) => (await mind.look(Buffer.from(image, 'base64'), question, account, signal)).text,
-    speak: (note, aloud) => mind.speak('report', note, aloud),
-  });
-  focus = new FocusSession({
-    askModule: (message, timeoutMs) =>
-      embeddedModules
-        ? embeddedModules.ask(message, timeoutMs)
-        : Promise.resolve({ status: 'unavailable', reason: 'No active module.' }),
-    summarizeMatch: (timeoutMs) => (embeddedModules ? embeddedModules.summarizeMatch(timeoutMs) : Promise.resolve('')),
-    setLastMatchSummary: (summary) => embeddedModules?.setLastMatchSummary(summary),
-    fallbackChat: async (messages, signal) => {
-      const core = companion.core;
-      if (!core) return null;
-      const profile = await core.store.getProfile().catch(() => null);
-      const model = modelFor(profile?.chatModel) || DEFAULT_CHAT_MODEL;
-      const stream = await core.worker.chat(
-        { model, messages: [...messages], feature: 'chat', maxTokens: 220, temperature: 0.7 },
-        signal,
-      );
-      let out = '';
-      for await (const chunk of stream) out += chunk;
-      return out.trim() || null;
-    },
-    persona: () => {
-      const p = companion.characterPersona;
-      return p ? { ...p, ...(userFirstName ? { userName: userFirstName } : {}) } : null;
-    },
-    saveEpisode: async (summary, startedAt, endedAt) => {
-      const core = companion.core;
-      const characterId = companion.characterId;
-      if (!core || !characterId) return;
-      await core.store.addEpisode(characterId, { summary, startedAt, endedAt });
-    },
-    onEnterFocus: () => {
-      if (mind?.screen.active) stopWatching();
-    },
-    log: (text) => log(text),
-  });
-  if (embeddedModules?.state()) focus.onModuleState(embeddedModules.state());
-  listenAudio = new ListenAudioRouter({
-    appSound: new AppSound((samples) => mind.call.hearThem(samples)),
-    callAppSound: new CallAppSound((samples) => mind.call.hearThem(samples)),
-    isActive: () => mind.call.active,
-    view: () => listenView,
-    setWindowLoopback: (on) => send({ type: 'app-sound', on }),
-    onFailedToStart: () => {
-      void stopListening();
+    onCharacterChanged: () => {
+      pushSettingsSnapshot();
+      refreshTray();
     },
     notice,
-    log,
   });
-  mind = new Mind({
-    ai: {
-      settings: aiSettings,
-      server: () => companion.core?.worker ?? null,
-      onFound: () => refreshTray(),
-      log: (text) => log(text),
-    },
-    name: () => userFirstName,
-    character: () => companion.characterName ?? '',
-    // In a talk: resolved once the talk says whether they heard it, so one spoken over is not counted as said.
-    say: (note, aloud, signal) =>
-      talk.active
-        ? new Promise<string | null>((resolve) => {
-            if (!talk.sayUpdate(note, (said) => resolve(said ? note : null), signal)) resolve(null);
-          })
-        : companion.sayAside(note, aloud, signal),
-    herBusy: () => herVoice() || (talk.active && talkView.phase !== 'listening'),
-    mood: (emotion) => send({ type: 'mood', emotion }),
-    call: {
-      them: hearing.channel(true),
-      you: hearing.channel(false),
-      voices: {
-        startCall: () => voiceBook.startCall(),
-        place: (audio, text) => (speaker.ready ? voiceBook.placeLine(speaker.print(audio), text) : null),
-        label: (line) => voiceBook.lineLabel(line),
-        endCall: () => voiceBook.endCall(),
-      },
-      othersSpoke: () => talk?.othersSpoke(),
-      herVoice,
-    },
-    notes: {
-      notesWanted: () => settings.notes,
-      notesFolder: () => path.join(app.getPath('documents'), 'HeySimp Notes'),
-      // Whose call it is, settled as it starts: the account signed in and her
-      // character on stage then. Notes can take minutes to write after a call,
-      // and her memory of it must not go to whoever is signed in by then.
-      owner: () => {
-        const core = companion.core;
-        const characterId = companion.characterId;
-        if (!core || !characterId) return null;
-        // A new sign-in makes a new core, the same person's included.
-        const present = () => companion.core === core;
-        return {
-          present,
-          remember: async (brief, startedAt, endedAt) => {
-            if (!present()) return;
-            await core.store.addEpisode(characterId, {
-              summary: `${LISTENED_CALL_LABEL}${brief}`.slice(0, 600),
-              startedAt: new Date(startedAt),
-              endedAt: new Date(endedAt),
-            });
-            log('listen-in: call remembered');
-          },
-        };
-      },
-    },
-    answeringLate: () => {
-      log('listen-in: a line her name check missed was to her; she answers it');
-      talk.answeringLate();
-    },
-    answerFocus: async (words, signal) => {
-      if (!focus?.active) return null;
-      moduleAskRouting = true;
-      try {
-        const res = await focus.reply(words, signal);
-        if (!res?.text || signal.aborted) return null;
-        const state = embeddedModules?.state();
-        if (state) moduleSpokenKey = `${state.runId}:${state.caption.trim() || res.text}`;
-        await companion.speakFocusReply(res.text, res.emotion, { aloud: settings.voice && !state?.offline });
-        return res.text;
-      } finally {
-        moduleAskRouting = false;
-      }
-    },
-    capture: captureForWatch,
-    onWatchView: (view) => {
-      const changed = view.on !== watchView.on;
-      watchView = view;
-      send({ type: 'watch', ...view });
-      if (changed) refreshTray();
-    },
-    onListenView: (view) => {
-      const saved = view.notes === 'saved' && listenView.notes !== 'saved';
-      const failed = view.notes === 'failed' && listenView.notes !== 'failed';
-      listenView = view;
-      send({ type: 'listen', ...view });
-      sendVoices();
-      refreshTray();
-      if (saved) {
-        send({ type: 'notice', text: '📝 Call notes saved in Documents › HeySimp Notes' });
-        if (Notification.isSupported()) {
-          const note = new Notification({ title: 'Call notes saved', body: path.basename(view.notesPath), silent: true });
-          note.on('click', () => void openNotes(view.notesPath));
-          note.show();
-        }
-      }
-      if (failed) send({ type: 'notice', text: "Couldn't write the call notes this time." });
-    },
-    log: (text) => log(text),
-  });
-  void mind.providers.warm();
-  talk = new LiveTalk({
-    core: () => companion.core,
-    characterId: () => companion.characterId,
-    voice: () => companion.voice,
-    hearing: liveHearing,
-    context: () => companion.context(),
-    route: (message, turn) => companion.noteFor(message, turn),
-    answered: (turn) => companion.answered(turn),
-    expressions: () => companion.expressions,
-    play: (id, audio, face) => send({ type: 'play', id, audio, face }),
-    stopPlayback: () => send({ type: 'stop-voice' }),
-    microphone: (on) => {
-      talkMic = on;
-      applyMic();
-    },
-    onACall: () => mind?.call.active ?? false,
-    herName: () => companion.characterName,
-    onLine: (line) => {
-      companion.noteLine(line);
-      mind?.talkLine(line.speaker, line.text, line.id);
-    },
-    onUnline: (id) => companion.forgetLine(id),
-    focusReply: (message, signal) => (focus?.active ? focus.asLiveTalkReply(message, signal) : null),
-    onView: (view) => {
-      if (view.note && view.note !== talkView.note) log('live talk:', view.phase, view.note);
-      talkView = view;
-      send({ type: 'live', ...view });
-      refreshTray();
-      if (view.phase === 'idle') restHearingLater();
-      if (view.phase === 'listening' || view.phase === 'idle') companion.tick();
-    },
-  });
-  createOverlay();
-  screen.on('display-metrics-changed', fitOverlay);
-  screen.on('display-removed', fitOverlay);
-  try {
-    tray = new Tray(trayIcon());
-  } catch {
-    tray = null;
-  }
-  shortcutWorks = globalShortcut.register(TYPE_SHORTCUT, () => setTalk(!talkOpen));
-  globalShortcut.register(LIVE_SHORTCUT, () => toggleLiveTalk());
-  globalShortcut.register(HIDE_SHORTCUT, () => (overlay?.isVisible() ? hideOverlay() : showOverlay()));
-  globalShortcut.register(MUTE_SHORTCUT, () => setVoice(!settings.voice));
-  globalShortcut.register(LISTEN_SHORTCUT, () => void toggleListen());
-  globalShortcut.register(LOOK_SHORTCUT, () => void companion.lookNow());
-  globalShortcut.register(HER_SHORTCUT, () => {
-    if (talk.active) talk.nextLineIsHers();
-    else toggleLiveTalk();
-  });
-  refreshTray();
 
-  let activeUserId = userId;
-  unsubscribe = account.onChange((signedIn, newSignIn) => {
-    const nextUserId = signedIn?.user.id ?? '';
-    if (signedIn && activeUserId === nextUserId && !newSignIn) return;
-    if (!signedIn || activeUserId !== nextUserId || newSignIn) {
-      // Finish the old call with its own name. A fresh sign-in gets a fresh core
-      // even for the same person. Token refreshes keep the current one.
-      void stopListening();
-      talk.end();
-      send({ type: 'stop-voice' });
-      mind?.resetAccount();
-      modelsWindow?.close();
-      pendingVoice = null;
-      playing.clear();
-      companion.stop();
-    }
-    userFirstName = firstName(signedIn?.user.user_metadata);
-    activeUserId = nextUserId;
-    if (signedIn) {
-      changeProfile(signedIn.user.id);
-      void startCompanion(signedIn.user.id).then(pushStatus);
-    }
-    else if (welcomeWindow === null) endConnected();
+  // Minimal stub kept only for Connections' legacy `welcome()` port.
+  welcomeStub = new Welcome({
+    folder: path.join(folder, 'local'),
+    speech,
+    push: () => undefined,
+    copy: copySetup,
+    connect: async () => undefined,
+    back: () => undefined,
+    modules: () => openSettings('modules'),
   });
-  const launched = overlay;
-  await startCompanion(userId);
-  if (!overlay || overlay !== launched || companion.owner !== userId) return;
-  pushStatus();
-  if (first) {
-    const current = overlay;
-    const choose = () => { if (current === overlay && companion.owner === userId) void showCharacters(); };
-    if (current.isVisible()) choose();
-    else current.once('show', choose);
+
+  changeProfile(null);
+  ensureFocusSession();
+  ensureDesktopShell();
+
+  // Determine startup mode: restore saved choice or existing account session; on first run open Settings cleanly.
+  const kept = await account.session().catch(() => null);
+  if (settings.mode === 'heysimp' || (!settings.mode && kept)) {
+    appMode = 'heysimp';
+    if (kept) {
+      await startHeySimpSession(kept.user.id, firstName(kept.user.user_metadata), kept.user.email ?? '');
+    } else {
+      pushStatus();
+      pushActiveView();
+      openSettings('engine');
+    }
+  } else {
+    appMode = 'local';
+    firstRun = !settings.mode;
+    pushStatus();
+    pushActiveView();
+    if (firstRun) openSettings('engine');
   }
 }
 
@@ -1726,14 +1938,14 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    const win = signInWindow ?? welcomeWindow;
-    if (!win) return showOverlay();
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
+    if (settingsWindow && !settingsWindow.isDestroyed()) {
+      if (settingsWindow.isMinimized()) settingsWindow.restore();
+      settingsWindow.show();
+      settingsWindow.focus();
+    }
+    showOverlay();
   });
   app.on('window-all-closed', () => undefined);
-  // Quitting mid-call or with modules running: save the call and shut down embedded modules cleanly.
   app.on('before-quit', (event) => {
     const needsCallSave = mind?.call.active ?? false;
     const needsModulesClose = embeddedModules !== null;
@@ -1741,10 +1953,7 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault();
     savedBeforeQuit = true;
     const tasks: Promise<unknown>[] = [];
-    if (needsCallSave) {
-      log('quit while listening in: saving the call first');
-      tasks.push(stopListening());
-    }
+    if (needsCallSave) tasks.push(stopListening());
     if (embeddedModules) {
       const closing = embeddedModules;
       embeddedModules = null;
@@ -1759,16 +1968,17 @@ if (!app.requestSingleInstanceLock()) {
     globalShortcut.unregisterAll();
     tray?.destroy();
     tray = null;
-    talk?.end();
-    listenAudio?.stop();
-    mind?.stopWatching();
-    companion?.stop();
+    stopLocalTalk();
+    teardownHeySimpSession();
     if (hearingRest) clearTimeout(hearingRest);
-    hearing?.close();
     liveHearing?.close();
-    welcome?.close();
+    localCompanion?.close();
+    localLlm?.close();
+    pocketTts?.close();
+    welcomeStub?.close();
     connections?.close(true);
     speech?.close();
+    settingsHub?.close();
   });
   void app.whenReady().then(start).catch((error) => {
     log('Unable to launch', error);
@@ -1776,4 +1986,3 @@ if (!app.requestSingleInstanceLock()) {
     app.quit();
   });
 }
-

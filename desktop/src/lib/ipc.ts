@@ -184,6 +184,7 @@ export interface OverlayBridge {
   ready(): void;
   characters(): Promise<void>;
   appearance(): void;
+  openSettings(tab?: string): void;
   expressions(model: string | null, revision: number, list: unknown): void;
   retryModel(): void;
   setHot(rects: unknown): void;
