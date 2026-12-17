@@ -57,7 +57,9 @@ const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
 // stable releases like `v1.2.0` with only `nightly-tag.txt` and publishes the
 // prebuilt `bNNNN` binary releases as GitHub prereleases.
 const DEFAULT_LLAMA_RELEASE_API = 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15';
-const DEFAULT_IDLE_MS = 5 * 60_000;
+const DEFAULT_IDLE_MS = 10 * 60_000;
+const GAME_FRIENDLY_IDLE_MS = 3 * 60_000;
+const DEFAULT_CHAT_MAX_TOKENS = 384;
 const MAX_GGUF_BYTES = 24 * 1024 ** 3; // 24 GB safety cap
 const MAX_RUNTIME_ARCHIVE_BYTES = 250 * 1024 ** 2; // 250 MB safety cap
 const MAX_RUNTIME_EXTRACTED_BYTES = 512 * 1024 ** 2; // 512 MB total extracted safety cap
@@ -275,6 +277,51 @@ async function hasGgufMagic(file: string): Promise<boolean> {
   }
 }
 
+export interface LlamaServerArgOptions {
+  port: number;
+  modelPath: string;
+  ctxSize: number;
+  gpuLayers: number;
+  /** Disable hidden chain-of-thought reasoning tokens (default: true for fast conversational turns). */
+  disableReasoning?: boolean;
+  /** Use only widely-supported legacy flags when an older llama-server binary rejects newer flags. */
+  compatibleOnly?: boolean;
+}
+
+/**
+ * Builds the CLI arguments for the managed local `llama-server` sidecar.
+ *
+ * Uses single-slot (`-np 1`) + Flash Attention (`-fa on`) + q8_0 KV cache on GPU
+ * so 4–6 GB models like Gemma 4 E4B fit cleanly inside 8 GB GPUs without wasting
+ * 4× KV slots, and disables hidden reasoning tokens by default so thinking models
+ * (Gemma 4, Qwen3/3.5) respond immediately instead of burning hundreds of invisible tokens.
+ */
+export function buildLlamaServerArgs(opts: LlamaServerArgOptions): string[] {
+  const ctxSize = String(Math.max(1024, Math.min(32768, Math.round(opts.ctxSize))));
+  const gpuLayers = Math.max(0, Math.round(opts.gpuLayers));
+  const args = [
+    '--host', '127.0.0.1',
+    '--port', String(opts.port),
+    '--model', opts.modelPath,
+    '--ctx-size', ctxSize,
+    '-ngl', String(gpuLayers),
+    '-np', '1',
+  ];
+  if (opts.compatibleOnly) return args;
+  args.push('-fa', 'on');
+  if (gpuLayers > 0) {
+    args.push('-ctk', 'q8_0', '-ctv', 'q8_0');
+  }
+  if (opts.disableReasoning !== false) {
+    args.push('--reasoning', 'off', '--reasoning-budget', '0');
+  }
+  return args;
+}
+
+function isUnknownFlagStderr(stderr: string): boolean {
+  return /(?:unknown|unrecognized|invalid)\s+(?:argument|option|flag|param)/i.test(stderr);
+}
+
 export class LocalLlm {
   private readonly llmDir: string;
   private readonly binDir: string;
@@ -299,6 +346,8 @@ export class LocalLlm {
   private serverProcess: ChildProcess | null = null;
   private serverPort = 0;
   private serverModel = '';
+  private serverReady = false;
+  private startingServer: { model: string; promise: Promise<number> } | null = null;
   private idleTimer: NodeJS.Timeout | null = null;
   private installingServer: Promise<string> | null = null;
   private lifetime = new AbortController();
@@ -468,16 +517,30 @@ export class LocalLlm {
     url: string,
     model: string,
     messages: readonly LocalLlmMessage[],
-    options: { signal?: AbortSignal; onDelta?: (chunk: string) => void; onSentence?: (sentence: string) => void } = {},
+    options: {
+      signal?: AbortSignal;
+      onDelta?: (chunk: string) => void;
+      onSentence?: (sentence: string) => void;
+      thinking?: boolean;
+      maxTokens?: number;
+    } = {},
   ): Promise<string> {
     const cleanUrl = validateUrl(url, true);
     const cleanModel = model.trim();
     if (!SAFE_OLLAMA_MODEL.test(cleanModel)) throw new Error('Choose a valid local Ollama model.');
     const active = options.signal ? AbortSignal.any([this.lifetime.signal, options.signal]) : this.lifetime.signal;
+    const maxTokens = options.maxTokens ?? DEFAULT_CHAT_MAX_TOKENS;
+    const body: Record<string, unknown> = {
+      model: cleanModel,
+      messages,
+      stream: true,
+      ...(options.thinking !== true ? { think: false } : {}),
+      ...(Number.isFinite(maxTokens) && maxTokens > 0 ? { options: { num_predict: Math.round(maxTokens) } } : {}),
+    };
     const response = await this.request(`${cleanUrl}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: cleanModel, messages, stream: true }),
+      body: JSON.stringify(body),
       signal: active,
       credentials: 'omit',
       redirect: 'error',
@@ -781,7 +844,7 @@ export class LocalLlm {
   private touchIdle(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     if (!this.serverProcess) return;
-    const delay = this.gameFriendlySleep ? Math.min(this.idleMs, 2 * 60_000) : this.idleMs;
+    const delay = this.gameFriendlySleep ? Math.min(this.idleMs, GAME_FRIENDLY_IDLE_MS) : this.idleMs;
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
       this.sleepNow();
@@ -791,7 +854,7 @@ export class LocalLlm {
 
   async startLlamaServer(
     ggufFilename: string,
-    opts: { ctxSize?: number; gpuLayers?: number; signal?: AbortSignal } = {},
+    opts: { ctxSize?: number; gpuLayers?: number; disableReasoning?: boolean; signal?: AbortSignal } = {},
   ): Promise<number> {
     if (!SAFE_GGUF_NAME.test(ggufFilename)) throw new Error('Invalid GGUF model name.');
     const modelPath = path.join(this.llmDir, ggufFilename);
@@ -801,27 +864,96 @@ export class LocalLlm {
       throw new Error('Built-in local AI engine is not installed yet. Click Set up & Download in Settings → AI Engine.');
     }
 
-    if (this.serverProcess && this.serverPort > 0 && this.serverModel === ggufFilename) {
+    if (this.serverReady && this.serverProcess && this.serverPort > 0 && this.serverModel === ggufFilename) {
       this.touchIdle();
       return this.serverPort;
     }
+    // Deduplicate concurrent startup calls (e.g. background pre-warm + user pressing Enter).
+    if (this.startingServer && this.startingServer.model === ggufFilename) {
+      const pending = this.startingServer.promise;
+      if (!opts.signal) return pending;
+      if (opts.signal.aborted) throw opts.signal.reason ?? new DOMException('Aborted', 'AbortError');
+      return new Promise<number>((resolve, reject) => {
+        const onAbort = () => reject(opts.signal!.reason ?? new DOMException('Aborted', 'AbortError'));
+        opts.signal!.addEventListener('abort', onAbort, { once: true });
+        pending.then(
+          (port) => {
+            opts.signal!.removeEventListener('abort', onAbort);
+            resolve(port);
+          },
+          (err) => {
+            opts.signal!.removeEventListener('abort', onAbort);
+            reject(err);
+          },
+        );
+      });
+    }
     this.sleepNow();
 
+    const run = this.bootLlamaServer(binary, ggufFilename, modelPath, opts).finally(() => {
+      if (this.startingServer?.promise === run) this.startingServer = null;
+    });
+    this.startingServer = { model: ggufFilename, promise: run };
+    return run;
+  }
+
+  private async bootLlamaServer(
+    binary: string,
+    ggufFilename: string,
+    modelPath: string,
+    opts: { ctxSize?: number; gpuLayers?: number; disableReasoning?: boolean; signal?: AbortSignal },
+  ): Promise<number> {
+    const ctxSize = opts.ctxSize ?? 8192;
+    const gpuLayers = opts.gpuLayers ?? 99;
+    try {
+      return await this.spawnAndWaitLlamaServer(binary, ggufFilename, modelPath, {
+        ctxSize,
+        gpuLayers,
+        disableReasoning: opts.disableReasoning,
+        compatibleOnly: false,
+        signal: opts.signal,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (opts.signal?.aborted || !isUnknownFlagStderr(msg)) throw err;
+      // Older llama-server binary rejected newer optimization flags — retry with minimal flags.
+      return this.spawnAndWaitLlamaServer(binary, ggufFilename, modelPath, {
+        ctxSize,
+        gpuLayers,
+        compatibleOnly: true,
+        signal: opts.signal,
+      });
+    }
+  }
+
+  private async spawnAndWaitLlamaServer(
+    binary: string,
+    ggufFilename: string,
+    modelPath: string,
+    opts: { ctxSize: number; gpuLayers: number; disableReasoning?: boolean; compatibleOnly: boolean; signal?: AbortSignal },
+  ): Promise<number> {
     const active = opts.signal ? AbortSignal.any([this.lifetime.signal, opts.signal]) : this.lifetime.signal;
     const port = await pickFreePort();
     mkdirSync(this.llmDir, { recursive: true, mode: 0o700 });
-    const ctxSize = String(Math.max(1024, Math.min(32768, Math.round(opts.ctxSize ?? 8192))));
-    const gpuLayers = String(opts.gpuLayers ?? 99);
+    const args = buildLlamaServerArgs({
+      port,
+      modelPath,
+      ctxSize: opts.ctxSize,
+      gpuLayers: opts.gpuLayers,
+      disableReasoning: opts.disableReasoning,
+      compatibleOnly: opts.compatibleOnly,
+    });
 
     this.setState('starting', `Starting ${ggufFilename}…`, 0.5);
     const child = this.spawnFn(
       binary,
-      ['--host', '127.0.0.1', '--port', String(port), '--model', modelPath, '--ctx-size', ctxSize, '-ngl', gpuLayers],
+      args,
       { cwd: this.binDir, shell: false, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] },
     );
     this.serverProcess = child;
     this.serverPort = port;
     this.serverModel = ggufFilename;
+    this.serverReady = false;
     this.activeModel = ggufFilename;
 
     // Drain stderr continuously so the child never deadlocks on a full OS pipe buffer.
@@ -835,6 +967,7 @@ export class LocalLlm {
         this.serverProcess = null;
         this.serverPort = 0;
         this.serverModel = '';
+        this.serverReady = false;
         if (this.idleTimer) {
           clearTimeout(this.idleTimer);
           this.idleTimer = null;
@@ -853,6 +986,7 @@ export class LocalLlm {
       try {
         const res = await this.request(`http://127.0.0.1:${port}/health`, { signal: active, credentials: 'omit' });
         if (res.ok) {
+          this.serverReady = true;
           this.setState('ready', `${ggufFilename} ready.`, 1);
           this.touchIdle();
           return port;
@@ -860,7 +994,7 @@ export class LocalLlm {
       } catch {
         // Still booting.
       }
-      await new Promise((r) => setTimeout(r, 250));
+      await new Promise((r) => setTimeout(r, 150));
     }
 
     this.sleepNow();
@@ -870,9 +1004,15 @@ export class LocalLlm {
 
   async chatStreamLlamaServer(
     messages: readonly LocalLlmMessage[],
-    options: { signal?: AbortSignal; onDelta?: (chunk: string) => void; onSentence?: (sentence: string) => void } = {},
+    options: {
+      signal?: AbortSignal;
+      onDelta?: (chunk: string) => void;
+      onSentence?: (sentence: string) => void;
+      thinking?: boolean;
+      maxTokens?: number;
+    } = {},
   ): Promise<string> {
-    if (!this.serverPort) throw new Error('Local llama-server is not running.');
+    if (!this.serverPort || !this.serverReady) throw new Error('Local llama-server is not running.');
     this.touchIdle();
     const active = options.signal ? AbortSignal.any([this.lifetime.signal, options.signal]) : this.lifetime.signal;
     const payloadMessages = messages.map((m) => (
@@ -889,10 +1029,23 @@ export class LocalLlm {
           }
         : { role: m.role, content: m.content }
     ));
+    const maxTokens = options.maxTokens ?? DEFAULT_CHAT_MAX_TOKENS;
+    const body: Record<string, unknown> = {
+      model: this.serverModel || 'local',
+      messages: payloadMessages,
+      stream: true,
+      ...(Number.isFinite(maxTokens) && maxTokens > 0 ? { max_tokens: Math.round(maxTokens) } : {}),
+      ...(options.thinking !== true
+        ? {
+            reasoning_budget: 0,
+            chat_template_kwargs: { enable_thinking: false },
+          }
+        : {}),
+    };
     const response = await this.request(`http://127.0.0.1:${this.serverPort}/v1/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: this.serverModel || 'local', messages: payloadMessages, stream: true }),
+      body: JSON.stringify(body),
       signal: active,
       credentials: 'omit',
       redirect: 'error',
@@ -958,6 +1111,8 @@ export class LocalLlm {
     this.serverProcess = null;
     this.serverPort = 0;
     this.serverModel = '';
+    this.serverReady = false;
+    this.startingServer = null;
     if (!child) return;
     try {
       if (process.platform === 'win32' && child.pid) {

@@ -470,6 +470,7 @@ function setTalk(open: boolean): void {
   if (open) {
     if (!overlay.isVisible()) showOverlay();
     overlay.focus();
+    warmLocalLlm();
   } else if (overlay.isFocused()) {
     overlay.blur();
   }
@@ -593,6 +594,7 @@ function startLocalTalk(): void {
   if (overlay && !overlay.isVisible()) showOverlay();
   localTalkActive = true;
   localTalkMuted = false;
+  warmLocalLlm();
   pushLocalTalkView('starting', '', '', 'Preparing Whisper on this PC…');
   applyMic();
   void liveHearing.prepare((f) => {
@@ -725,6 +727,15 @@ function setAi(task: Task, choice: AiSettings[Task]): void {
 }
 
 const captureScreen = (): Promise<string | null> => captureScreenForOverlay(overlay);
+
+function warmLocalLlm(): void {
+  if (appMode !== 'local' || !localLlm) return;
+  const cfg = localLlmConfig();
+  if (cfg.backend !== 'llama_server' || !localLlm.hasLlamaServer()) return;
+  const model = cfg.model || localLlm.listInstalledGgufs()[0] || '';
+  if (!model) return;
+  void ensureLocalLlamaReady(model).catch(() => undefined);
+}
 
 async function ensureLocalLlamaReady(model: string, signal?: AbortSignal): Promise<void> {
   const cfg = localLlmConfig();

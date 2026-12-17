@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { deflateRawSync, gzipSync } from 'node:zlib';
 
 import { tierSpec } from '../src/lib/hardware';
-import { extractTarGzRuntimeFiles, extractZipRuntimeFiles, LocalLlm } from '../src/main/localLlm';
+import { buildLlamaServerArgs, extractTarGzRuntimeFiles, extractZipRuntimeFiles, LocalLlm } from '../src/main/localLlm';
 
 /** Builds a valid ZIP buffer for testing stored + deflated extraction and path/symlink guards. */
 function makeZip(entries: { name: string; content: Buffer; deflate?: boolean; symlink?: boolean }[]): Buffer {
@@ -307,4 +308,124 @@ test('LocalLlm.ensureLlamaServer scans releases array and skips assetless stable
   const bin = await llm.ensureLlamaServer({ preferGpu: true });
   assert.equal(readFileSync(bin, 'utf8'), 'MZ-B13385');
   assert.equal(existsSync(path.join(path.dirname(bin), 'ggml-vulkan.dll')), true);
+});
+
+test('buildLlamaServerArgs sets single-slot, flash-attn, q8_0 KV on GPU, and reasoning off by default', () => {
+  const gpuArgs = buildLlamaServerArgs({
+    port: 12345,
+    modelPath: 'C:\\models\\gemma-4-e4b-it-Q4_K_M.gguf',
+    ctxSize: 8192,
+    gpuLayers: 99,
+  });
+  assert.ok(gpuArgs.includes('-np') && gpuArgs[gpuArgs.indexOf('-np') + 1] === '1');
+  assert.ok(gpuArgs.includes('-fa') && gpuArgs[gpuArgs.indexOf('-fa') + 1] === 'on');
+  assert.ok(gpuArgs.includes('-ctk') && gpuArgs[gpuArgs.indexOf('-ctk') + 1] === 'q8_0');
+  assert.ok(gpuArgs.includes('-ctv') && gpuArgs[gpuArgs.indexOf('-ctv') + 1] === 'q8_0');
+  assert.ok(gpuArgs.includes('--reasoning') && gpuArgs[gpuArgs.indexOf('--reasoning') + 1] === 'off');
+  assert.ok(gpuArgs.includes('--reasoning-budget') && gpuArgs[gpuArgs.indexOf('--reasoning-budget') + 1] === '0');
+
+  const cpuArgs = buildLlamaServerArgs({
+    port: 12345,
+    modelPath: 'C:\\models\\gemma-4-e4b-it-Q4_K_M.gguf',
+    ctxSize: 4096,
+    gpuLayers: 0,
+  });
+  assert.equal(cpuArgs.includes('-ctk'), false);
+  assert.ok(cpuArgs.includes('--reasoning'));
+
+  const compatArgs = buildLlamaServerArgs({
+    port: 12345,
+    modelPath: 'C:\\models\\gemma-4-e4b-it-Q4_K_M.gguf',
+    ctxSize: 8192,
+    gpuLayers: 99,
+    compatibleOnly: true,
+  });
+  assert.equal(compatArgs.includes('--reasoning'), false);
+  assert.equal(compatArgs.includes('-ctk'), false);
+  assert.ok(compatArgs.includes('-np'));
+});
+
+test('LocalLlm disables thinking on llama-server & Ollama, deduplicates concurrent boots, and falls back on older llama-server flags', async (t) => {
+  const dir = makeTemp(t);
+  const llmDir = path.join(dir, 'llm');
+  const binDir = path.join(llmDir, 'bin');
+  mkdirSync(binDir, { recursive: true });
+  const binName = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+  writeFileSync(path.join(binDir, binName), 'stub');
+  writeFileSync(path.join(llmDir, 'gemma-4-e4b-it-Q4_K_M.gguf'), Buffer.concat([Buffer.from('GGUF'), Buffer.alloc(32)]));
+
+  const spawnedArgs: string[][] = [];
+  let healthCalls = 0;
+  let chatPayload: Record<string, unknown> | null = null;
+  let ollamaPayload: Record<string, unknown> | null = null;
+
+  const fakeSpawn = ((cmd: string, args: readonly string[] = []) => {
+    if (cmd === 'taskkill') return Object.assign(new EventEmitter(), { unref: () => undefined });
+    spawnedArgs.push([...args]);
+    const proc = Object.assign(new EventEmitter(), {
+      pid: 1000 + spawnedArgs.length,
+      stderr: new EventEmitter(),
+      kill: () => {
+        proc.emit('exit', 0);
+        return true;
+      },
+    });
+    // First spawn simulates an older llama-server rejecting `--reasoning`.
+    if (spawnedArgs.length === 1) {
+      queueMicrotask(() => {
+        proc.stderr.emit('data', Buffer.from('error: invalid argument: --reasoning\n'));
+        proc.emit('exit', 1);
+      });
+    }
+    return proc;
+  }) as unknown as typeof import('node:child_process').spawn;
+
+  const request: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.endsWith('/health')) {
+      healthCalls += 1;
+      return new Response('ok', { status: healthCalls >= 2 ? 200 : 503 });
+    }
+    if (url.endsWith('/v1/chat/completions')) {
+      chatPayload = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(streamBody([
+        'data: ' + JSON.stringify({ choices: [{ delta: { content: 'Hey! Ready to play.' } }] }) + '\n',
+        'data: [DONE]\n',
+      ]));
+    }
+    if (url.endsWith('/api/chat')) {
+      ollamaPayload = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(streamBody([
+        JSON.stringify({ message: { content: 'Fast reply!' }, done: true }) + '\n',
+      ]));
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const llm = new LocalLlm(dir, { request, spawn: fakeSpawn });
+  t.after(() => llm.close());
+
+  // Two concurrent callers (e.g. pre-warm + user turn) share ONE startup and recover from unknown flags.
+  const [p1, p2] = await Promise.all([
+    llm.startLlamaServer('gemma-4-e4b-it-Q4_K_M.gguf', { ctxSize: 8192, gpuLayers: 99 }),
+    llm.startLlamaServer('gemma-4-e4b-it-Q4_K_M.gguf', { ctxSize: 8192, gpuLayers: 99 }),
+  ]);
+  assert.equal(p1, p2);
+  assert.equal(spawnedArgs.length, 2);
+  assert.ok(spawnedArgs[0]!.includes('--reasoning'));
+  assert.equal(spawnedArgs[1]!.includes('--reasoning'), false);
+  assert.ok(spawnedArgs[1]!.includes('-np'));
+
+  const llamaReply = await llm.chatStreamLlamaServer([{ role: 'user', content: 'Hi' }]);
+  assert.equal(llamaReply, 'Hey! Ready to play.');
+  const sentChat = chatPayload as Record<string, unknown> | null;
+  assert.equal(sentChat?.reasoning_budget, 0);
+  assert.deepEqual(sentChat?.chat_template_kwargs, { enable_thinking: false });
+  assert.equal(sentChat?.max_tokens, 384);
+
+  const ollamaReply = await llm.chatStreamOllama('http://127.0.0.1:11434', 'gemma4:e4b', [{ role: 'user', content: 'Hi' }]);
+  assert.equal(ollamaReply, 'Fast reply!');
+  const sentOllama = ollamaPayload as Record<string, unknown> | null;
+  assert.equal(sentOllama?.think, false);
+  assert.deepEqual(sentOllama?.options, { num_predict: 384 });
 });

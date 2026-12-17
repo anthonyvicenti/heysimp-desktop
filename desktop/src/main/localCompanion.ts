@@ -246,7 +246,7 @@ function sanitizeStoredCharacter(raw: unknown, fallbackStamp: string): LocalChar
     backstory: typeof raw.backstory === 'string' ? raw.backstory.replace(/\r\n?/g, '\n').trim().slice(0, LOCAL_BUDGET) : '',
     speakingStyle: typeof raw.speakingStyle === 'string' ? raw.speakingStyle.replace(/\r\n?/g, '\n').trim().slice(0, MAX_SPEAKING_STYLE_CHARS) : '',
     avatar,
-    voice: typeof raw.voice === 'string' ? raw.voice.replace(SINGLE_LINE_CONTROL, ' ').trim().slice(0, MAX_VOICE_CHARS) : 'noelle',
+    voice: typeof raw.voice === 'string' && raw.voice.trim() ? raw.voice.replace(SINGLE_LINE_CONTROL, ' ').trim().slice(0, MAX_VOICE_CHARS) : DEFAULT_POCKET_VOICE_ID,
     traits: cleanTraits(raw.traits),
     ...(studio ? { studio } : {}),
     archived: raw.archived === true,
