@@ -4,8 +4,6 @@
  * zero innerHTML (strict OVERLAY_POLICY CSP).
  */
 import type { AvatarFormat } from '../../../engine/core/contract/avatars.ts';
-import { isPortrait } from '../../../engine/lib/avatarGallery.ts';
-import { StageFace } from '../../../engine/lib/stageFace.ts';
 import { madeUpVoice, TALK_PREVIEW_MS } from '../../../engine/lib/stagePreview.ts';
 import { FRAMES, type Appearance } from '../lib/appearance';
 import type { HardwareTierId, HardwareTierSpec, LocalLlmBackend } from '../lib/hardware';
@@ -22,7 +20,8 @@ import type {
   VoiceState,
 } from '../lib/settingsModal';
 import { blankDraft, LIMITS, renderPersona, SWITCHES, TRAITS, type StudioDraft } from '../lib/studio';
-import { isModelReport, overlayEnd, stageFormats } from './stageLink';
+import { LookPreviewController } from './lookController';
+import { overlayEnd, stageFormats } from './stageLink';
 
 const api = window.settings;
 const STAGE_ORIGIN = 'app://stage';
@@ -158,6 +157,9 @@ const pArchiveBtn = el<HTMLButtonElement>('p-archive');
 // Look & Models
 const lookPhotoBtn = el<HTMLButtonElement>('look-photo-btn');
 const lookImportBtn = el<HTMLButtonElement>('look-import-btn');
+const lookRefreshBtn = el<HTMLButtonElement>('look-refresh-btn');
+const lookFilters = el('look-filters');
+const lookSearch = el<HTMLInputElement>('look-search');
 const lookPhotoForm = el<HTMLFormElement>('look-photo-form');
 const lookPhotoName = el<HTMLInputElement>('look-photo-name');
 const lookJob = el('look-job');
@@ -182,13 +184,16 @@ const lookNote = el('look-note');
 const lookGroups = el('look-groups');
 const lookPreviewState = el('look-preview-state');
 const lookPreviewName = el('look-preview-name');
+const lookPreviewFormat = el('look-preview-format');
 const lookRenameBtn = el<HTMLButtonElement>('look-rename-btn');
 const lookDeleteBtn = el<HTMLButtonElement>('look-delete-btn');
 const lookRenameForm = el<HTMLFormElement>('look-rename-form');
 const lookRenameInput = el<HTMLInputElement>('look-rename-input');
 const stageFrame = el<HTMLIFrameElement>('stage');
 const stageOverlay = el('stage-overlay');
+const stageSpinner = el('stage-spinner');
 const stageStatus = el('stage-status');
+const stageProgress = el<HTMLProgressElement>('stage-progress');
 const stageRetryBtn = el<HTMLButtonElement>('stage-retry');
 const lookCancelDraftBtn = el<HTMLButtonElement>('look-cancel-draft');
 const lookSaveDraftBtn = el<HTMLButtonElement>('look-save-draft');
@@ -325,19 +330,17 @@ let importedBackup: StudioDraft | null = null;
 let suggestedPersonality = '';
 
 // Look & Stage state
-const stage = new StageFace();
-let stageFormatsList: AvatarFormat[] = [];
-let stageReady = false;
+type LookFilter = 'all' | 'starters' | 'mine' | 'local';
+let lookFilter: LookFilter = 'all';
+let lookQuery = '';
 let lastLookVisible = false;
 let listedFormats = false;
-let stageLoadId: number | undefined;
-let currentPreviewKey: string | undefined;
-let autoPreviewedSlug: string | null = null;
+let autoPreviewedKey = '';
 let stopTalking: (() => void) | undefined;
 let talkTimer = 0;
 let jobPollTimer = 0;
-const portraitCache = new Map<string, string>();
-let pendingPortrait: { slug: string; loadId: number } | undefined;
+const modelCardNodes = new Map<string, HTMLButtonElement>();
+let renderedLookLayoutKey = '';
 
 // Voice state
 type VoiceFilter = 'all' | 'female' | 'male' | 'clones';
@@ -456,43 +459,55 @@ function syncBusyState(): void {
   if (snap) renderLookControls();
 }
 
-// ─── Stage Iframe Bridge ──────────────────────────────────────
+// ─── Stage Iframe Bridge & Look Controller ────────────────────
+const lookCtrl = new LookPreviewController({
+  sendToStage: (command) => sendToStage(command),
+  previewModel: async (slug) => {
+    if (closed) return;
+    const result = await api.act({ type: 'previewModel', slug });
+    if (closed) return;
+    if (result?.snapshot.error) {
+      showToast(result.snapshot.error, true);
+      throw new Error(result.snapshot.error);
+    }
+    if (result?.snapshot) applySnapshot(result.snapshot);
+  },
+  prepareThumbnail: async (slug) => {
+    if (closed) return { target: null, cached: null };
+    const result = await api.act({ type: 'prepareModelThumbnail', slug });
+    return {
+      target: result?.thumbnailTarget ?? null,
+      cached: result?.cachedThumbnail ?? null,
+    };
+  },
+  releaseThumbnail: async (payload) => {
+    if (closed) return;
+    await api.act({ type: 'releaseModelThumbnail', ...payload });
+  },
+  onStateChange: () => {
+    if (!closed && snap) {
+      renderStageStatus();
+      syncModelCardStates();
+    }
+  },
+  onThumbnail: (slug, revision, data) => {
+    if (!closed) applyCardThumbnail(slug, revision, data);
+  },
+});
+
 const stageLink = overlayEnd({
   toFrame: (message) => stageFrame.contentWindow?.postMessage(message, STAGE_ORIGIN),
   event(event) {
     if (event.type === 'ready') {
-      stageReady = true;
-      stageFormatsList = stageFormats(event.formats);
-      stage.page(
-        (word) => {
-          const preview = snap?.look.preview;
-          if (!preview) return;
-          if (word.url === preview.url) {
-            pendingPortrait = undefined;
-            stageLoadId = word.loadId;
-            sendToStage({ type: 'tuning', emotions: {}, ...preview.asset.tuning });
-            sendToStage({ ...word });
-          }
-        },
-        stageFormatsList,
-        (word) => sendToStage({ ...word }),
-      );
-      const frameLevel = snap?.look.appearance.frame ?? 'half';
-      sendToStage({ type: 'zoom', level: frameLevel });
-      sendToStage({ type: 'active', active: isLookTabVisible() && Boolean(snap?.look.preview) && !document.hidden });
-      if (!listedFormats && stageFormatsList.length > 0) {
+      const formats = stageFormats(event.formats);
+      lookCtrl.onStageReady(formats);
+      if (!listedFormats && formats.length > 0) {
         listedFormats = true;
-        void dispatch({ type: 'listModels', formats: stageFormatsList }, { quiet: true });
+        void dispatch({ type: 'listModels', formats }, { quiet: true });
       }
       renderStageStatus();
-    } else if (event.type === 'portrait') {
-      if (pendingPortrait && event.loadId === pendingPortrait.loadId && isPortrait(event.data)) {
-        portraitCache.set(pendingPortrait.slug, event.data);
-        applyCachedPortraits();
-        pendingPortrait = undefined;
-      }
-    } else if (isModelReport(event)) {
-      stage.said(event);
+    } else {
+      lookCtrl.onStageEvent(event);
     }
   },
 });
@@ -534,47 +549,87 @@ function testTalkStage(): void {
   talkTimer = window.setTimeout(idleStage, TALK_PREVIEW_MS);
 }
 
-function applyCachedPortraits(): void {
-  for (const card of lookGroups.querySelectorAll<HTMLButtonElement>('.model-card')) {
-    const slug = card.dataset.slug;
-    if (!slug) continue;
+function applyCardThumbnail(slug: string, revision: string, data: string): void {
+  const card = modelCardNodes.get(slug);
+  if (!card) return;
+  if (card.dataset.revision && card.dataset.revision !== revision) return;
+  const img = card.querySelector<HTMLImageElement>('.model-thumb');
+  if (img) {
+    if (img.src !== data) img.src = data;
+    img.hidden = false;
+    img.classList.add('loaded');
+  }
+  card.classList.remove('is-preloading');
+}
+
+function syncModelCardStates(): void {
+  if (!snap) return;
+  const ctrl = lookCtrl.getState();
+  const wearing = snap.look.wearing;
+  for (const model of snap.look.models) {
+    const card = modelCardNodes.get(model.slug);
+    if (!card) continue;
+    const isWearing = model.wearing || model.slug === wearing;
+    const isSelected = model.slug === ctrl.selectedSlug;
+    card.setAttribute('aria-pressed', String(isSelected));
+    const badge = card.querySelector<HTMLElement>('.model-badge');
+    if (badge) badge.hidden = !isWearing;
+    const cached = lookCtrl.getThumbnail(model.slug, model.revision);
     const img = card.querySelector<HTMLImageElement>('.model-thumb');
-    if (!img) continue;
-    const data = portraitCache.get(slug);
-    if (data) {
-      if (img.src !== data) img.src = data;
-      img.hidden = false;
-    } else {
-      img.hidden = true;
+    if (img) {
+      if (cached) {
+        if (img.src !== cached) img.src = cached;
+        img.hidden = false;
+        img.classList.add('loaded');
+      } else {
+        img.hidden = true;
+        img.classList.remove('loaded');
+      }
     }
+    card.classList.toggle('is-preloading', !cached && lookCtrl.isThumbnailPending(model.slug, model.revision));
   }
 }
 
 function renderStageStatus(): void {
   const preview = snap?.look.preview ?? null;
-  const status = stage.getState().status;
+  const ctrl = lookCtrl.getState();
+  const status = ctrl.status;
+  const selectedItem = snap?.look.models.find((m) => m.slug === ctrl.selectedSlug) ?? null;
   const ready = Boolean(preview && status.phase === 'ready' && !preview.model.unavailable);
+  const loadingNow = status.phase === 'selecting' || status.phase === 'loading';
+
   stageFrame.classList.toggle('waiting', !ready);
   stageOverlay.hidden = ready;
-  stageRetryBtn.hidden = !preview || Boolean(preview.model.unavailable) || status.phase !== 'fallback';
+  stageSpinner.hidden = !loadingNow;
 
-  if (!preview) {
-    stageStatus.textContent = snap?.look.models.length ? 'Select a model to preview.' : 'No model loaded.';
-  } else if (preview.model.unavailable) {
-    stageStatus.textContent = preview.model.unavailable;
-  } else if (status.phase === 'ready') {
-    stageStatus.textContent = '';
-    if (!preview.draft && stageLoadId && !portraitCache.has(preview.model.slug) && pendingPortrait?.loadId !== stageLoadId) {
-      pendingPortrait = { slug: preview.model.slug, loadId: stageLoadId };
-      sendToStage({ type: 'portrait', loadId: stageLoadId });
-    }
-  } else if (status.phase === 'fallback') {
-    stageStatus.textContent = status.message || 'Preview could not load. Your current look is unchanged.';
-  } else if (status.phase === 'loading') {
-    stageStatus.textContent = `Loading ${Math.round(status.fraction * 100)}%…`;
-  } else {
-    stageStatus.textContent = 'Starting preview…';
+  const showProgress = status.phase === 'loading' && status.fraction > 0;
+  stageProgress.hidden = !showProgress;
+  if (showProgress) {
+    stageProgress.value = normalizeProgress(status.fraction);
   }
+
+  const canRetry = Boolean(
+    status.phase === 'error' &&
+    ctrl.selectedSlug &&
+    !selectedItem?.unavailable &&
+    !preview?.model.unavailable,
+  );
+  stageRetryBtn.hidden = !canRetry;
+
+  if (status.phase === 'ready') {
+    stageStatus.textContent = '';
+  } else if (status.phase === 'selecting') {
+    const targetName = selectedItem?.name || preview?.model.name || 'model';
+    stageStatus.textContent = `Opening ${targetName}…`;
+  } else if (status.phase === 'loading') {
+    const pct = Math.round(status.fraction * 100);
+    stageStatus.textContent = pct > 0 ? `Loading preview (${pct}%)…` : 'Starting preview…';
+  } else if (status.phase === 'error') {
+    stageStatus.textContent = status.message || 'Preview could not load. Your current look is unchanged.';
+  } else {
+    stageStatus.textContent = snap?.look.models.length ? 'Select a model to preview.' : 'No models available yet.';
+  }
+
   renderLookControls();
 }
 
@@ -717,7 +772,7 @@ function buildStaticControls(): void {
     btn.addEventListener('click', () => {
       if (!snap) return;
       const next: Appearance = { ...snap.look.appearance, frame: frame.level };
-      sendToStage({ type: 'zoom', level: frame.level });
+      lookCtrl.setFrame(frame.level);
       void dispatch({ type: 'setAppearance', appearance: next });
     });
     framePills.append(btn);
@@ -788,15 +843,20 @@ function applySnapshot(next: SettingsSnapshot): void {
     hsAdvDirty = false;
     localAdvDirty = false;
     localSetupDismissed = false;
-    autoPreviewedSlug = null;
-    currentPreviewKey = undefined;
-    stageLoadId = undefined;
+    autoPreviewedKey = '';
+    lookFilter = 'all';
+    lookQuery = '';
+    lookSearch.value = '';
+    renderedLookLayoutKey = '';
+    modelCardNodes.clear();
+    lookCtrl.reset({ clearCache: false });
     stopVoicePreview();
     clearPendingConfirm();
   } else if (prevSignedIn !== null && prevSignedIn !== next.signIn.signedIn) {
-    autoPreviewedSlug = null;
-    currentPreviewKey = undefined;
-    stageLoadId = undefined;
+    autoPreviewedKey = '';
+    renderedLookLayoutKey = '';
+    modelCardNodes.clear();
+    lookCtrl.reset({ clearCache: !next.signIn.signedIn });
   }
 
   // Surface transient notices / errors without re-showing dismissed identical messages
@@ -862,7 +922,7 @@ function renderHeader(s: SettingsSnapshot): void {
     pill.addEventListener('click', () => {
       if (!isActive) {
         personalityDirty = false;
-        autoPreviewedSlug = null;
+        autoPreviewedKey = '';
         clearPendingConfirm();
         void dispatch({ type: 'selectCharacter', id: c.id });
       }
@@ -900,15 +960,11 @@ function renderVisiblePanel(s: SettingsSnapshot, tabChanged: boolean): void {
     lastLookVisible = lookVisible;
     if (!lookVisible) {
       idleStage();
-      sendToStage({ type: 'active', active: false });
-      currentPreviewKey = undefined;
-      stageLoadId = undefined;
-      stage.set({ wanted: { kind: 'unknown' }, list: null, inView: false });
-    } else {
-      if (!stageReady) stageLink.start();
-      sendToStage({ type: 'zoom', level: s.look.appearance.frame });
-      sendToStage({ type: 'active', active: Boolean(s.look.preview) && !document.hidden });
+      lookRenameForm.hidden = true;
+    } else if (!lookCtrl.getState().stageReady) {
+      stageLink.start();
     }
+    lookCtrl.syncPreview(s.look.preview, s.look.appearance.frame, lookVisible);
   }
   if (tabChanged && activeTab !== 'voice') {
     stopVoicePreview();
@@ -1184,6 +1240,7 @@ function renderLook(s: SettingsSnapshot): void {
   lookImportBtn.title = look.canUploadFile
     ? 'Import a .vrm, .pro2d / .zip Pro2D bundle, or unpacked Pro2D model.json'
     : 'File import unavailable';
+  lookRefreshBtn.disabled = busy;
 
   // Active Pro2D Job Banner
   const job = look.activeJob;
@@ -1241,44 +1298,32 @@ function renderLook(s: SettingsSnapshot): void {
   lookNote.textContent = noteMessage;
   lookNote.classList.toggle('error', Boolean(look.error));
 
-  // Model Cards Grouped: Starters / Your Models / Local Imports
-  renderModelGroups(look.models, look.wearing, look.preview?.model.slug ?? null);
+  // Sync live preview controller first so tab visibility and live loading state are accurate
+  // before thumbnail preloading evaluates candidates.
+  const lookVisible = isLookTabVisible();
+  const prevPreviewSlug = lookCtrl.getState().selectedSlug;
+  lookCtrl.syncPreview(look.preview, look.appearance.frame, lookVisible);
+  if (look.preview?.model.slug !== prevPreviewSlug) {
+    lookRenameForm.hidden = true;
+  }
+
+  // Ingest session-cached thumbnails & queue offscreen thumbnail preloading when Look is visible
+  lookCtrl.syncModels(look.models, look.wearing);
+
+  // Model Cards Grouped: Starters / Your Models / Local Imports (reconciled in place!)
+  renderModelGroups(look.models, look.wearing, s.mode);
 
   // Auto-preview currently worn model on first entry into Look tab if preview is empty
   const autoTarget = look.models.some((m) => m.slug === look.wearing)
     ? look.wearing
     : (look.models[0]?.slug ?? '');
-  if (isLookTabVisible() && !look.preview && !look.pickedUpload && autoTarget && autoPreviewedSlug !== autoTarget) {
-    autoPreviewedSlug = autoTarget;
+  const autoKey = `${s.mode}:${s.activeCharacterId ?? ''}:${autoTarget}`;
+  if (lookVisible && !look.preview && !look.pickedUpload && autoTarget && autoPreviewedKey !== autoKey && !lookCtrl.getState().selecting) {
+    autoPreviewedKey = autoKey;
     queueMicrotask(() => {
-      if (!closed && snap && !snap.look.preview) {
-        void dispatch({ type: 'previewModel', slug: autoTarget }, { quiet: true });
+      if (!closed && snap && !snap.look.preview && !lookCtrl.getState().selecting) {
+        lookCtrl.requestSelect(autoTarget);
       }
-    });
-  }
-
-  // Sync preview stage (only load when the Look tab is visible so WebGL never initializes at 0x0)
-  const preview = look.preview;
-  const lookVisible = isLookTabVisible();
-  const nextPreviewKey = `${lookVisible ? 'v' : 'h'}|${preview
-    ? `${preview.model.slug}|${preview.url ?? 'builtin'}|${preview.asset.revision}|${preview.asset.mappingRevision}`
-    : 'none'}`;
-  if (nextPreviewKey !== currentPreviewKey) {
-    currentPreviewKey = nextPreviewKey;
-    pendingPortrait = undefined;
-    stageLoadId = undefined;
-    idleStage();
-    lookRenameForm.hidden = true;
-    sendToStage({ type: 'zoom', level: look.appearance.frame });
-    sendToStage({ type: 'active', active: lookVisible && Boolean(preview) && !document.hidden });
-    stage.set({
-      wanted: !preview || preview.model.unavailable
-        ? { kind: 'unknown' }
-        : preview.url === null
-          ? { kind: 'builtIn' }
-          : { kind: 'model', url: preview.url, ...preview.asset },
-      list: null,
-      inView: lookVisible,
     });
   }
 
@@ -1293,115 +1338,209 @@ function renderLook(s: SettingsSnapshot): void {
   renderStageStatus();
 }
 
-function renderModelGroups(models: readonly LookModelItem[], wearing: string, previewSlug: string | null): void {
-  const groups: { title: string; items: LookModelItem[] }[] = [
-    { title: 'Starters', items: models.filter((m) => m.source === 'starter' || m.source === 'builtin') },
-    { title: 'Your Models', items: models.filter((m) => m.source === 'generated' || m.source === 'uploaded') },
-    { title: 'Local Imports', items: models.filter((m) => m.source === 'local') },
-  ];
+function getOrCreateModelCard(slug: string): HTMLButtonElement {
+  const existing = modelCardNodes.get(slug);
+  if (existing) return existing;
 
-  const frag = document.createDocumentFragment();
-  let total = 0;
+  const card = (tplModelCard.content.firstElementChild as HTMLButtonElement).cloneNode(true) as HTMLButtonElement;
+  card.dataset.slug = slug;
+  card.dataset.tone = toneForSlug(slug);
 
+  card.addEventListener('click', () => {
+    const model = snap?.look.models.find((m) => m.slug === slug);
+    if (!model) return;
+    const ctrl = lookCtrl.getState();
+    const force = ctrl.status.phase === 'error' || ctrl.selectedSlug !== slug;
+    lookCtrl.requestSelect(slug, { force });
+  });
+
+  card.addEventListener('dblclick', (event) => {
+    event.preventDefault();
+    const model = snap?.look.models.find((m) => m.slug === slug);
+    if (!model || model.unavailable || !model.actions.includes('apply') || busy) return;
+    if (model.slug === snap?.look.wearing && !snap.look.preview?.draft) return;
+    void dispatch({ type: 'useModel', slug: model.slug });
+  });
+
+  modelCardNodes.set(slug, card);
+  return card;
+}
+
+function renderModelGroups(models: readonly LookModelItem[], wearing: string, mode: AppMode): void {
+  // Update filter pills for current mode
+  if (mode === 'heysimp' && lookFilter === 'local') lookFilter = 'all';
+  if (mode === 'local' && lookFilter === 'mine') lookFilter = 'all';
+  for (const btn of lookFilters.querySelectorAll<HTMLButtonElement>('.seg-btn')) {
+    const f = btn.dataset.lfilter as LookFilter | undefined;
+    if (f === 'mine') btn.hidden = mode !== 'heysimp';
+    if (f === 'local') btn.hidden = mode !== 'local';
+    btn.setAttribute('aria-pressed', String(f === lookFilter));
+  }
+
+  // Prune DOM cache for models that no longer exist
+  const present = new Set(models.map((m) => m.slug));
+  for (const cachedSlug of [...modelCardNodes.keys()]) {
+    if (!present.has(cachedSlug)) modelCardNodes.delete(cachedSlug);
+  }
+
+  const query = lookQuery.trim().toLowerCase();
+  const matchesFilter = (m: LookModelItem): boolean => {
+    if (lookFilter === 'starters' && m.source !== 'starter' && m.source !== 'builtin') return false;
+    if (lookFilter === 'mine' && m.source !== 'generated' && m.source !== 'uploaded') return false;
+    if (lookFilter === 'local' && m.source !== 'local') return false;
+    if (!query) return true;
+    return (
+      m.name.toLowerCase().includes(query) ||
+      m.slug.toLowerCase().includes(query) ||
+      FORMAT_LABELS[m.format].toLowerCase().includes(query)
+    );
+  };
+
+  const filtered = models.filter(matchesFilter);
+  const groups: { id: string; title: string; items: LookModelItem[] }[] = [
+    { id: 'starters', title: 'Starters', items: filtered.filter((m) => m.source === 'starter' || m.source === 'builtin') },
+    { id: 'mine', title: 'Your Models', items: filtered.filter((m) => m.source === 'generated' || m.source === 'uploaded') },
+    { id: 'local', title: 'Local Imports', items: filtered.filter((m) => m.source === 'local') },
+  ].filter((g) => g.items.length > 0);
+
+  const layoutKey = groups.length === 0
+    ? `empty:${models.length === 0 ? 'none' : 'filtered'}`
+    : groups.map((g) => `${g.id}:${g.items.map((m) => m.slug).join(',')}`).join('|');
+
+  if (layoutKey !== renderedLookLayoutKey) {
+    renderedLookLayoutKey = layoutKey;
+    const frag = document.createDocumentFragment();
+    if (groups.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'muted-xs empty-inline';
+      empty.textContent = models.length === 0
+        ? 'No models found yet. Import a VRM or Pro2D file to get started.'
+        : 'No models match this filter.';
+      frag.append(empty);
+    } else {
+      for (const group of groups) {
+        const section = document.createElement('section');
+        const head = document.createElement('div');
+        head.className = 'model-group-head';
+        const heading = document.createElement('span');
+        heading.className = 'model-group-title';
+        heading.textContent = group.title;
+        const count = document.createElement('span');
+        count.className = 'model-group-count';
+        count.textContent = String(group.items.length);
+        head.append(heading, count);
+
+        const grid = document.createElement('div');
+        grid.className = 'model-grid';
+        for (const model of group.items) {
+          grid.append(getOrCreateModelCard(model.slug));
+        }
+        section.append(head, grid);
+        frag.append(section);
+      }
+    }
+    lookGroups.replaceChildren(frag);
+  }
+
+  // Patch all visible card fields in place (preserves scroll, focus, and double-click events!)
+  const ctrl = lookCtrl.getState();
   for (const group of groups) {
-    if (group.items.length === 0) continue;
-    total += group.items.length;
-
-    const section = document.createElement('section');
-    const heading = document.createElement('div');
-    heading.className = 'model-group-title';
-    heading.textContent = group.title;
-
-    const grid = document.createElement('div');
-    grid.className = 'model-grid';
-
     for (const model of group.items) {
-      const card = (tplModelCard.content.firstElementChild as HTMLButtonElement).cloneNode(true) as HTMLButtonElement;
+      const card = getOrCreateModelCard(model.slug);
       const isWearing = model.wearing || model.slug === wearing;
-      const isSelected = model.slug === previewSlug;
-      card.dataset.slug = model.slug;
-      card.dataset.tone = toneForSlug(model.slug);
+      const isSelected = model.slug === ctrl.selectedSlug;
+      card.dataset.revision = model.revision;
       card.setAttribute('aria-pressed', String(isSelected));
-      card.title = model.unavailable ? `${model.name} · ${model.unavailable}` : model.name;
+      card.classList.toggle('unavailable', Boolean(model.unavailable));
+      card.title = model.unavailable
+        ? `${model.name} · ${model.unavailable}`
+        : `${model.name} (${FORMAT_LABELS[model.format]}) · Click to preview, double-click to use`;
 
       const badge = card.querySelector<HTMLElement>('.model-badge');
       if (badge) badge.hidden = !isWearing;
 
       const nameEl = card.querySelector<HTMLElement>('.model-name');
-      if (nameEl) nameEl.textContent = model.name;
+      if (nameEl && nameEl.textContent !== model.name) nameEl.textContent = model.name;
 
       const metaEl = card.querySelector<HTMLElement>('.model-meta');
       if (metaEl) {
-        metaEl.textContent = model.unavailable ? 'Unavailable' : FORMAT_LABELS[model.format];
+        const metaText = model.unavailable ? 'Unavailable' : FORMAT_LABELS[model.format];
+        if (metaEl.textContent !== metaText) metaEl.textContent = metaText;
         metaEl.classList.toggle('error', Boolean(model.unavailable));
       }
 
       const thumb = card.querySelector<HTMLImageElement>('.model-thumb');
-      const cached = portraitCache.get(model.slug);
-      if (thumb && cached) {
-        thumb.src = cached;
-        thumb.hidden = false;
-      }
-
-      card.addEventListener('click', () => {
-        const isCurrent = model.slug === snap?.look.preview?.model.slug;
-        const failed = stage.getState().status.phase === 'fallback';
-        if (!isCurrent || failed) {
-          if (failed) currentPreviewKey = undefined;
-          void dispatch({ type: 'previewModel', slug: model.slug });
+      const cached = lookCtrl.getThumbnail(model.slug, model.revision);
+      if (thumb) {
+        if (cached) {
+          if (thumb.src !== cached) thumb.src = cached;
+          thumb.hidden = false;
+          thumb.classList.add('loaded');
+        } else {
+          thumb.hidden = true;
+          thumb.classList.remove('loaded');
         }
-      });
-
-      grid.append(card);
+      }
+      card.classList.toggle('is-preloading', !cached && lookCtrl.isThumbnailPending(model.slug, model.revision));
     }
-
-    section.append(heading, grid);
-    frag.append(section);
   }
-
-  if (total === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'muted-xs empty-inline';
-    empty.textContent = 'No models found yet. Import a VRM or Pro2D file to get started.';
-    frag.append(empty);
-  }
-
-  lookGroups.replaceChildren(frag);
 }
 
 function renderLookControls(): void {
   if (!snap) return;
   const { look, mode } = snap;
   const preview = look.preview;
-  const stageReadyNow = Boolean(preview && stage.getState().status.phase === 'ready' && !preview.model.unavailable);
-  const selectedSlug = preview?.model.slug ?? look.wearing;
+  const ctrl = lookCtrl.getState();
+  const stageReadyNow = Boolean(preview && ctrl.status.phase === 'ready' && !preview.model.unavailable);
+  const selectedSlug = ctrl.selectedSlug ?? look.wearing;
   const selectedItem = look.models.find((m) => m.slug === selectedSlug) ?? null;
+  const activePreviewMatches = Boolean(preview && preview.model.slug === selectedSlug);
 
-  const isWearing = Boolean(preview && !preview.draft && preview.model.slug === look.wearing);
-  lookPreviewName.textContent = preview?.model.name ?? selectedItem?.name ?? 'Choose a model';
-  lookPreviewState.textContent = preview?.draft ? 'Unsaved draft' : isWearing ? 'In use' : 'Preview';
-  lookPreviewState.className = 'pill ' + (isWearing ? 'ok' : preview?.draft ? 'warn' : 'accent');
+  const isDraft = Boolean(activePreviewMatches && preview?.draft);
+  const isWearing = Boolean(!isDraft && selectedSlug && selectedSlug === look.wearing);
+  lookPreviewName.textContent = (activePreviewMatches ? preview?.model.name : null) ?? selectedItem?.name ?? 'Choose a model';
+
+  const format = (activePreviewMatches ? preview?.model.format : null) ?? selectedItem?.format ?? null;
+  lookPreviewFormat.hidden = !format;
+  if (format) lookPreviewFormat.textContent = FORMAT_LABELS[format];
+
+  if (ctrl.status.phase === 'selecting' || ctrl.status.phase === 'loading') {
+    lookPreviewState.textContent = 'Loading…';
+    lookPreviewState.className = 'pill accent';
+  } else if (isDraft) {
+    lookPreviewState.textContent = 'Unsaved draft';
+    lookPreviewState.className = 'pill warn';
+  } else if (isWearing) {
+    lookPreviewState.textContent = 'In use';
+    lookPreviewState.className = 'pill ok';
+  } else if (ctrl.status.phase === 'error') {
+    lookPreviewState.textContent = 'Error';
+    lookPreviewState.className = 'pill danger';
+  } else {
+    lookPreviewState.textContent = 'Preview';
+    lookPreviewState.className = 'pill accent';
+  }
 
   // Rename / Delete buttons for owned or uploaded models
-  const actions = preview?.model.actions ?? selectedItem?.actions ?? [];
-  const canRename = Boolean(preview && !preview.draft && actions.includes('rename'));
-  const canDelete = Boolean(preview && !preview.draft && actions.includes('delete'));
+  const actions = (activePreviewMatches ? preview?.model.actions : null) ?? selectedItem?.actions ?? [];
+  const canRename = Boolean(selectedSlug && !isDraft && actions.includes('rename'));
+  const canDelete = Boolean(selectedSlug && !isDraft && actions.includes('delete'));
   lookRenameBtn.hidden = !canRename;
   lookDeleteBtn.hidden = !canDelete;
-  const delKey = preview ? `del-model:${preview.model.slug}` : '';
+  const delKey = selectedSlug ? `del-model:${selectedSlug}` : '';
   const delArmed = Boolean(delKey && pendingConfirmKey === delKey);
   lookDeleteBtn.textContent = delArmed ? 'Confirm delete?' : 'Delete';
   lookDeleteBtn.classList.toggle('danger-confirm', delArmed);
 
   // Draft / Apply buttons
-  const isDraft = Boolean(preview?.draft);
   lookCancelDraftBtn.hidden = !isDraft;
   lookSaveDraftBtn.hidden = !isDraft;
   lookSaveDraftBtn.disabled = busy || !stageReadyNow;
 
-  const canApply = Boolean(preview && !preview.model.unavailable && (isDraft || (!isWearing && preview.model.actions.includes('apply'))));
+  const unavailable = Boolean((activePreviewMatches ? preview?.model.unavailable : null) || selectedItem?.unavailable);
+  const canApply = Boolean(selectedSlug && !unavailable && (isDraft ? stageReadyNow : (!isWearing && actions.includes('apply'))));
   lookUseBtn.textContent = isWearing ? 'In use' : 'Use this look';
-  lookUseBtn.disabled = busy || !canApply || !stageReadyNow;
+  lookUseBtn.disabled = busy || !canApply;
 
   // Tweak look (owned generated model in HeySimp) vs Copy Starter (starter in HeySimp)
   const canTweak = mode === 'heysimp' && !isDraft && Boolean(selectedItem?.owned && selectedItem.source === 'generated');
@@ -2415,6 +2554,22 @@ function bindEvents(): void {
   });
 
   lookImportBtn.addEventListener('click', () => void dispatch({ type: 'pickModelFile' }));
+  lookRefreshBtn.addEventListener('click', async () => {
+    await dispatch({ type: 'refreshModels' }, { successToast: 'Model library refreshed.' });
+    lookCtrl.retryMissingThumbnails();
+  });
+  for (const btn of lookFilters.querySelectorAll<HTMLButtonElement>('.seg-btn')) {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.lfilter as LookFilter | undefined;
+      if (!next || next === lookFilter) return;
+      lookFilter = next;
+      if (snap) renderModelGroups(snap.look.models, snap.look.wearing, snap.mode);
+    });
+  }
+  lookSearch.addEventListener('input', () => {
+    lookQuery = lookSearch.value;
+    if (snap) renderModelGroups(snap.look.models, snap.look.wearing, snap.mode);
+  });
   lookUploadPerm.addEventListener('change', () => {
     lookUploadGo.disabled = busy || !lookUploadPerm.checked || Boolean(snap?.look.uploadPhase);
   });
@@ -2438,13 +2593,15 @@ function bindEvents(): void {
   });
   lookJobPreviewBtn.addEventListener('click', () => {
     const slug = snap?.look.activeJob?.slug;
-    if (slug) void dispatch({ type: 'previewModel', slug });
+    if (slug) lookCtrl.requestSelect(slug, { force: true });
   });
 
   lookRenameBtn.addEventListener('click', () => {
-    const preview = snap?.look.preview;
-    if (!preview) return;
-    lookRenameInput.value = preview.model.name;
+    const slug = lookCtrl.getState().selectedSlug;
+    const item = snap?.look.models.find((m) => m.slug === slug);
+    const name = item?.name ?? snap?.look.preview?.model.name ?? '';
+    if (!slug || !name) return;
+    lookRenameInput.value = name;
     lookRenameForm.hidden = false;
     lookRenameInput.focus();
     lookRenameInput.select();
@@ -2452,7 +2609,7 @@ function bindEvents(): void {
   el('look-rename-cancel').addEventListener('click', () => { lookRenameForm.hidden = true; });
   lookRenameForm.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const slug = snap?.look.preview?.model.slug;
+    const slug = lookCtrl.getState().selectedSlug;
     const name = lookRenameInput.value.trim();
     if (!slug || !name) return;
     const res = await dispatch({ type: 'renameModel', slug, name });
@@ -2460,7 +2617,7 @@ function bindEvents(): void {
   });
 
   lookDeleteBtn.addEventListener('click', () => {
-    const slug = snap?.look.preview?.model.slug;
+    const slug = lookCtrl.getState().selectedSlug;
     if (!slug) return;
     requestTwoStepConfirm(
       `del-model:${slug}`,
@@ -2473,22 +2630,19 @@ function bindEvents(): void {
   el('test-blink').addEventListener('click', () => sendToStage({ type: 'blink' }));
   el('test-talk').addEventListener('click', testTalkStage);
   stageRetryBtn.addEventListener('click', () => {
-    const slug = snap?.look.preview?.model.slug;
-    currentPreviewKey = undefined;
-    if (slug) {
-      void dispatch({ type: 'previewModel', slug });
-    } else {
-      stage.retry();
-    }
+    lookCtrl.retry();
   });
 
   lookCancelDraftBtn.addEventListener('click', () => void dispatch({ type: 'cancelModelUpload' }));
   lookSaveDraftBtn.addEventListener('click', () => void dispatch({ type: 'saveModel' }));
   lookUseBtn.addEventListener('click', () => {
     const preview = snap?.look.preview;
-    if (!preview) return;
-    if (preview.draft) void dispatch({ type: 'useModel' });
-    else void dispatch({ type: 'useModel', slug: preview.model.slug });
+    const selectedSlug = lookCtrl.getState().selectedSlug;
+    if (preview?.draft && preview.model.slug === selectedSlug) {
+      void dispatch({ type: 'useModel' });
+    } else if (selectedSlug) {
+      void dispatch({ type: 'useModel', slug: selectedSlug });
+    }
   });
 
   lookTweakInput.addEventListener('input', () => {
@@ -2496,7 +2650,7 @@ function bindEvents(): void {
   });
   lookTweakForm.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const slug = snap?.look.preview?.model.slug ?? snap?.look.wearing;
+    const slug = lookCtrl.getState().selectedSlug ?? snap?.look.wearing;
     const prompt = lookTweakInput.value.trim();
     if (!slug || !prompt) return;
     const res = await dispatch({ type: 'tweakModel', slug, prompt });
@@ -2507,7 +2661,7 @@ function bindEvents(): void {
   });
 
   lookCopyBtn.addEventListener('click', () => {
-    const slug = snap?.look.preview?.model.slug ?? snap?.look.wearing;
+    const slug = lookCtrl.getState().selectedSlug ?? snap?.look.wearing;
     if (slug) void dispatch({ type: 'copyStarterModel', slug });
   });
 
@@ -2783,7 +2937,7 @@ function bindEvents(): void {
   });
 
   document.addEventListener('visibilitychange', () => {
-    sendToStage({ type: 'active', active: isLookTabVisible() && Boolean(snap?.look.preview) && !document.hidden });
+    lookCtrl.setDocumentHidden(document.hidden);
   });
 }
 
@@ -2791,7 +2945,6 @@ function bindEvents(): void {
 buildStaticControls();
 bindEvents();
 
-const unsubscribeStage = stage.subscribe(renderStageStatus);
 const unsubscribeSnapshot = api.onSnapshot((next) => {
   if (!closed) applySnapshot(next);
 });
@@ -2806,10 +2959,9 @@ window.addEventListener('pagehide', () => {
     window.clearInterval(jobPollTimer);
     jobPollTimer = 0;
   }
-  unsubscribeStage();
   unsubscribeSnapshot();
-  stage.page(null);
-  portraitCache.clear();
+  lookCtrl.dispose();
+  modelCardNodes.clear();
 });
 
 stageLink.start();

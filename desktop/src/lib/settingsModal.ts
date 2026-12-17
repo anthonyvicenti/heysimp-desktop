@@ -51,10 +51,22 @@ export interface LookModelItem {
   name: string;
   source: 'builtin' | 'starter' | 'generated' | 'uploaded' | 'local';
   format: AvatarFormat;
+  revision: string;
   wearing: boolean;
   owned: boolean;
   unavailable?: string;
   actions: readonly string[];
+  /** Session-only portrait data URL (`data:image/jpeg;base64,...`) held in main-process memory. */
+  thumbnail?: string;
+}
+
+export interface ModelThumbnailTarget {
+  slug: string;
+  revision: string;
+  url: string | null;
+  format: AvatarFormat;
+  packaged: boolean;
+  token: string;
 }
 
 export interface Pro2dJobSummary {
@@ -224,7 +236,10 @@ export type SettingsAction =
   | { type: 'exportCard'; draft: StudioDraft }
   // Look & Models
   | { type: 'listModels'; formats: AvatarFormat[] }
+  | { type: 'refreshModels' }
   | { type: 'previewModel'; slug: string }
+  | { type: 'prepareModelThumbnail'; slug: string }
+  | { type: 'releaseModelThumbnail'; token?: string; slug?: string; revision?: string; data?: string | null }
   | { type: 'useModel'; slug?: string; mapping?: AvatarMapping }
   | { type: 'saveModel'; mapping?: AvatarMapping }
   | { type: 'pickModelFile' }
@@ -276,6 +291,8 @@ export interface SettingsActionResult {
   assistedText?: string;
   importedDraft?: { draft: StudioDraft; warnings: string[]; format: string };
   exported?: boolean;
+  thumbnailTarget?: ModelThumbnailTarget | null;
+  cachedThumbnail?: string | null;
 }
 
 export interface SettingsBridge {

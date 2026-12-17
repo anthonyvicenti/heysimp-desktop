@@ -31,11 +31,12 @@ export class SceneView {
   private disposed = false;
   private zoom: AvatarZoom = 'full';
 
-  constructor(onContextLost: () => void) {
+  constructor(onContextLost: () => void, options?: { preserveDrawingBuffer?: boolean }) {
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       antialias: true,
       alpha: true,
+      preserveDrawingBuffer: options?.preserveDrawingBuffer ?? false,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;

@@ -9,6 +9,20 @@ export interface Pro2dParameter {
   max: number;
 }
 
+export interface Pro2dLoadModelOptions {
+  signal?: AbortSignal | null;
+  portraitParams?: Readonly<Record<string, number>> | null;
+}
+
+export function selectPortraitAssets(
+  modelJson: unknown,
+  portraitParams?: Readonly<Record<string, number>> | null,
+): {
+  activeMeshes: unknown[];
+  uniqueTexPaths: Set<string>;
+  activeViewByMesh: Map<unknown, Set<number>>;
+};
+
 export class Pro2DEngine {
   constructor(canvas: HTMLCanvasElement, options?: { bgColor?: [number, number, number, number] });
 
@@ -30,6 +44,7 @@ export class Pro2DEngine {
     textureBaseUrl?: string,
     textureMap?: Readonly<Record<string, string | TexImageSource>> | null,
     textureQuery?: string,
+    options?: Pro2dLoadModelOptions | null,
   ): Promise<void>;
 
   /** Values are clamped to the parameter's range. */

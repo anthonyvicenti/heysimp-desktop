@@ -110,3 +110,37 @@ test('StarterCache returns auth_required on 401 for non-builtin starters and fal
   assert.equal(existsSync(path.join(dir, 'ayaka', 'model.json')), true);
   assert.deepEqual(new Uint8Array(readFileSync(path.join(dir, 'ayaka', 'layers', 'face.png'))), facePng);
 });
+
+test('StarterCache accepts 64-char SHA-256 asset hashes and wrapped versions payloads', async (t) => {
+  const dir = makeTemp(t);
+  const shaHash = 'a'.repeat(64);
+  const facePng = Uint8Array.of(137, 80, 78, 71);
+
+  const cache = new StarterCache({
+    startersDir: dir,
+    workerUrl: 'https://worker.example.test',
+    getToken: async () => 'test-jwt',
+    fetchFile: async (input) => {
+      const url = String(input);
+      if (url.endsWith('/v1/pro2d/avatars/rin/versions')) {
+        return Response.json({
+          slug: 'rin',
+          versions: [
+            { is_active: false, assetHash: 'b'.repeat(64), modelPath: `/v1/pro2d/bundles/rin/${'b'.repeat(64)}/model.json` },
+            { is_active: true, assetHash: shaHash, modelPath: `https://worker.example.test/v1/pro2d/bundles/rin/${shaHash}/model.json` },
+          ],
+        });
+      }
+      if (url.endsWith(`/v1/pro2d/bundles/rin/${shaHash}/model.json`)) {
+        return Response.json({ assetHash: shaHash, meshes: [{ texture: 'face.png' }] });
+      }
+      if (url.endsWith('/layers/face.png')) return new Response(facePng);
+      return new Response('not found', { status: 404 });
+    },
+  });
+  t.after(() => cache.close());
+
+  const res = await cache.ensureStarter('rin');
+  assert.equal(res.cached, true);
+  assert.equal(existsSync(path.join(dir, 'rin', 'model.json')), true);
+});

@@ -17,10 +17,10 @@ export interface StarterBody {
 }
 
 export const STARTER_BODIES: readonly StarterBody[] = [
-  { slug: 'ayaka', name: 'Ayaka', look: 'Nova', tagline: 'Warm, unhurried, and quietly looks out for you', builtin: true, pocketVoice: 'alba' },
+  { slug: 'ayaka', name: 'Ayaka', look: 'Nova', tagline: 'Warm, unhurried, and quietly looks out for you', builtin: true, pocketVoice: 'fantine' },
   { slug: 'hina', name: 'Hina', look: 'Riley', tagline: 'Full of spark, loud about what she loves', builtin: false, pocketVoice: 'eve' },
   { slug: 'rin', name: 'Rin', look: 'Sage', tagline: 'Talks tough, acts unfazed, cares more than she admits', builtin: false, pocketVoice: 'jane' },
-  { slug: 'yui', name: 'Yui', look: 'Luna', tagline: 'Sweet, devoted, and watches you a little too closely', builtin: false, pocketVoice: 'fantine' },
+  { slug: 'yui', name: 'Yui', look: 'Luna', tagline: 'Sweet, devoted, and watches you a little too closely', builtin: false, pocketVoice: 'alba' },
   { slug: 'rei', name: 'Rei', look: 'Sage', tagline: 'Cool, concise, and quietly on your side', builtin: false, pocketVoice: 'anna' },
 ] as const;
 

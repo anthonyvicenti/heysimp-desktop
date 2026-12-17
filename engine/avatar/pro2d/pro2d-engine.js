@@ -949,6 +949,178 @@ function linkProgram(gl, vsSrc, fsSrc) {
   return prog;
 }
 
+function evalMultiViewBlendParams(mv, paramMap) {
+  const findBracket = (keys, val) => {
+    const n = keys.length;
+    if (val <= keys[0]) return [0, 0, 0];
+    if (val >= keys[n - 1]) return [n - 1, n - 1, 0];
+    for (let i = 0; i < n - 1; i++) {
+      if (val <= keys[i + 1]) {
+        const span = keys[i + 1] - keys[i] || 1e-6;
+        return [i, i + 1, (val - keys[i]) / span];
+      }
+    }
+    return [n - 1, n - 1, 0];
+  };
+  const vx = paramMap.get(mv.paramX || 'ParamAngleX') ?? 0;
+  const vy = paramMap.get(mv.paramY || 'ParamAngleY') ?? 0;
+  const [ix0, ix1, txRaw] = findBracket(mv.keysX, vx);
+  const [iy0, iy1, tyRaw] = findBracket(mv.keysY, vy);
+  const applyCurve = (t) => {
+    const tc = clamp(t, 0.0, 1.0);
+    if (mv.blendCurve === 'linear') return tc;
+    if (mv.blendCurve === 'crisp') {
+      const u = clamp((tc - 0.34) / 0.32, 0.0, 1.0);
+      return u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+    }
+    // Full-span [0..1] synchronized glide (ZERO dead-zone freeze, ZERO mid-turn rush — max slope 1.125x!)
+    const sm = tc * tc * (3.0 - 2.0 * tc);
+    return 0.75 * tc + 0.25 * sm;
+  };
+  const tx = applyCurve(txRaw);
+  const ty = applyCurve(tyRaw);
+  const ny = mv.keysY.length;
+  return {
+    i0: ix0 * ny + iy0,
+    i1: ix1 * ny + iy0,
+    i2: ix0 * ny + iy1,
+    i3: ix1 * ny + iy1,
+    w0: (1 - tx) * (1 - ty),
+    w1: tx * (1 - ty),
+    w2: (1 - tx) * ty,
+    w3: tx * ty,
+  };
+}
+
+function staticMouthSpriteForParams(paramMap) {
+  const open = clamp(paramMap.get('ParamMouthOpenY') ?? 0, 0, 1.2);
+  const form = clamp(paramMap.get('ParamMouthForm') ?? 0, -1, 1);
+  const funnel = clamp(paramMap.get('ParamMouthFunnel') ?? 0, 0, 1);
+  const tongueOut = clamp(paramMap.get('ParamTongueOut') ?? 0, 0, 1);
+  if (tongueOut >= 0.35) return 11;
+  if (open < 0.14) {
+    if (funnel >= 0.45) return 3;
+    if (form >= 0.40) return 2;
+    if (form <= -0.45) return 1;
+    return 0;
+  }
+  if (funnel >= 0.50) return open >= 0.40 ? 7 : 3;
+  if (form <= -0.50) return open >= 0.65 ? 8 : 4;
+  if (form >= 0.55) return open >= 0.80 ? 10 : 6;
+  return open >= 0.54 ? 9 : 5;
+}
+
+/**
+ * Select only the meshes and texture paths required to draw one static portrait
+ * at `portraitParams` (skipping hidden expression/mouth layers and off-angle
+ * multi-view textures). Pure and platform-free so it can be unit-tested in Node.
+ */
+export function selectPortraitAssets(modelJson, portraitParams = {}) {
+  const paramDefs = new Map();
+  const params = new Map();
+  for (const p of modelJson?.parameters || []) {
+    const def = { id: p.id, min: p.min ?? -1, default: p.default ?? 0, max: p.max ?? 1 };
+    paramDefs.set(def.id, def);
+    params.set(def.id, def.default);
+  }
+  for (const [id, rawValue] of Object.entries(portraitParams || {})) {
+    if (typeof rawValue !== 'number' || !Number.isFinite(rawValue)) continue;
+    const def = paramDefs.get(id);
+    params.set(id, def ? clamp(rawValue, def.min, def.max) : rawValue);
+  }
+  if (modelJson?.mouthMode === 'sprite_swap' && !Object.prototype.hasOwnProperty.call(portraitParams || {}, 'ParamMouthSprite')) {
+    params.set('ParamMouthSprite', staticMouthSpriteForParams(params));
+  }
+
+  const rawMeshes = modelJson?.meshes || [];
+  const meshById = new Map();
+  const restOpacity = new Map();
+  for (const m of rawMeshes) {
+    meshById.set(m.id, m);
+    let op = m.opacity ?? 1.0;
+    for (const b of m.opacityBindings || []) {
+      op += accumulateBindingScalar(b, params);
+    }
+    restOpacity.set(m.id, clamp(op, 0, 1));
+  }
+
+  // Keep active resting arm3d segments/hands whose opacity is controlled by _evalArm3D.
+  const armRestIds = new Set();
+  for (const s of modelJson?.arm3d || []) {
+    const handList = Array.isArray(s.handMeshes) ? s.handMeshes : [];
+    if (!s.upperMesh || !s.forearmMesh || handList.length === 0) continue;
+    armRestIds.add(s.upperMesh);
+    armRestIds.add(s.forearmMesh);
+    const handParam = s.params?.handPose;
+    const handIdx = clamp(Math.round((handParam ? params.get(handParam) : 0) ?? 0), 0, handList.length - 1);
+    if (handList[handIdx]) armRestIds.add(handList[handIdx]);
+  }
+
+  const keepIds = new Set();
+  const queue = [];
+  for (const m of rawMeshes) {
+    const visible = (!m.maskOnly && (restOpacity.get(m.id) ?? 0) > 0.001) || armRestIds.has(m.id);
+    if (visible) {
+      keepIds.add(m.id);
+      queue.push(m);
+    }
+  }
+  while (queue.length > 0) {
+    const cur = queue.pop();
+    for (const cid of cur.clipIds || []) {
+      if (keepIds.has(cid)) continue;
+      const mask = meshById.get(cid);
+      if (mask && (restOpacity.get(cid) ?? 0) > 0.001) {
+        keepIds.add(cid);
+        queue.push(mask);
+      }
+    }
+  }
+
+  const activeMeshes = rawMeshes.filter((m) => keepIds.has(m.id));
+  const uniqueTexPaths = new Set();
+  const activeViewByMesh = new Map();
+  for (const m of activeMeshes) {
+    const mv = m.multiView;
+    if (
+      mv &&
+      Array.isArray(mv.textures) &&
+      mv.textures.length > 0 &&
+      Array.isArray(mv.keysX) &&
+      mv.keysX.length > 0 &&
+      Array.isArray(mv.keysY) &&
+      mv.keysY.length > 0
+    ) {
+      const b = evalMultiViewBlendParams(mv, params);
+      const idxs = [b.i0, b.i1, b.i2, b.i3];
+      const weights = [b.w0, b.w1, b.w2, b.w3];
+      const activeIndices = new Set();
+      for (let k = 0; k < 4; k++) {
+        const idx = idxs[k];
+        if (weights[k] > 1e-4 && idx >= 0 && idx < mv.textures.length) {
+          activeIndices.add(idx);
+        }
+      }
+      if (activeIndices.size === 0 && b.i0 >= 0 && b.i0 < mv.textures.length) {
+        activeIndices.add(b.i0);
+      }
+      if (activeIndices.size > 0) {
+        activeViewByMesh.set(m, activeIndices);
+        for (const idx of activeIndices) {
+          if (mv.textures[idx]) uniqueTexPaths.add(mv.textures[idx]);
+        }
+        continue;
+      }
+    }
+    if (m.texture) uniqueTexPaths.add(m.texture);
+    if (mv && Array.isArray(mv.textures)) {
+      for (const tp of mv.textures) uniqueTexPaths.add(tp);
+    }
+  }
+
+  return { activeMeshes, uniqueTexPaths, activeViewByMesh };
+}
+
 // ---------------------------------------------------------------------------
 // Main Engine Class
 // ---------------------------------------------------------------------------
@@ -1059,17 +1231,46 @@ export class Pro2DEngine {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  async _loadTexture(src) {
+  async _loadTexture(src, signal = null) {
+    if (signal?.aborted) {
+      throw new DOMException('Texture load aborted', 'AbortError');
+    }
     const gl = this.gl;
     let source = src;
     if (typeof src === 'string') {
       source = await new Promise((resolve, reject) => {
         const img = new Image();
         img.crossOrigin = 'anonymous';
-        img.onload = () => resolve(img);
-        img.onerror = (e) => reject(new Error(`Failed to load texture ${src}: ${e}`));
+        const cleanup = () => {
+          img.onload = null;
+          img.onerror = null;
+          signal?.removeEventListener('abort', onAbort);
+        };
+        const onAbort = () => {
+          cleanup();
+          img.src = '';
+          reject(new DOMException('Texture load aborted', 'AbortError'));
+        };
+        if (signal) {
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+        img.onload = () => {
+          cleanup();
+          resolve(img);
+        };
+        img.onerror = (e) => {
+          cleanup();
+          reject(new Error(`Failed to load texture ${src}: ${e}`));
+        };
         img.src = src;
       });
+    }
+    if (signal?.aborted) {
+      throw new DOMException('Texture load aborted', 'AbortError');
     }
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -1091,8 +1292,16 @@ export class Pro2DEngine {
 
   /**
    * Load a Pro2D model JSON + textures (textureBaseUrl or inline textureMap { name: Image|Canvas|URL }).
+   * Optional `options`:
+   *   - `signal`: AbortSignal that cancels in-flight texture fetches cleanly.
+   *   - `portraitParams`: when set, only meshes and multi-view textures visible in that static pose are loaded.
    */
-  async loadModel(modelJson, textureBaseUrl = '', textureMap = null, textureQuery = '') {
+  async loadModel(modelJson, textureBaseUrl = '', textureMap = null, textureQuery = '', options = null) {
+    const signal = options?.signal ?? null;
+    const portraitParams = options?.portraitParams ?? null;
+    if (signal?.aborted) {
+      throw new DOMException('Model load aborted', 'AbortError');
+    }
     this.model = modelJson;
     this.canvasWidth = modelJson.canvas?.width || 2048;
     this.canvasHeight = modelJson.canvas?.height || 2048;
@@ -1183,38 +1392,59 @@ export class Pro2DEngine {
       let src = texPath;
       if (textureMap && textureMap[texPath]) {
         src = textureMap[texPath];
-      } else if (textureBaseUrl && !texPath.startsWith('http') && !texPath.startsWith('data:') && !texPath.startsWith('/')) {
-        src = `${textureBaseUrl.replace(/\/$/, '')}/${texPath}${textureQuery ? `?${textureQuery}` : ''}`;
+      } else if (textureBaseUrl && !texPath.startsWith('http') && !texPath.startsWith('data:')) {
+        const cleanTex = texPath.replace(/^\/+/, '');
+        src = `${textureBaseUrl.replace(/\/$/, '')}/${cleanTex}${textureQuery ? `?${textureQuery}` : ''}`;
       }
-      const promise = this._loadTexture(src);
+      const promise = this._loadTexture(src, signal);
       texCache.set(texPath, promise);
       return promise;
     };
 
     const rawMeshes = modelJson.meshes || [];
-    const referencedClips = new Set();
-    for (const m of rawMeshes) {
-      for (const cid of m.clipIds || []) referencedClips.add(cid);
-    }
-    const activeMeshes = rawMeshes.filter((m) => {
-      const hasOp = (m.opacity ?? 1.0) > 0.0 || (m.opacityBindings && m.opacityBindings.length > 0);
-      return hasOp || referencedClips.has(m.id);
-    });
-    const uniqueTexPaths = new Set();
-    for (const m of activeMeshes) {
-      if (m.texture) uniqueTexPaths.add(m.texture);
-      if (m.multiView && Array.isArray(m.multiView.textures)) {
-        for (const tp of m.multiView.textures) uniqueTexPaths.add(tp);
+    let activeMeshes;
+    let uniqueTexPaths;
+    let activeViewByMesh = null;
+    if (portraitParams) {
+      const selected = selectPortraitAssets(modelJson, portraitParams);
+      activeMeshes = selected.activeMeshes;
+      uniqueTexPaths = selected.uniqueTexPaths;
+      activeViewByMesh = selected.activeViewByMesh;
+    } else {
+      const referencedClips = new Set();
+      for (const m of rawMeshes) {
+        for (const cid of m.clipIds || []) referencedClips.add(cid);
+      }
+      activeMeshes = rawMeshes.filter((m) => {
+        const hasOp = (m.opacity ?? 1.0) > 0.0 || (m.opacityBindings && m.opacityBindings.length > 0);
+        return hasOp || referencedClips.has(m.id);
+      });
+      uniqueTexPaths = new Set();
+      for (const m of activeMeshes) {
+        if (m.texture) uniqueTexPaths.add(m.texture);
+        if (m.multiView && Array.isArray(m.multiView.textures)) {
+          for (const tp of m.multiView.textures) uniqueTexPaths.add(tp);
+        }
       }
     }
     // Kick off all unique texture downloads concurrently!
     await Promise.all(Array.from(uniqueTexPaths).map((tp) => resolveTex(tp)));
+    if (signal?.aborted) {
+      throw new DOMException('Model load aborted', 'AbortError');
+    }
 
     const gl = this.gl;
     this.meshes = [];
     this.meshMap.clear();
     for (const m of activeMeshes) {
-      const texObj = await resolveTex(m.texture);
+      const activeViews = activeViewByMesh?.get(m) ?? null;
+      let texObj;
+      if (m.multiView && activeViews && activeViews.size > 0) {
+        const primaryIdx = activeViews.values().next().value;
+        texObj = await resolveTex(m.multiView.textures[primaryIdx]);
+      } else {
+        texObj = await resolveTex(m.texture);
+      }
       const restVerts = Float32Array.from(m.vertices);
       const uvs = Float32Array.from(m.uvs);
       const indices = m.indices.length > 65535 ? Uint32Array.from(m.indices) : Uint16Array.from(m.indices);
@@ -1287,9 +1517,13 @@ export class Pro2DEngine {
       if (m.multiView) {
         const mv = m.multiView;
         const mvTextures = [];
-        for (const tp of mv.textures) {
-          const tObj = await resolveTex(tp);
-          mvTextures.push(tObj.tex);
+        for (let vi = 0; vi < mv.textures.length; vi++) {
+          if (activeViews && !activeViews.has(vi)) {
+            mvTextures.push(texObj.tex);
+          } else {
+            const tObj = await resolveTex(mv.textures[vi]);
+            mvTextures.push(tObj.tex);
+          }
         }
         const mvUvBufs = mv.uvs.map((uvArr) => {
           const buf = gl.createBuffer();
@@ -2233,46 +2467,7 @@ export class Pro2DEngine {
   }
 
   _evalMultiViewBlend(mv) {
-    const findBracket = (keys, val) => {
-      const n = keys.length;
-      if (val <= keys[0]) return [0, 0, 0];
-      if (val >= keys[n - 1]) return [n - 1, n - 1, 0];
-      for (let i = 0; i < n - 1; i++) {
-        if (val <= keys[i + 1]) {
-          const span = keys[i + 1] - keys[i] || 1e-6;
-          return [i, i + 1, (val - keys[i]) / span];
-        }
-      }
-      return [n - 1, n - 1, 0];
-    };
-    const vx = this.params.get(mv.paramX) ?? 0;
-    const vy = this.params.get(mv.paramY) ?? 0;
-    const [ix0, ix1, txRaw] = findBracket(mv.keysX, vx);
-    const [iy0, iy1, tyRaw] = findBracket(mv.keysY, vy);
-    const applyCurve = (t) => {
-      const tc = clamp(t, 0.0, 1.0);
-      if (mv.blendCurve === 'linear') return tc;
-      if (mv.blendCurve === 'crisp') {
-        const u = clamp((tc - 0.34) / 0.32, 0.0, 1.0);
-        return u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
-      }
-      // Full-span [0..1] synchronized glide (ZERO dead-zone freeze, ZERO mid-turn rush — max slope 1.125x!)
-      const sm = tc * tc * (3.0 - 2.0 * tc);
-      return 0.75 * tc + 0.25 * sm;
-    };
-    const tx = applyCurve(txRaw);
-    const ty = applyCurve(tyRaw);
-    const ny = mv.keysY.length;
-    return {
-      i0: ix0 * ny + iy0,
-      i1: ix1 * ny + iy0,
-      i2: ix0 * ny + iy1,
-      i3: ix1 * ny + iy1,
-      w0: (1 - tx) * (1 - ty),
-      w1: tx * (1 - ty),
-      w2: (1 - tx) * ty,
-      w3: tx * ty,
-    };
+    return evalMultiViewBlendParams(mv, this.params);
   }
 
   _bindMultiViewAttrs(mv, b) {

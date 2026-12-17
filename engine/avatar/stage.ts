@@ -406,11 +406,12 @@ class Stage {
   private async captureThumbnail(item: Extract<StageCommand, { type: 'thumbnail' }>): Promise<string | null> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 20_000);
+    const pro2dOpts = { signal: controller.signal, preserveDrawingBuffer: true, portraitOnly: true } as const;
     try {
       if (!item.url) {
         if (this.builtIn === undefined) this.builtIn = this.readBuiltIn();
         if (!this.builtIn) return null;
-        const avatar = await Pro2dAvatar.load(this.builtIn);
+        const avatar = await Pro2dAvatar.load(this.builtIn, undefined, pro2dOpts);
         try {
           avatar.update(0, 0, 'idle');
           return stagePortrait(avatar, () => {});
@@ -427,9 +428,9 @@ class Stage {
                   controller.signal,
                   () => {},
                 ),
-                (assets) => Pro2dAvatar.load(assets, null),
+                (assets) => Pro2dAvatar.load(assets, null, pro2dOpts),
               )
-            : await Pro2dAvatar.loadFromUrl(item.url, undefined, controller.signal);
+            : await Pro2dAvatar.loadFromUrl(item.url, undefined, controller.signal, pro2dOpts);
         try {
           avatar.update(0, 0, 'idle');
           return stagePortrait(avatar, () => {});
@@ -450,7 +451,7 @@ class Stage {
         let scene: SceneView | null = null;
         let rendered: VrmAvatar | null = null;
         try {
-          scene = new SceneView(() => {});
+          scene = new SceneView(() => {}, { preserveDrawingBuffer: true });
           rendered = new VrmAvatar(vrm, scene.camera, null);
           scene.show(rendered);
           rendered.update(0, 0, 'idle');
@@ -462,7 +463,9 @@ class Stage {
         }
       }
       return null;
-    } catch {
+    } catch (error) {
+      const reason = error instanceof Error ? `${error.name}: ${error.message}` : 'error';
+      console.warn('[avatar] thumbnail capture failed:', item.format, reason);
       return null;
     } finally {
       clearTimeout(timeout);

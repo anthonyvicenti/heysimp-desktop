@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { AvatarAssets, starterFolderMatchesRevision, starterFolderRevision } from '../../src/main/avatarAssets';
+import { AvatarAssets, starterFolderMatchesRevision, starterFolderRevision, ThumbnailAssets } from '../../src/main/avatarAssets';
 import { WORKER_URL } from '../../src/main/config';
 import type { AvatarEntry } from '../../../engine/core/contract/avatars.ts';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -232,4 +232,108 @@ test('starterFolderRevision and starterFolderMatchesRevision match cached assetH
   assert.equal(starterFolderMatchesRevision(dir, 'bundled'), true);
   assert.equal(starterFolderMatchesRevision(dir, 'eb03f3656c0f'), true);
   assert.equal(starterFolderMatchesRevision(dir, 'olderhash'), false);
+});
+
+test('AvatarAssets supports long mixed-case slugs/hashes, direct entry.modelPath fast-path, and magic-byte raster MIME verification', async () => {
+  const longSlug = 'Custom_Girl_' + 'A1'.repeat(24); // 60 chars, mixed case
+  const shaHash = '0123456789abcdef'.repeat(4); // 64 chars SHA-256
+  const bundlePath = `/v1/pro2d/bundles/${longSlug}/${shaHash}/model.json`;
+  const pngBytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00);
+  const webpBytes = Uint8Array.of(0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50);
+  let versionCalls = 0;
+
+  const assets = new AvatarAssets(async (url) => {
+    if (url.endsWith('/model.json')) return Response.json({ assetHash: shaHash });
+    if (url.endsWith('/Face.png')) {
+      return new Response(pngBytes, { headers: { 'Content-Type': 'application/octet-stream' } });
+    }
+    if (url.endsWith('/Hair.png')) {
+      // WebP bytes stored under a .png filename.
+      return new Response(webpBytes, { headers: { 'Content-Type': 'image/webp' } });
+    }
+    if (url.endsWith('/BadScript.png')) {
+      return new Response('alert(1)', { headers: { 'Content-Type': 'application/javascript' } });
+    }
+    if (url.endsWith('/FakeOctet.png')) {
+      return new Response('<html>oops</html>', { headers: { 'Content-Type': 'application/octet-stream' } });
+    }
+    return new Response('missing', { status: 404 });
+  }, { builtInAvailable: false });
+
+  const generatedEntry: AvatarEntry = {
+    slug: longSlug,
+    name: 'Custom Girl',
+    source: 'generated',
+    format: 'pro2d',
+    revision: shaHash,
+    mappingRevision: 0,
+    size: 0,
+    actions: ['preview', 'apply'],
+    modelPath: bundlePath,
+  };
+
+  const localModelUrl = assets.select({
+    pro2d: async () => {
+      versionCalls += 1;
+      return {
+        versions: [{ slug: longSlug, asset_hash: shaHash, model_path: WORKER_URL + bundlePath, is_active: true }],
+      };
+    },
+  }, longSlug, generatedEntry)!;
+
+  // Initial load uses entry.modelPath directly without calling /versions.
+  assert.equal((await assets.serve(new Request(localModelUrl))).status, 200);
+  assert.equal(versionCalls, 0);
+
+  // R2 octet-stream with valid PNG magic bytes -> served as image/png.
+  const faceRes = await assets.serve(new Request(new URL('layers/Face.png', localModelUrl)));
+  assert.equal(faceRes.status, 200);
+  assert.equal(faceRes.headers.get('Content-Type'), 'image/png');
+
+  // WebP bytes under a .png path -> served with sniffed image/webp MIME.
+  const hairRes = await assets.serve(new Request(new URL('layers/Hair.png', localModelUrl)));
+  assert.equal(hairRes.status, 200);
+  assert.equal(hairRes.headers.get('Content-Type'), 'image/webp');
+
+  // Unsafe JS or HTML pretending to be octet-stream is still rejected with 404.
+  assert.equal((await assets.serve(new Request(new URL('layers/BadScript.png', localModelUrl)))).status, 404);
+  assert.equal((await assets.serve(new Request(new URL('layers/FakeOctet.png', localModelUrl)))).status, 404);
+
+  // Retrying model.json calls /versions (and parses nested versions[] with full Worker URL).
+  assert.equal((await assets.serve(new Request(localModelUrl))).status, 200);
+  assert.equal(versionCalls, 1);
+});
+
+test('ThumbnailAssets isolates concurrent slots, serves local and remote assets, and releases cleanly', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'heysimp-thumb-assets-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(path.join(dir, 'model.json'), JSON.stringify({ assetHash: 'local1' }));
+
+  const thumbs = new ThumbnailAssets(async (url) => {
+    if (url.endsWith('/model.json')) return Response.json({ assetHash: 'abc123' });
+    return new Response(Uint8Array.of(1, 2, 3), { headers: { 'Content-Type': 'application/octet-stream' } });
+  }, { builtInAvailable: false });
+
+  const localSlot = thumbs.registerLocalFolder(dir);
+  const remoteSlot = thumbs.registerBundle(worker, 'tohru');
+  const uploadSlot = thumbs.registerUpload(upload, async () => ({ url: WORKER_URL + '/v1/avatars/content', grant: 'g1' }));
+
+  assert.equal(thumbs.owns(localSlot.url), true);
+  assert.equal(thumbs.owns(remoteSlot.url!), true);
+  assert.equal(thumbs.owns(uploadSlot.url), true);
+
+  // Both slots serve concurrently without clobbering each other.
+  assert.deepEqual(await (await thumbs.serve(new Request(localSlot.url))).json(), { assetHash: 'local1' });
+  assert.deepEqual(await (await thumbs.serve(new Request(remoteSlot.url!))).json(), { assetHash: 'abc123' });
+  assert.equal((await thumbs.serve(new Request(uploadSlot.url))).status, 200);
+
+  // Releasing one slot leaves the others intact.
+  thumbs.release(localSlot.token);
+  assert.equal(thumbs.owns(localSlot.url), false);
+  assert.equal((await thumbs.serve(new Request(localSlot.url))).status, 404);
+  assert.equal(thumbs.owns(remoteSlot.url!), true);
+
+  thumbs.clear();
+  assert.equal(thumbs.owns(remoteSlot.url!), false);
+  assert.equal(thumbs.owns(uploadSlot.url), false);
 });

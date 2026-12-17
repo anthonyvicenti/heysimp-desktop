@@ -236,10 +236,11 @@ test('SettingsHub downloadLocalBundle downloads checked local items and graceful
 test('SettingsHub adapts local voice list and previews to the active voice provider (Pocket TTS vs System vs Compatible)', async (t) => {
   const { hub, speechCalls } = setupHub(t);
 
-  // Local Mode defaults straight to built-in Pocket TTS with real Kyutai presets.
+  // Local Mode defaults straight to built-in Pocket TTS with Fantine as the default voice.
   const initial = await hub.act({ type: 'snapshot' });
   assert.equal(initial.snapshot.voice.provider, 'pocket');
-  assert.equal(initial.snapshot.voice.selectedVoiceId, 'alba');
+  assert.equal(initial.snapshot.voice.selectedVoiceId, 'fantine');
+  assert.ok(initial.snapshot.voice.voices.some((v) => v.id === 'fantine' && v.gender === 'female'));
   assert.ok(initial.snapshot.voice.voices.some((v) => v.id === 'alba' && v.gender === 'female'));
   assert.ok(initial.snapshot.voice.voices.some((v) => v.id === 'marius' && v.gender === 'male'));
 
@@ -387,4 +388,312 @@ test('SettingsHub in HeySimp mode loads Ayaka and starters from cached folders o
   // Uncached Rin gets a Worker bundle URL cleanly.
   const rinSnap = await hub.act({ type: 'previewModel', slug: 'rin' });
   assert.ok(rinSnap.snapshot.look.preview?.url?.endsWith('/model.json'));
+});
+
+test('SettingsHub switches uploaded & generated models reliably (even if detail fails), cancels stale previews, caches session thumbnails, and applies directly on double-click', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'heysimp-settingshub-switch-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const uploadSlug = 'u_' + 'a'.repeat(32);
+  const generatedSlug = 'custom_yuki_99';
+  const validPortrait = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==';
+  let appliedSlug = '';
+  let releaseSlowDetail!: () => void;
+  const slowDetailGate = new Promise<void>((resolve) => { releaseSlowDetail = resolve; });
+
+  const store = new MemoryStore();
+  const ayakaRow = await addPreset(store, 'ayaka');
+  const core = {
+    store,
+    worker: {
+      listVoices: async () => [],
+      spending: async () => null,
+      pro2d: async (_method: string, reqPath: string) => {
+        if (reqPath === '/v1/pro2d/jobs') return { jobs: [] };
+        if (reqPath.endsWith('/tuning')) return { emotions: {}, body: {} };
+        return null;
+      },
+      avatars: {
+        catalog: async () => ({
+          imports: ['vrm', 'pro2d'] as const,
+          models: [
+            {
+              slug: 'ayaka', name: 'Ayaka', source: 'starter' as const, format: 'pro2d' as const,
+              revision: 'ayaka-rev', mappingRevision: 0, size: 0, actions: ['preview', 'apply'] as const,
+              modelPath: '/v1/pro2d/bundles/ayaka/ayaka-rev/model.json',
+            },
+            {
+              slug: generatedSlug, name: 'Yuki', source: 'generated' as const, format: 'pro2d' as const,
+              revision: 'yuki-rev', mappingRevision: 0, size: 0, actions: ['preview', 'apply', 'tune', 'edit'] as const,
+              modelPath: `/v1/pro2d/bundles/${generatedSlug}/yuki-rev/model.json`,
+            },
+            {
+              slug: uploadSlug, name: 'Uploaded VRM', source: 'uploaded' as const, format: 'vrm' as const,
+              revision: 'vrm-rev', mappingRevision: 0, size: 128, actions: ['preview', 'apply', 'rename', 'delete'] as const,
+            },
+          ],
+        }),
+        detail: async () => {
+          await slowDetailGate;
+          throw new WorkerError('upstream', 'Transient detail failure');
+        },
+        access: async () => ({ url: 'https://heysimp-worker.anthony-6be.workers.dev/v1/avatars/content', grant: 'tok' }),
+      },
+    },
+  } as unknown as Core;
+
+  const library = new AvatarLibrary(core.worker);
+  const local = new LocalCompanion({ folder: path.join(root, 'local'), replyStream: async () => 'Hi!' });
+  const pocket = new PocketTts(path.join(root, 'models'), path.join(root, 'voices'));
+  const llm = new LocalLlm(path.join(root, 'models'));
+  const speech = { speak: async () => '', transcribe: async () => '', prepare: async () => undefined, close: () => undefined, voices: async () => [] };
+  const welcome = new Welcome({ folder: path.join(root, 'local'), speech, push: () => undefined, copy: () => true, connect: async () => undefined, back: () => undefined, modules: () => undefined });
+  const vault = { available: () => true, seal: (p: string) => Buffer.from(p), open: (b: Buffer) => b.toString() };
+  const connections = new Connections(root, 'user-2', vault, {
+    speech, pocket, copy: () => true, notice: () => undefined, modules: () => undefined,
+    welcome: () => welcome, character: () => 'Ayaka', canChange: () => true,
+  });
+  const sharedPortraitCache = new Map<string, string>();
+
+  const makeHub = () =>
+    new SettingsHub({
+      getMode: () => 'heysimp',
+      isFirstRun: () => false,
+      setMode: async () => undefined,
+      getSignIn: () => ({ signedIn: true, email: 'user@example.com', busy: false, note: '' }),
+      signInGoogle: async () => undefined,
+      signInPassword: async () => undefined,
+      signInCancel: () => undefined,
+      signOut: async () => undefined,
+      getAppearance: () => ({ frame: 'full', size: 100 }),
+      setAppearance: () => undefined,
+      getVoiceEnabled: () => true,
+      setVoiceEnabled: () => undefined,
+      accountCore: () => core,
+      accountLibrary: () => library,
+      accountCharacterId: () => ayakaRow.id,
+      accountChooseCharacter: async () => undefined,
+      accountEditedCharacter: () => undefined,
+      accountRefreshModel: async () => undefined,
+      accountAppliedModel: (ch) => { appliedSlug = ch.avatar; },
+      accountCleanup: () => null,
+      localCompanion: () => local,
+      pocketTts: () => pocket,
+      localLlm: () => llm,
+      probeHardware: async () => classifyHardware({
+        platform: 'win32', arch: 'x64', cpuModel: 'CPU', cpuCores: 8, ramGb: 16, gpuName: 'RTX', vramGb: 8, freeDiskGb: 100,
+      }),
+      getLocalLlmConfig: () => ({ backend: 'llama_server', tier: 'moderate_gpu', model: '', ollamaUrl: 'http://127.0.0.1:11434', gameFriendlySleep: true }),
+      saveLocalLlmConfig: () => undefined,
+      connections: () => connections,
+      systemVoices: async () => [],
+      modules: () => null,
+      pickModelFile: async () => null,
+      pickPhotoFile: async () => null,
+      pickAudioFile: async () => null,
+      pickCardFile: async () => null,
+      pickCardExport: async () => null,
+      confirmDeleteModel: async () => true,
+      builtInAvailable: false,
+      portraitCache: sharedPortraitCache,
+      push: () => undefined,
+      close: () => undefined,
+    });
+
+  const hub = makeHub();
+  t.after(() => {
+    hub.close();
+    library.dispose();
+    connections.close(true);
+    welcome.close();
+    local.close();
+    llm.close();
+    pocket.close();
+  });
+
+  await hub.act({ type: 'listModels', formats: ['pro2d', 'vrm'] });
+
+  // 1. Concurrent preview race: user clicks slow uploaded VRM, then rapidly clicks generated Yuki.
+  // Yuki wins and the late-resolving upload must NOT overwrite Yuki!
+  const slowUploadPreview = hub.act({ type: 'previewModel', slug: uploadSlug });
+  const fastYukiPreview = await hub.act({ type: 'previewModel', slug: generatedSlug });
+  assert.equal(fastYukiPreview.snapshot.look.preview?.model.slug, generatedSlug);
+  const yukiUrl = fastYukiPreview.snapshot.look.preview!.url!;
+  releaseSlowDetail();
+  await slowUploadPreview;
+  assert.equal(hub.previewAssets.owns(yukiUrl), true);
+
+  // 2. Now clicking the uploaded VRM directly falls back cleanly even though library.detail() throws!
+  const uploadSnap = await hub.act({ type: 'previewModel', slug: uploadSlug });
+  assert.equal(uploadSnap.snapshot.error, '');
+  assert.equal(uploadSnap.snapshot.look.preview?.model.slug, uploadSlug);
+  assert.equal(uploadSnap.snapshot.look.preview?.asset.packaged, true);
+  assert.ok(uploadSnap.snapshot.look.preview?.url?.endsWith('/package'));
+
+  // 3. Preparing a thumbnail uses ThumbnailAssets without clobbering previewAssets, and caching persists across hub reopens.
+  const activePreviewUrl = uploadSnap.snapshot.look.preview!.url!;
+  const prep = await hub.act({ type: 'prepareModelThumbnail', slug: generatedSlug });
+  assert.ok(prep.thumbnailTarget?.token);
+  assert.ok(prep.thumbnailTarget?.url?.startsWith('app://stage/thumb/'));
+  assert.equal(hub.previewAssets.owns(activePreviewUrl), true);
+  assert.equal(hub.thumbnailAssets.owns(prep.thumbnailTarget!.url!), true);
+
+  await hub.act({
+    type: 'releaseModelThumbnail',
+    token: prep.thumbnailTarget!.token,
+    slug: generatedSlug,
+    revision: prep.thumbnailTarget!.revision,
+    data: validPortrait,
+  });
+  assert.equal(hub.thumbnailAssets.owns(prep.thumbnailTarget!.url!), false);
+
+  // Preparing again hits the session cache directly!
+  const prepCached = await hub.act({ type: 'prepareModelThumbnail', slug: generatedSlug });
+  assert.equal(prepCached.thumbnailTarget, null);
+  assert.equal(prepCached.cachedThumbnail, validPortrait);
+
+  // Reopening Settings (new SettingsHub sharing sessionPortraitCache) receives the thumbnail immediately in the snapshot!
+  const reopened = makeHub();
+  t.after(() => reopened.close());
+  const reopenedSnap = await reopened.act({ type: 'listModels', formats: ['pro2d', 'vrm'] });
+  assert.equal(reopenedSnap.snapshot.look.models.find((m) => m.slug === generatedSlug)?.thumbnail, validPortrait);
+
+  // 4. Double-click apply (`useModel` directly on generatedSlug while previewing uploadSlug) updates wearing AND preview.
+  const applied = await hub.act({ type: 'useModel', slug: generatedSlug });
+  assert.equal(applied.snapshot.look.wearing, generatedSlug);
+  assert.equal(applied.snapshot.look.preview?.model.slug, generatedSlug);
+  assert.equal(appliedSlug, generatedSlug);
+
+  // 5. Signing out clears the session portrait cache so private portraits never leak across accounts.
+  await hub.act({ type: 'signOut' });
+  assert.equal(sharedPortraitCache.size, 0);
+});
+
+test('SettingsHub filters legacy starters (Ahri, Ryuko, Maomao, etc.) from HeySimp Look & Models while keeping the 5 official starters in order and all user models', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'heysimp-settingshub-legacy-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const store = new MemoryStore();
+  // Existing character still wearing a legacy starter slug in Supabase should fall back to previewing ayaka cleanly.
+  const legacyChar = await store.createCharacter({
+    name: 'My Companion',
+    avatar: 'ahri',
+    voice: 'fantine',
+    personality: 'Warm and friendly',
+    backstory: '',
+    speakingStyle: '',
+    traits: [],
+  });
+  const uploadSlug = 'u_' + 'b'.repeat(32);
+
+  const core = {
+    store,
+    worker: {
+      listVoices: async () => [],
+      spending: async () => null,
+      pro2d: async (_method: string, reqPath: string) => {
+        if (reqPath === '/v1/pro2d/jobs') return { jobs: [] };
+        if (reqPath.endsWith('/tuning')) return { emotions: {}, body: {} };
+        return null;
+      },
+      avatars: {
+        catalog: async () => ({
+          imports: ['vrm', 'pro2d'] as const,
+          models: [
+            { slug: 'ahri', name: 'Ahri', source: 'starter' as const, format: 'pro2d' as const, revision: 'r-ahri', mappingRevision: 0, size: 0, actions: ['preview', 'apply'] as const },
+            { slug: 'ryuko', name: 'Ryuko', source: 'starter' as const, format: 'pro2d' as const, revision: 'r-ryuko', mappingRevision: 0, size: 0, actions: ['preview', 'apply'] as const },
+            { slug: 'maomao', name: 'Maomao', source: 'starter' as const, format: 'pro2d' as const, revision: 'r-maomao', mappingRevision: 0, size: 0, actions: ['preview', 'apply'] as const },
+            { slug: 'tohru', name: 'Tohru', source: 'starter' as const, format: 'pro2d' as const, revision: 'r-tohru', mappingRevision: 0, size: 0, actions: ['preview', 'apply'] as const },
+            { slug: 'alya', name: 'Alya', source: 'starter' as const, format: 'pro2d' as const, revision: 'r-alya', mappingRevision: 0, size: 0, actions: ['preview', 'apply'] as const },
+            { slug: 'amber', name: 'Amber', source: 'starter' as const, format: 'pro2d' as const, revision: 'r-amber', mappingRevision: 0, size: 0, actions: ['preview', 'apply'] as const },
+            // Official starters intentionally out of order from Worker
+            { slug: 'rei', name: 'Rei', source: 'starter' as const, format: 'pro2d' as const, revision: 'r-rei', mappingRevision: 0, size: 0, actions: ['preview', 'apply'] as const },
+            { slug: 'yui', name: 'Yui', source: 'starter' as const, format: 'pro2d' as const, revision: 'r-yui', mappingRevision: 0, size: 0, actions: ['preview', 'apply'] as const },
+            { slug: 'rin', name: 'Rin', source: 'starter' as const, format: 'pro2d' as const, revision: 'r-rin', mappingRevision: 0, size: 0, actions: ['preview', 'apply'] as const },
+            { slug: 'hina', name: 'Hina', source: 'starter' as const, format: 'pro2d' as const, revision: 'r-hina', mappingRevision: 0, size: 0, actions: ['preview', 'apply'] as const },
+            { slug: 'ayaka', name: 'Ayaka', source: 'starter' as const, format: 'pro2d' as const, revision: 'r-ayaka', mappingRevision: 0, size: 0, actions: ['preview', 'apply'] as const },
+            // User's own models (must never be filtered out)
+            { slug: 'my_ahri_copy', name: 'My Ahri Copy', source: 'generated' as const, format: 'pro2d' as const, revision: 'r-copy', mappingRevision: 0, size: 0, actions: ['preview', 'apply', 'edit'] as const },
+            { slug: uploadSlug, name: 'Custom VRM', source: 'uploaded' as const, format: 'vrm' as const, revision: 'r-vrm', mappingRevision: 0, size: 256, actions: ['preview', 'apply', 'rename', 'delete'] as const },
+          ],
+        }),
+        detail: async () => ({
+          slug: uploadSlug, name: 'Custom VRM', source: 'uploaded' as const, format: 'vrm' as const,
+          revision: 'r-vrm', mappingRevision: 0, size: 256, actions: ['preview', 'apply', 'rename', 'delete'] as const, mapping: null,
+        }),
+        access: async () => ({ url: 'https://heysimp-worker.anthony-6be.workers.dev/v1/avatars/content', grant: 'tok' }),
+      },
+    },
+  } as unknown as Core;
+
+  const library = new AvatarLibrary(core.worker);
+  const local = new LocalCompanion({ folder: path.join(root, 'local'), replyStream: async () => 'Hi!' });
+  const pocket = new PocketTts(path.join(root, 'models'), path.join(root, 'voices'));
+  const llm = new LocalLlm(path.join(root, 'models'));
+  const speech = { speak: async () => '', transcribe: async () => '', prepare: async () => undefined, close: () => undefined, voices: async () => [] };
+  const welcome = new Welcome({ folder: path.join(root, 'local'), speech, push: () => undefined, copy: () => true, connect: async () => undefined, back: () => undefined, modules: () => undefined });
+  const vault = { available: () => true, seal: (p: string) => Buffer.from(p), open: (b: Buffer) => b.toString() };
+  const connections = new Connections(root, 'user-3', vault, {
+    speech, pocket, copy: () => true, notice: () => undefined, modules: () => undefined,
+    welcome: () => welcome, character: () => 'My Companion', canChange: () => true,
+  });
+
+  const hub = new SettingsHub({
+    getMode: () => 'heysimp',
+    isFirstRun: () => false,
+    setMode: async () => undefined,
+    getSignIn: () => ({ signedIn: true, email: 'user@example.com', busy: false, note: '' }),
+    signInGoogle: async () => undefined,
+    signInPassword: async () => undefined,
+    signInCancel: () => undefined,
+    signOut: async () => undefined,
+    getAppearance: () => ({ frame: 'full', size: 100 }),
+    setAppearance: () => undefined,
+    getVoiceEnabled: () => true,
+    setVoiceEnabled: () => undefined,
+    accountCore: () => core,
+    accountLibrary: () => library,
+    accountCharacterId: () => legacyChar.id,
+    accountChooseCharacter: async () => undefined,
+    accountEditedCharacter: () => undefined,
+    accountRefreshModel: async () => undefined,
+    accountCleanup: () => null,
+    localCompanion: () => local,
+    pocketTts: () => pocket,
+    localLlm: () => llm,
+    probeHardware: async () => classifyHardware({
+      platform: 'win32', arch: 'x64', cpuModel: 'CPU', cpuCores: 8, ramGb: 16, gpuName: 'RTX', vramGb: 8, freeDiskGb: 100,
+    }),
+    getLocalLlmConfig: () => ({ backend: 'llama_server', tier: 'moderate_gpu', model: '', ollamaUrl: 'http://127.0.0.1:11434', gameFriendlySleep: true }),
+    saveLocalLlmConfig: () => undefined,
+    connections: () => connections,
+    systemVoices: async () => [],
+    modules: () => null,
+    pickModelFile: async () => null,
+    pickPhotoFile: async () => null,
+    pickAudioFile: async () => null,
+    pickCardFile: async () => null,
+    pickCardExport: async () => null,
+    confirmDeleteModel: async () => true,
+    builtInAvailable: false,
+    push: () => undefined,
+    close: () => undefined,
+  });
+  t.after(() => {
+    hub.close();
+    library.dispose();
+    connections.close(true);
+    welcome.close();
+    local.close();
+    llm.close();
+    pocket.close();
+  });
+
+  const snap = await hub.act({ type: 'listModels', formats: ['pro2d', 'vrm'] });
+  assert.deepEqual(
+    snap.snapshot.look.models.map((m) => m.slug),
+    ['ayaka', 'hina', 'rin', 'yui', 'rei', 'my_ahri_copy', uploadSlug],
+  );
+  // Wearing filtered legacy starter falls back cleanly to previewing Ayaka.
+  assert.equal(snap.snapshot.look.preview?.model.slug, 'ayaka');
 });

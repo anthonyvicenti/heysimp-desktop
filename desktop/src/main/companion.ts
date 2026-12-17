@@ -436,7 +436,8 @@ export class Companion {
         this.asset.revision === entry.revision && this.asset.mappingRevision === entry.mappingRevision;
       const detail = entry?.source !== 'uploaded' ? entry :
         unchanged ? { ...entry, mapping: this.asset?.mapping } :
-          await library.detail(slug, AbortSignal.any([this.sessionAbort.signal, AbortSignal.timeout(20_000)]));
+          await library.detail(slug, AbortSignal.any([this.sessionAbort.signal, AbortSignal.timeout(20_000)]))
+            .catch(() => ({ ...entry, mapping: null }));
       const tuning = await desktopTuning(core, detail, this.sessionAbort.signal);
       if (!current() || defer()) return;
       this.blocked = blocked;
@@ -483,10 +484,10 @@ export class Companion {
       const signal = AbortSignal.any([this.sessionAbort.signal, AbortSignal.timeout(20_000)]);
       const [detail, blocked] = await Promise.all([
         isUploadSlug(next.avatar)
-          ? library.detail(next.avatar, signal).catch(async (error) => {
-            if (!(error instanceof WorkerError && error.kind === 'not_found')) return undefined;
+          ? library.detail(next.avatar, signal).catch(async () => {
             const catalog = await desktopCatalog(core, library, signal).catch(() => library.getState());
-            return catalog.models.find((item) => item.slug === next.avatar && item.source !== 'uploaded');
+            const found = catalog.models.find((item) => item.slug === next.avatar);
+            return found ? { ...found, mapping: null } : undefined;
           })
           : (core.worker.avatars && next.avatar !== 'ayaka'
             ? desktopCatalog(core, library, signal).catch(() => library.getState())
@@ -495,13 +496,13 @@ export class Companion {
       ]);
       const tuning = await desktopTuning(core, detail, signal);
       if (core !== this.core) return;
-      if (this.character && this.character.id !== next.id) {
+      const switchedCharacter = Boolean(this.character && this.character.id !== next.id);
+      if (switchedCharacter) {
         // The conversation changes, but the account, hub and pending PC work stay put.
         this.sessionAbort.abort();
         this.sessionAbort = new AbortController();
         this.chat.stop();
         this.lines = [];
-        this.deps.onCharacterChanged?.();
       }
       this.blocked = blocked;
       this.selectModel(core, next.avatar, detail, tuning);
@@ -512,6 +513,9 @@ export class Companion {
         personality: next.personality,
         speakingStyle: next.speakingStyle,
       };
+      if (switchedCharacter) {
+        this.deps.onCharacterChanged?.();
+      }
     } catch (failure) {
       if (core !== this.core) return;
       if (id !== undefined) this.deps.notice("Couldn't switch characters. Check your connection and try again.");

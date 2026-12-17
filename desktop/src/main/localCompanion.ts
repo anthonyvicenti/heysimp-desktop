@@ -31,6 +31,7 @@ import {
 } from '../lib/localStore';
 import { LIMITS, LOCAL_BUDGET, readDraft, renderPersona, type StudioDraft } from '../lib/studio';
 import { AvatarAssets } from './avatarAssets';
+import { DEFAULT_POCKET_VOICE_ID } from './pocketTts';
 import { collectModelTextures } from './starterCache';
 
 /** Messages returned per history page (matches `companion.ts` `HISTORY_PAGE`). */
@@ -674,8 +675,8 @@ export class LocalCompanion {
 
     const avatar = input.avatar !== undefined ? cleanAvatarSlug(input.avatar) : DEFAULT_LOCAL_CHARACTER_ID;
     const voice = input.voice !== undefined
-      ? cleanSingleLine(input.voice, MAX_VOICE_CHARS, 'Voice', false) || 'noelle'
-      : 'noelle';
+      ? cleanSingleLine(input.voice, MAX_VOICE_CHARS, 'Voice', false) || DEFAULT_POCKET_VOICE_ID
+      : DEFAULT_POCKET_VOICE_ID;
     const preset = input.preset !== undefined && SAFE_ID_RE.test(input.preset) ? input.preset : null;
     const tagline = input.tagline !== undefined ? cleanSingleLine(input.tagline, MAX_TAGLINE_CHARS, 'Tagline', false) : '';
     const backstory = input.backstory !== undefined ? cleanMultiline(input.backstory, LOCAL_BUDGET, 'Backstory') : '';

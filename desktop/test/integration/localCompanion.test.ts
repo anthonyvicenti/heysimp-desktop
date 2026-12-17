@@ -366,8 +366,8 @@ test('say() streams deltas, saves persistent paginated history, speaks audio, an
   assert.equal(said.length, 1);
   assert.equal(said[0]?.text, 'Hello there!');
   assert.equal(said[0]?.emotion, 'happy');
-  assert.equal(said[0]?.audio, Buffer.from('audio:alba:Hello there!').toString('base64'));
-  assert.deepEqual(spoken, [{ text: 'Hello there!', voice: 'alba' }]);
+  assert.equal(said[0]?.audio, Buffer.from('audio:fantine:Hello there!').toString('base64'));
+  assert.deepEqual(spoken, [{ text: 'Hello there!', voice: 'fantine' }]);
   assert.equal(views.some((v) => v.busy), true);
   assert.equal(views.at(-1)?.busy, false);
 

@@ -66,6 +66,32 @@ interface Pro2dModel {
   [key: string]: unknown;
 }
 
+export interface Pro2dLoadOptions {
+  signal?: AbortSignal;
+  /** Keep the WebGL drawing buffer intact for immediate offscreen thumbnail readback. */
+  preserveDrawingBuffer?: boolean;
+  /** Load only meshes and multi-view textures visible in the neutral resting pose. */
+  portraitOnly?: boolean;
+}
+
+function restingPortraitParams(model: Pro2dModel): Record<string, number> {
+  const emotions = wearing();
+  const face = expressionFor(emotions, null);
+  const pose = poseFor({
+    time: 0,
+    mouth: 0,
+    blink: 0,
+    emotions,
+    face,
+    head: { yaw: 0, pitch: 0, roll: 0, gazeX: 0, gazeY: 0 },
+    talking: 0,
+    spriteMouth: model.mouthMode === 'sprite_swap',
+    tuning: null,
+  });
+  const custom = customExpressionsOf(model, false);
+  return custom.length ? withExpressions(pose, custom, {}, 0) : pose;
+}
+
 /** Head turns follow a little behind the eyes, as they do on a person. */
 const HEAD_SECONDS = 0.16;
 const EYE_SECONDS = 0.06;
@@ -163,11 +189,19 @@ export class Pro2dAvatar implements SelfDrawnAvatar {
     this.touch = touch;
   }
 
-  static async load(character: Pro2dCharacter, mapping?: AvatarMapping | null): Promise<Pro2dAvatar> {
-    const canvas = Pro2dAvatar.createCanvas();
+  static async load(
+    character: Pro2dCharacter,
+    mapping?: AvatarMapping | null,
+    options?: Pro2dLoadOptions,
+  ): Promise<Pro2dAvatar> {
+    const canvas = Pro2dAvatar.createCanvas(options?.preserveDrawingBuffer ?? false);
     const engine = new Pro2DEngine(canvas);
     try {
-      await engine.loadModel(character.model, '', character.textures);
+      const portraitParams = options?.portraitOnly ? restingPortraitParams(character.model) : null;
+      await engine.loadModel(character.model, '', character.textures, '', {
+        signal: options?.signal ?? null,
+        portraitParams,
+      });
       return new Pro2dAvatar(canvas, engine, character.model, mapping);
     } catch (error) {
       engine.gl.getExtension('WEBGL_lose_context')?.loseContext();
@@ -180,9 +214,11 @@ export class Pro2dAvatar implements SelfDrawnAvatar {
     modelUrl: string,
     onProgress?: (fraction: number) => void,
     signal?: AbortSignal,
+    options?: Pro2dLoadOptions,
   ): Promise<Pro2dAvatar> {
+    const activeSignal = signal ?? options?.signal;
     onProgress?.(0.1);
-    const response = await fetch(modelUrl, { mode: 'cors', signal });
+    const response = await fetch(modelUrl, { mode: 'cors', signal: activeSignal });
     if (!response.ok) {
       throw new Error(`Could not fetch 2D character (${response.status}).`);
     }
@@ -192,10 +228,14 @@ export class Pro2dAvatar implements SelfDrawnAvatar {
     const assetHash = typeof model.assetHash === 'string' ? model.assetHash : '';
     const textureQuery = assetHash ? `v=${encodeURIComponent(assetHash)}` : '';
 
-    const canvas = Pro2dAvatar.createCanvas();
+    const canvas = Pro2dAvatar.createCanvas(options?.preserveDrawingBuffer ?? false);
     const engine = new Pro2DEngine(canvas);
     try {
-      await engine.loadModel(model, textureBaseUrl, null, textureQuery);
+      const portraitParams = options?.portraitOnly ? restingPortraitParams(model) : null;
+      await engine.loadModel(model, textureBaseUrl, null, textureQuery, {
+        signal: activeSignal ?? null,
+        portraitParams,
+      });
       onProgress?.(1);
       return new Pro2dAvatar(canvas, engine, model);
     } catch (error) {
@@ -204,17 +244,18 @@ export class Pro2dAvatar implements SelfDrawnAvatar {
     }
   }
 
-  private static createCanvas(): HTMLCanvasElement {
+  private static createCanvas(preserveDrawingBuffer = false): HTMLCanvasElement {
     const canvas = document.createElement('canvas');
     // The engine asks for a context that keeps every finished frame readable,
     // which costs a copy per frame on a phone. A canvas only ever has one
-    // context, so asking first, without that, decides it.
+    // context, so asking first, without that, decides it (except for one-shot
+    // offscreen thumbnails where `preserveDrawingBuffer` guarantees readback).
     const context = canvas.getContext('webgl2', {
       alpha: true,
       antialias: true,
       stencil: true,
       premultipliedAlpha: true,
-      preserveDrawingBuffer: false,
+      preserveDrawingBuffer,
       powerPreference: 'high-performance',
     });
     if (!context) throw new Error('This device cannot draw the 2D character.');

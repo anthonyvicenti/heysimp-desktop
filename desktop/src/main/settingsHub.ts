@@ -27,6 +27,7 @@ import { AVATAR_FORMATS, AVATAR_LIMITS, type AvatarDetail, type AvatarEntry, typ
 import { MAX_CHARACTER_NAME_CHARS, MAX_SHEET_CHARS } from '../../../engine/core/limits.ts';
 import { ask } from '../../../engine/core/worker/ask.ts';
 import type { ClonedVoice } from '../../../engine/core/worker/client.ts';
+import { isPortrait } from '../../../engine/lib/avatarGallery.ts';
 import {
   availableEntry,
   checkModelFile,
@@ -60,7 +61,7 @@ import {
   type LocalLlmBackend,
 } from '../lib/hardware';
 import type { ModelView } from '../lib/ipc';
-import { STARTER_BODIES } from '../lib/localStore';
+import { isStarterBody, STARTER_BODIES } from '../lib/localStore';
 import type { SelectionView } from '../lib/models';
 import type { ProviderUpdate } from '../lib/providers';
 import type {
@@ -69,6 +70,7 @@ import type {
   LocalDownloadItemId,
   LocalDownloadItemState,
   LookModelItem,
+  ModelThumbnailTarget,
   ModulesState,
   PersonalityState,
   Pro2dJobSummary,
@@ -80,7 +82,7 @@ import type {
   VoiceOption,
 } from '../lib/settingsModal';
 import { blankDraft, LIMITS, LOCAL_BUDGET, readDraft, renderPersona, shareable, type StudioDraft } from '../lib/studio';
-import { AvatarAssets, starterFolderMatchesRevision, starterFolderRevision } from './avatarAssets';
+import { AvatarAssets, starterFolderMatchesRevision, starterFolderRevision, ThumbnailAssets } from './avatarAssets';
 import { desktopCatalog, desktopTuning } from './avatarCatalog';
 import { exportCard, MAX_CARD_BYTES, readCard } from './characterCards';
 import type { Connections } from './connections';
@@ -157,6 +159,8 @@ export interface SettingsHubDeps {
   confirmDeleteModel(name: string, wearers: string[]): Promise<boolean>;
   // Notifications & lifecycle
   builtInAvailable?: boolean;
+  /** Optional app-lifetime session portrait cache (in-memory only, never written to disk). */
+  portraitCache?: Map<string, string>;
   log?: (text: string) => void;
   push(snapshot: SettingsSnapshot): void;
   close(): void;
@@ -164,6 +168,8 @@ export interface SettingsHubDeps {
 
 const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
 const MAX_VOICE_BYTES = 10 * 1024 * 1024;
+const MAX_PORTRAIT_CACHE = 200;
+const PREVIEW_TUNING_TIMEOUT_MS = 2_500;
 
 function errorMessage(err: unknown, fallback: string): string {
   if (err instanceof Error && err.message.trim()) return err.message.trim();
@@ -212,6 +218,8 @@ function draftFromLocalRecord(record: LocalCompanion['activeCharacter']): Studio
 
 export class SettingsHub {
   readonly previewAssets: AvatarAssets;
+  readonly thumbnailAssets: ThumbnailAssets;
+  private readonly portraitCache: Map<string, string>;
   private tab: SettingsTab = 'personality';
   private notice = '';
   private error = '';
@@ -226,9 +234,12 @@ export class SettingsHub {
   private pro2dJobs: Pro2dJob[] = [];
   private pro2dPoll: ReturnType<typeof setInterval> | null = null;
   private preview: SelectionView | null = null;
+  private previewSeq = 0;
+  private previewAbort: AbortController | null = null;
   private lookNote = '';
   private pickedUpload?: AvatarFile & { requestId: string };
   private uploadDraftId = '';
+  private uploadDraftSlug = '';
   private uploadPhase = '';
   private hardware: HardwareProfile | null = null;
   private cachedSystemVoices: string[] = [];
@@ -243,6 +254,71 @@ export class SettingsHub {
       builtInAvailable: deps.builtInAvailable,
       log: deps.log,
     });
+    this.thumbnailAssets = new ThumbnailAssets(undefined, {
+      builtInAvailable: deps.builtInAvailable,
+      log: deps.log,
+    });
+    this.portraitCache = deps.portraitCache ?? new Map<string, string>();
+  }
+
+  private portraitCacheKey(slug: string, revision: string): string {
+    const mode = this.deps.getMode();
+    if (mode === 'local') return `local:${slug}:${revision}`;
+    const owner = this.deps.getSignIn().email || 'account';
+    return `heysimp:${owner}:${slug}:${revision}`;
+  }
+
+  private getCachedPortrait(slug: string, revision: string): string | undefined {
+    const key = this.portraitCacheKey(slug, revision);
+    const cached = this.portraitCache.get(key);
+    return cached && isPortrait(cached) ? cached : undefined;
+  }
+
+  private setCachedPortrait(slug: string, revision: string, data: string): void {
+    if (!isPortrait(data)) return;
+    const key = this.portraitCacheKey(slug, revision);
+    this.portraitCache.delete(key);
+    while (this.portraitCache.size >= MAX_PORTRAIT_CACHE) {
+      const oldest = this.portraitCache.keys().next().value;
+      if (!oldest) break;
+      this.portraitCache.delete(oldest);
+    }
+    this.portraitCache.set(key, data);
+  }
+
+  private effectiveAccountRevision(entry: AvatarEntry): string {
+    if (entry.source === 'builtin' || entry.source === 'starter') {
+      const starterDir = this.deps.localCompanion().starterFolderPath(entry.slug);
+      if (starterDir && starterFolderMatchesRevision(starterDir, entry.revision)) {
+        const localRev = starterFolderRevision(starterDir);
+        if ((!entry.revision || entry.revision === 'bundled') && localRev) return localRev;
+      }
+    }
+    return entry.revision;
+  }
+
+  private effectiveLocalStarterRevision(slug: string, folder: string | null): string {
+    if (!folder) return 'bundled';
+    return starterFolderRevision(folder) ?? `local-starter-${slug}`;
+  }
+
+  private cancelPreviewSelection(): void {
+    this.previewSeq += 1;
+    this.previewAbort?.abort();
+    this.previewAbort = null;
+  }
+
+  private beginPreviewSelection(): { seq: number; signal: AbortSignal } {
+    this.cancelPreviewSelection();
+    const controller = new AbortController();
+    this.previewAbort = controller;
+    return { seq: this.previewSeq, signal: AbortSignal.any([this.abort.signal, controller.signal]) };
+  }
+
+  private clearPreview(): void {
+    this.cancelPreviewSelection();
+    this.preview = null;
+    this.previewAssets.clear();
   }
 
   setTab(tab: SettingsTab): void {
@@ -325,16 +401,29 @@ export class SettingsHub {
     }
     try {
       const cat = await desktopCatalog(core, lib, this.abort.signal);
+      // Keep only the 5 current official starter bodies (dropping legacy public starters like
+      // ahri/alya/amber/maomao/ryuko/tohru), while preserving all user-owned generated & uploaded models.
       // Deduplicate by slug, preferring a real Worker revision over the synthetic 'bundled' placeholder.
       const deduped = new Map<string, AvatarEntry>();
       for (const raw of cat.models) {
         const entry = availableEntry(raw, this.formats);
+        if ((entry.source === 'builtin' || entry.source === 'starter') && !isStarterBody(entry.slug)) {
+          continue;
+        }
         const existing = deduped.get(entry.slug);
         if (!existing || (existing.revision === 'bundled' && entry.revision !== 'bundled')) {
           deduped.set(entry.slug, entry);
         }
       }
-      this.accountCatalog = [...deduped.values()];
+      const starterRank = new Map<string, number>(STARTER_BODIES.map((body, idx) => [body.slug, idx]));
+      const starters: AvatarEntry[] = [];
+      const owned: AvatarEntry[] = [];
+      for (const entry of deduped.values()) {
+        if (entry.source === 'builtin' || entry.source === 'starter') starters.push(entry);
+        else owned.push(entry);
+      }
+      starters.sort((a, b) => (starterRank.get(a.slug) ?? 999) - (starterRank.get(b.slug) ?? 999));
+      this.accountCatalog = [...starters, ...owned];
       this.accountImports = cat.imports.filter((f) => this.formats.includes(f));
     } catch (err) {
       this.deps.log?.(`settingsHub: account catalog refresh failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -454,16 +543,22 @@ export class SettingsHub {
     const mode = this.deps.getMode();
     if (mode === 'heysimp') {
       const wearing = this.accountActiveRow?.avatar ?? 'ayaka';
-      const models: LookModelItem[] = this.accountCatalog.map((m) => ({
-        slug: m.slug,
-        name: m.name,
-        source: m.source,
-        format: m.format,
-        wearing: m.slug === wearing,
-        owned: m.source === 'generated' || m.source === 'uploaded',
-        ...(m.unavailable ? { unavailable: m.unavailable } : {}),
-        actions: m.actions,
-      }));
+      const models: LookModelItem[] = this.accountCatalog.map((m) => {
+        const revision = this.effectiveAccountRevision(m);
+        const thumbnail = this.getCachedPortrait(m.slug, revision);
+        return {
+          slug: m.slug,
+          name: m.name,
+          source: m.source,
+          format: m.format,
+          revision,
+          wearing: m.slug === wearing,
+          owned: m.source === 'generated' || m.source === 'uploaded',
+          ...(m.unavailable ? { unavailable: m.unavailable } : {}),
+          actions: m.actions,
+          ...(thumbnail ? { thumbnail } : {}),
+        };
+      });
       const top = buildToShow(this.pro2dJobs, Date.now(), new Set());
       return {
         wearing,
@@ -476,31 +571,43 @@ export class SettingsHub {
         recentJobs: this.pro2dJobs.slice(0, 6).map(summarizeJob),
         ...(this.pickedUpload ? { pickedUpload: { name: this.pickedUpload.name, size: this.pickedUpload.size } } : {}),
         ...(this.uploadPhase ? { uploadPhase: this.uploadPhase } : {}),
-        note: '',
+        note: this.lookNote,
         error: '',
       };
     }
 
     const local = this.deps.localCompanion();
     const wearing = local.activeCharacter.avatar;
-    const starterItems: LookModelItem[] = STARTER_BODIES.map((body) => ({
-      slug: body.slug,
-      name: body.name,
-      source: body.builtin ? 'builtin' : 'starter',
-      format: 'pro2d',
-      wearing: body.slug === wearing,
-      owned: false,
-      actions: ['preview', 'apply'],
-    }));
-    const localItems: LookModelItem[] = local.listModels().map((m) => ({
-      slug: m.slug,
-      name: m.name,
-      source: 'local',
-      format: m.format,
-      wearing: m.slug === wearing,
-      owned: true,
-      actions: ['preview', 'apply', 'rename', 'delete'],
-    }));
+    const starterItems: LookModelItem[] = STARTER_BODIES.map((body) => {
+      const folder = local.starterFolderPath(body.slug);
+      const revision = this.effectiveLocalStarterRevision(body.slug, folder);
+      const thumbnail = this.getCachedPortrait(body.slug, revision);
+      return {
+        slug: body.slug,
+        name: body.name,
+        source: body.builtin ? 'builtin' : 'starter',
+        format: 'pro2d',
+        revision,
+        wearing: body.slug === wearing,
+        owned: false,
+        actions: ['preview', 'apply'],
+        ...(thumbnail ? { thumbnail } : {}),
+      };
+    });
+    const localItems: LookModelItem[] = local.listModels().map((m) => {
+      const thumbnail = this.getCachedPortrait(m.slug, m.revision);
+      return {
+        slug: m.slug,
+        name: m.name,
+        source: 'local',
+        format: m.format,
+        revision: m.revision,
+        wearing: m.slug === wearing,
+        owned: true,
+        actions: ['preview', 'apply', 'rename', 'delete'],
+        ...(thumbnail ? { thumbnail } : {}),
+      };
+    });
     return {
       wearing,
       appearance: this.deps.getAppearance(),
@@ -837,12 +944,14 @@ export class SettingsHub {
   }
 
   private async selectLocalPreview(slug: string): Promise<void> {
+    const { seq, signal } = this.beginPreviewSelection();
     this.lookNote = '';
     const local = this.deps.localCompanion();
     const localModel = local.listModels().find((m) => m.slug === slug);
     if (localModel) {
       const file = local.modelFilePath(slug);
       if (!file) throw new Error('Model file missing on disk.');
+      if (seq !== this.previewSeq || this.closed || signal.aborted) return;
       const isFolder = localModel.storage === 'folder';
       const url = isFolder
         ? this.previewAssets.selectLocalFolder(file)
@@ -870,38 +979,42 @@ export class SettingsHub {
     let folder = local.starterFolderPath(slug);
     let cacheReason: 'auth_required' | 'unavailable' | undefined;
     if (!folder && this.deps.ensureStarterBundle) {
-      const fetched = await this.deps.ensureStarterBundle(slug, this.abort.signal).catch(() => ({ cached: false, reason: 'unavailable' as const }));
+      const fetched = await this.deps.ensureStarterBundle(slug, signal).catch(() => ({ cached: false, reason: 'unavailable' as const }));
+      if (seq !== this.previewSeq || this.closed || signal.aborted) return;
       cacheReason = fetched.reason;
       if (fetched.cached) {
         folder = local.starterFolderPath(slug);
         if (local.activeCharacter.avatar === slug) local.refreshModel();
       }
     }
+    if (seq !== this.previewSeq || this.closed || signal.aborted) return;
     const url = folder ? this.previewAssets.selectLocalFolder(folder) : null;
     if (!folder) {
       this.previewAssets.clear();
       this.lookNote = cacheReason === 'auth_required'
-        ? 'Sign in to HeySimp once to cache the 5 starter 2D bodies for offline Local Mode, or click Import model to load any .vrm, .pro2d, .zip, or Pro2D model.json from your PC.'
+        ? 'Sign in to HeySimp once to cache the 5 starter 2D bodies for offline Local Mode, or click Import file to load any .vrm, .pro2d, .zip, or Pro2D model.json from your PC.'
         : 'Starter 2D files are not cached locally yet. Sign in to HeySimp once to download them for offline use, or import any .vrm, .pro2d, .zip, or Pro2D model.json.';
     }
+    const revision = this.effectiveLocalStarterRevision(slug, folder);
     this.preview = {
       model: {
         slug: starter.slug,
         name: starter.name,
         source: starter.builtin ? 'builtin' : 'starter',
         format: 'pro2d',
-        revision: folder ? `local-starter-${slug}` : 'bundled',
+        revision,
         mappingRevision: 0,
         size: 0,
         actions: ['preview', 'apply'],
       },
       url,
       draft: false,
-      asset: { format: 'pro2d', revision: folder ? `local-starter-${slug}` : 'bundled', mappingRevision: 0, packaged: false, mapping: null },
+      asset: { format: 'pro2d', revision, mappingRevision: 0, packaged: false, mapping: null },
     };
   }
 
   private async selectAccountPreview(slug: string): Promise<void> {
+    const { seq, signal } = this.beginPreviewSelection();
     this.lookNote = '';
     const core = this.deps.accountCore();
     const library = this.deps.accountLibrary();
@@ -909,32 +1022,47 @@ export class SettingsHub {
     let entry = this.accountCatalog.find((m) => m.slug === slug);
     if (!entry) {
       await this.refreshAccountCatalog();
+      if (seq !== this.previewSeq || this.closed || signal.aborted) return;
       entry = this.accountCatalog.find((m) => m.slug === slug);
     }
     if (!entry) throw new Error('Model not found.');
-    const detail: AvatarDetail = entry.source === 'uploaded' ? await library.detail(entry.slug, this.abort.signal) : entry;
-    const tuning = await desktopTuning(core, detail, this.abort.signal);
+
+    let detail: AvatarDetail = entry;
+    if (entry.source === 'uploaded') {
+      try {
+        detail = await library.detail(entry.slug, signal);
+      } catch (err) {
+        if (seq !== this.previewSeq || this.closed || signal.aborted) return;
+        this.deps.log?.(
+          `settingsHub: detail lookup failed for ${entry.slug}, falling back to catalog entry: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        detail = { ...entry, mapping: null };
+      }
+      if (seq !== this.previewSeq || this.closed || signal.aborted) return;
+    }
+
+    const tuning = await desktopTuning(core, detail, AbortSignal.any([signal, AbortSignal.timeout(PREVIEW_TUNING_TIMEOUT_MS)]));
+    if (seq !== this.previewSeq || this.closed || signal.aborted) return;
+
     const model = availableEntry(detail, this.formats);
     const packaged = model.source === 'uploaded';
     const starterDir = (!packaged && (model.source === 'builtin' || model.source === 'starter'))
       ? this.deps.localCompanion().starterFolderPath(model.slug)
       : null;
     const useLocalStarter = Boolean(starterDir && starterFolderMatchesRevision(starterDir, model.revision));
-    const localRevision = useLocalStarter ? starterFolderRevision(starterDir!) : null;
     const url = packaged
       ? this.previewAssets.selectUpload(model, (m, sig) => library.access(m, sig))
       : useLocalStarter
         ? this.previewAssets.selectLocalFolder(starterDir!)
         : this.previewAssets.select(core.worker, model.slug, model);
+    const revision = this.effectiveAccountRevision(model);
     this.preview = {
       model,
       url,
-      draft: Boolean(this.uploadDraftId),
+      draft: Boolean(this.uploadDraftId && this.uploadDraftSlug === model.slug),
       asset: {
         format: model.format,
-        revision: useLocalStarter && (!model.revision || model.revision === 'bundled') && localRevision
-          ? localRevision
-          : model.revision,
+        revision,
         mappingRevision: model.mappingRevision,
         packaged,
         mapping: detail.mapping ?? null,
@@ -943,8 +1071,106 @@ export class SettingsHub {
     };
   }
 
+  private prepareThumbnailTarget(slug: string): { target: ModelThumbnailTarget | null; cached: string | null } {
+    if (this.deps.getMode() === 'local') {
+      const local = this.deps.localCompanion();
+      const localModel = local.listModels().find((m) => m.slug === slug);
+      if (localModel) {
+        const cached = this.getCachedPortrait(localModel.slug, localModel.revision);
+        if (cached) return { target: null, cached };
+        const file = local.modelFilePath(slug);
+        if (!file) return { target: null, cached: null };
+        const isFolder = localModel.storage === 'folder';
+        const slot = isFolder
+          ? this.thumbnailAssets.registerLocalFolder(file)
+          : this.thumbnailAssets.registerLocalPackage(file);
+        return {
+          cached: null,
+          target: {
+            slug: localModel.slug,
+            revision: localModel.revision,
+            url: slot.url,
+            format: localModel.format,
+            packaged: !isFolder,
+            token: slot.token,
+          },
+        };
+      }
+
+      const starter = STARTER_BODIES.find((b) => b.slug === slug);
+      if (!starter) return { target: null, cached: null };
+      const folder = local.starterFolderPath(slug);
+      const revision = this.effectiveLocalStarterRevision(slug, folder);
+      const cached = this.getCachedPortrait(slug, revision);
+      if (cached) return { target: null, cached };
+      if (folder) {
+        const slot = this.thumbnailAssets.registerLocalFolder(folder);
+        return {
+          cached: null,
+          target: { slug, revision, url: slot.url, format: 'pro2d', packaged: false, token: slot.token },
+        };
+      }
+      if (starter.builtin && this.deps.builtInAvailable) {
+        return {
+          cached: null,
+          target: { slug, revision, url: null, format: 'pro2d', packaged: false, token: randomUUID() },
+        };
+      }
+      return { target: null, cached: null };
+    }
+
+    const core = this.deps.accountCore();
+    const library = this.deps.accountLibrary();
+    if (!core || !library) return { target: null, cached: null };
+    const entry = this.accountCatalog.find((m) => m.slug === slug);
+    if (!entry || entry.unavailable) return { target: null, cached: null };
+    const revision = this.effectiveAccountRevision(entry);
+    const cached = this.getCachedPortrait(entry.slug, revision);
+    if (cached) return { target: null, cached };
+
+    const packaged = entry.source === 'uploaded';
+    if (packaged) {
+      const slot = this.thumbnailAssets.registerUpload(entry, (m, sig) => library.access(m, sig));
+      return {
+        cached: null,
+        target: { slug: entry.slug, revision, url: slot.url, format: entry.format, packaged: true, token: slot.token },
+      };
+    }
+
+    const starterDir = (entry.source === 'builtin' || entry.source === 'starter')
+      ? this.deps.localCompanion().starterFolderPath(entry.slug)
+      : null;
+    const useLocalStarter = Boolean(starterDir && starterFolderMatchesRevision(starterDir, entry.revision));
+    const slot = useLocalStarter
+      ? this.thumbnailAssets.registerLocalFolder(starterDir!)
+      : this.thumbnailAssets.registerBundle(core.worker, entry.slug, entry);
+    return {
+      cached: null,
+      target: { slug: entry.slug, revision, url: slot.url, format: entry.format, packaged: false, token: slot.token },
+    };
+  }
+
   async act(action: SettingsAction): Promise<SettingsActionResult> {
     if (this.closed) return { snapshot: this.buildSnapshot() };
+
+    // Background thumbnail prep/release never clears active notices/errors or broadcasts full snapshots.
+    if (action.type === 'prepareModelThumbnail') {
+      try {
+        const { target, cached } = this.prepareThumbnailTarget(action.slug);
+        return { snapshot: this.buildSnapshot(), thumbnailTarget: target, cachedThumbnail: cached };
+      } catch (err) {
+        this.deps.log?.(`settingsHub: prepareModelThumbnail failed for ${action.slug}: ${err instanceof Error ? err.message : String(err)}`);
+        return { snapshot: this.buildSnapshot(), thumbnailTarget: null, cachedThumbnail: null };
+      }
+    }
+    if (action.type === 'releaseModelThumbnail') {
+      if (action.token) this.thumbnailAssets.release(action.token);
+      if (action.slug && action.revision && typeof action.data === 'string' && isPortrait(action.data)) {
+        this.setCachedPortrait(action.slug, action.revision, action.data);
+      }
+      return { snapshot: this.buildSnapshot() };
+    }
+
     this.error = '';
     this.notice = '';
 
@@ -955,10 +1181,11 @@ export class SettingsHub {
           return { snapshot: this.buildSnapshot() };
         }
         case 'setMode': {
-          this.preview = null;
-          this.previewAssets.clear();
+          this.clearPreview();
+          this.thumbnailAssets.clear();
           this.pickedUpload = undefined;
           this.uploadDraftId = '';
+          this.uploadDraftSlug = '';
           await this.deps.setMode(action.mode);
           await this.refreshAll();
           this.emit();
@@ -973,16 +1200,16 @@ export class SettingsHub {
           return { snapshot: this.buildSnapshot() };
         }
         case 'signInGoogle': {
-          this.preview = null;
-          this.previewAssets.clear();
+          this.clearPreview();
+          this.thumbnailAssets.clear();
           await this.deps.signInGoogle();
           await this.refreshAll();
           this.emit();
           return { snapshot: this.buildSnapshot() };
         }
         case 'signInPassword': {
-          this.preview = null;
-          this.previewAssets.clear();
+          this.clearPreview();
+          this.thumbnailAssets.clear();
           await this.deps.signInPassword(action.email, action.password);
           await this.refreshAll();
           this.emit();
@@ -995,6 +1222,11 @@ export class SettingsHub {
         }
         case 'signOut': {
           await this.deps.signOut();
+          this.clearPreview();
+          this.thumbnailAssets.clear();
+          this.portraitCache.clear();
+          this.uploadDraftId = '';
+          this.uploadDraftSlug = '';
           this.accountCharacters = [];
           this.accountActiveRow = null;
           this.accountCatalog = [];
@@ -1006,13 +1238,20 @@ export class SettingsHub {
 
         // --- Characters & Personality ---
         case 'selectCharacter': {
-          this.preview = null;
-          this.previewAssets.clear();
+          this.clearPreview();
           if (this.deps.getMode() === 'heysimp') {
             await this.deps.accountChooseCharacter(action.id);
             await this.refreshAll();
+            if (this.tab === 'look') {
+              const wearing = this.accountActiveRow?.avatar ?? 'ayaka';
+              await this.selectAccountPreview(wearing).catch(() => undefined);
+            }
           } else {
             this.deps.localCompanion().chooseCharacter(action.id);
+            if (this.tab === 'look') {
+              const wearing = this.deps.localCompanion().activeCharacter.avatar;
+              await this.selectLocalPreview(wearing).catch(() => undefined);
+            }
           }
           this.notice = 'Switched character.';
           this.emit();
@@ -1210,13 +1449,45 @@ export class SettingsHub {
           const wearing = this.deps.getMode() === 'heysimp'
             ? (this.accountActiveRow?.avatar ?? 'ayaka')
             : this.deps.localCompanion().activeCharacter.avatar;
-          if (!this.preview) {
+          const previewMissing = this.preview && this.deps.getMode() === 'heysimp' &&
+            !this.uploadDraftId &&
+            !this.accountCatalog.some((m) => m.slug === this.preview!.model.slug);
+          if (!this.preview || previewMissing) {
             try {
-              if (this.deps.getMode() === 'heysimp') await this.selectAccountPreview(wearing);
-              else await this.selectLocalPreview(wearing);
+              if (this.deps.getMode() === 'heysimp') {
+                const initialSlug = this.accountCatalog.some((m) => m.slug === wearing)
+                  ? wearing
+                  : (this.accountCatalog[0]?.slug ?? '');
+                if (initialSlug) await this.selectAccountPreview(initialSlug);
+              } else {
+                const local = this.deps.localCompanion();
+                const localKnown = isStarterBody(wearing) || local.listModels().some((m) => m.slug === wearing);
+                const initialSlug = localKnown ? wearing : (STARTER_BODIES[0]?.slug ?? 'ayaka');
+                await this.selectLocalPreview(initialSlug);
+              }
             } catch {
               // Ignore preview errors when listing.
             }
+          }
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'refreshModels': {
+          if (this.deps.getMode() === 'heysimp') {
+            await Promise.all([this.refreshAccountCatalog(), this.refreshPro2dJobs()]);
+            const currentSlug = this.preview?.model.slug ?? this.accountActiveRow?.avatar ?? 'ayaka';
+            const refreshed = this.accountCatalog.find((m) => m.slug === currentSlug)
+              ?? (!this.uploadDraftId ? this.accountCatalog[0] : undefined);
+            if (
+              refreshed &&
+              (!this.preview ||
+                this.preview.model.slug !== refreshed.slug ||
+                this.preview.asset.revision !== this.effectiveAccountRevision(refreshed))
+            ) {
+              await this.selectAccountPreview(refreshed.slug).catch(() => undefined);
+            }
+          } else if (this.preview) {
+            await this.selectLocalPreview(this.preview.model.slug).catch(() => undefined);
           }
           this.emit();
           return { snapshot: this.buildSnapshot() };
@@ -1228,22 +1499,27 @@ export class SettingsHub {
           return { snapshot: this.buildSnapshot() };
         }
         case 'useModel': {
-          const slug = action.slug ?? this.preview?.model.slug;
+          let slug = action.slug ?? this.preview?.model.slug;
           if (!slug) throw new Error('Choose a model first.');
           if (this.deps.getMode() === 'heysimp') {
             const core = this.deps.accountCore();
             const library = this.deps.accountLibrary();
             const charId = this.deps.accountCharacterId();
             if (!core || !library || !charId) throw new Error('Sign in and select a character first.');
-            if (this.uploadDraftId) {
+            if (this.uploadDraftId && (!action.slug || action.slug === this.uploadDraftSlug)) {
               const savedDetail = await library.save(this.uploadDraftId, action.mapping);
               this.uploadDraftId = '';
+              this.uploadDraftSlug = '';
+              slug = savedDetail.slug;
               await this.refreshAccountCatalog();
               await this.selectAccountPreview(savedDetail.slug);
+            } else if (this.preview?.model.slug !== slug) {
+              await this.selectAccountPreview(slug).catch(() => undefined);
             }
             const saved = await setAvatar(core.store, charId, slug);
             if (!saved) throw new Error('Could not apply model.');
             this.accountActiveRow = saved;
+            this.accountCharacters = this.accountCharacters.map((c) => (c.id === saved.id ? { ...c, avatar: saved.avatar } : c));
             if (this.deps.accountAppliedModel && this.preview && this.preview.model.slug === slug) {
               this.deps.accountAppliedModel(saved, { ...this.preview.model, mapping: this.preview.asset.mapping }, this.preview.asset.tuning);
             } else {
@@ -1256,6 +1532,9 @@ export class SettingsHub {
             }
             local.updateCharacter(local.characterId, { avatar: slug });
             local.refreshModel();
+            if (this.preview?.model.slug !== slug) {
+              await this.selectLocalPreview(slug).catch(() => undefined);
+            }
           }
           this.notice = 'Look updated.';
           this.emit();
@@ -1267,6 +1546,7 @@ export class SettingsHub {
             if (!library) throw new Error('Sign in first.');
             const savedDetail = await library.save(this.uploadDraftId, action.mapping);
             this.uploadDraftId = '';
+            this.uploadDraftSlug = '';
             await this.refreshAccountCatalog();
             await this.selectAccountPreview(savedDetail.slug);
             this.notice = 'Model saved to your library.';
@@ -1312,6 +1592,7 @@ export class SettingsHub {
           }
           this.pickedUpload = undefined;
           this.uploadDraftId = result.state === 'saved' ? '' : result.id;
+          this.uploadDraftSlug = result.state === 'saved' ? '' : result.model.slug;
           await this.refreshAccountCatalog();
           await this.selectAccountPreview(result.model.slug);
           this.notice = 'Preview ready. Click Use this look to apply.';
@@ -1323,6 +1604,7 @@ export class SettingsHub {
           this.uploadPhase = '';
           const draft = this.uploadDraftId;
           this.uploadDraftId = '';
+          this.uploadDraftSlug = '';
           if (draft) await this.deps.accountLibrary()?.cancel(draft).catch(() => undefined);
           this.emit();
           return { snapshot: this.buildSnapshot() };
@@ -1353,8 +1635,7 @@ export class SettingsHub {
             const wearers = local.listCharacters(true).filter((c) => c.avatar === action.slug).map((c) => c.name);
             if (!await this.deps.confirmDeleteModel(model.name, wearers)) return { snapshot: this.buildSnapshot() };
             local.deleteModel(action.slug);
-            this.preview = null;
-            this.previewAssets.clear();
+            this.clearPreview();
           } else {
             const core = this.deps.accountCore();
             const library = this.deps.accountLibrary();
@@ -1363,8 +1644,7 @@ export class SettingsHub {
             if (!core || !library || !cleanup || !entry) throw new Error('Model not found.');
             if (!await this.deps.confirmDeleteModel(entry.name, [])) return { snapshot: this.buildSnapshot() };
             await cleanup.retire(core, library, entry.slug);
-            this.preview = null;
-            this.previewAssets.clear();
+            this.clearPreview();
             await this.refreshAccountCatalog();
             await this.deps.accountRefreshModel();
           }
@@ -2061,7 +2341,9 @@ export class SettingsHub {
     this.closed = true;
     this.stopPro2dPolling();
     this.bundleAbort?.abort();
+    this.cancelPreviewSelection();
     this.abort.abort();
     this.previewAssets.clear();
+    this.thumbnailAssets.clear();
   }
 }

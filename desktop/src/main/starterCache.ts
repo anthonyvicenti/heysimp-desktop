@@ -21,7 +21,7 @@ import { AVATAR_LIMITS } from '../../../engine/core/contract/avatars.ts';
 import { PRO2D_TIMEOUT_MS } from '../../../engine/lib/pro2dTimeout.ts';
 import { isStarterBody, STARTER_BODIES } from '../lib/localStore';
 
-const AVATAR_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+const SAFE_SEGMENT = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 const IMAGE_EXT = /\.(png|webp|jpe?g)$/i;
 const MAX_BUNDLE_FILES = 256;
 const MAX_BUNDLE_BYTES = 48 * 1024 * 1024;
@@ -77,16 +77,53 @@ export function collectModelTextures(model: unknown): string[] {
   return [...out].sort();
 }
 
-function parseVersions(raw: unknown, expectedSlug: string): { assetHash: string; folder: string } | null {
+function parseVersions(raw: unknown, expectedSlug: string, workerUrl: string): { assetHash: string; folder: string } | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
-  const slug = typeof rec.slug === 'string' ? rec.slug : '';
-  const assetHash = typeof rec.asset_hash === 'string' ? rec.asset_hash : '';
-  const modelPath = typeof rec.model_path === 'string' ? rec.model_path : '';
-  if (slug !== expectedSlug || !AVATAR_PATTERN.test(assetHash)) return null;
-  const folder = `/v1/pro2d/bundles/${slug}/${assetHash}/`;
-  if (modelPath !== `${folder}model.json`) return null;
-  return { assetHash, folder };
+  const explicitSlug = typeof rec.slug === 'string' ? rec.slug.trim() : '';
+  const readEntry = (candidate: unknown): { assetHash: string; folder: string } | null => {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null;
+    const item = candidate as Record<string, unknown>;
+    const slug = (typeof item.slug === 'string' && item.slug.trim()) || explicitSlug || expectedSlug;
+    const assetHash =
+      (typeof item.asset_hash === 'string' && item.asset_hash.trim()) ||
+      (typeof item.assetHash === 'string' && item.assetHash.trim()) ||
+      '';
+    const rawPath =
+      (typeof item.model_path === 'string' && item.model_path.trim()) ||
+      (typeof item.modelPath === 'string' && item.modelPath.trim()) ||
+      '';
+    if (slug !== expectedSlug || !SAFE_SEGMENT.test(assetHash) || !rawPath) return null;
+    let modelPath = rawPath;
+    if (workerUrl && modelPath.startsWith(workerUrl + '/')) {
+      modelPath = modelPath.slice(workerUrl.length);
+    }
+    const folder = `/v1/pro2d/bundles/${slug}/${assetHash}/`;
+    if (modelPath !== `${folder}model.json`) return null;
+    return { assetHash, folder };
+  };
+
+  const direct = readEntry(rec);
+  if (direct) return direct;
+
+  if (rec.current && typeof rec.current === 'object') {
+    const fromCurrent = readEntry(rec.current);
+    if (fromCurrent) return fromCurrent;
+  }
+
+  if (Array.isArray(rec.versions)) {
+    const active = rec.versions.find(
+      (entry) => entry && typeof entry === 'object' && (entry as { is_active?: unknown; active?: unknown }).is_active === true,
+    );
+    const fromActive = readEntry(active);
+    if (fromActive) return fromActive;
+    for (const entry of rec.versions) {
+      const parsed = readEntry(entry);
+      if (parsed) return parsed;
+    }
+  }
+
+  return null;
 }
 
 const DATA_IMAGE_RE = /^data:image\/(?:png|webp|jpeg);base64,([A-Za-z0-9+/=\r\n]+)$/;
@@ -221,7 +258,7 @@ export class StarterCache {
         }
         return { cached: false, reason: 'unavailable' };
       }
-      const parsed = parseVersions(await versionsRes.json(), slug);
+      const parsed = parseVersions(await versionsRes.json(), slug, this.workerUrl);
       if (!parsed) return { cached: false, reason: 'unavailable' };
 
       const baseUrl = `${this.workerUrl}${parsed.folder}`;

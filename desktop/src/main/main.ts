@@ -139,6 +139,8 @@ let settings: Settings = settingsStore.data;
 let overlay: BrowserWindow | null = null;
 let settingsWindow: BrowserWindow | null = null;
 let settingsHub: SettingsHub | null = null;
+/** Session-only in-memory model portrait cache (cleared on sign-out / quit, never written to disk). */
+const sessionPortraitCache = new Map<string, string>();
 let tray: Tray | null = null;
 let traySignature = '';
 let desktopShellReady = false;
@@ -1111,6 +1113,7 @@ function teardownHeySimpSession(): void {
   voiceStore = null;
   voiceBook = null;
   signInEmail = '';
+  sessionPortraitCache.clear();
 }
 
 async function startHeySimpSession(userId: string, userName: string, email: string): Promise<void> {
@@ -1315,6 +1318,7 @@ async function startHeySimpSession(userId: string, userName: string, email: stri
       pendingVoice = null;
       playing.clear();
       companion?.stop();
+      sessionPortraitCache.clear();
     }
     userFirstName = firstName(signedIn?.user.user_metadata);
     signInEmail = signedIn?.user.email ?? '';
@@ -1547,6 +1551,7 @@ function openSettings(tab?: SettingsTab): void {
       return result.response === 1;
     },
     builtInAvailable: HAS_BUILTIN_CHARACTER,
+    portraitCache: sessionPortraitCache,
     log,
     push: (snapshot) => {
       if (!win.isDestroyed()) win.webContents.send('settings:snapshot', snapshot);
@@ -1851,6 +1856,7 @@ function lockDown(): void {
     const page = request.method === 'GET' ? pageFor(request.url) : null;
     if (page === null) {
       if (settingsHub?.previewAssets.owns(request.url)) return settingsHub.previewAssets.serve(request);
+      if (settingsHub?.thumbnailAssets.owns(request.url)) return settingsHub.thumbnailAssets.serve(request);
       if (appMode === 'local' && localCompanion?.avatars.owns(request.url)) return localCompanion.avatars.serve(request);
       if (companion?.avatars.owns(request.url)) return companion.avatars.serve(request);
       return new Response('Not found', { status: 404 });
@@ -2039,6 +2045,7 @@ if (!app.requestSingleInstanceLock()) {
     connections?.close(true);
     speech?.close();
     settingsHub?.close();
+    sessionPortraitCache.clear();
   });
   void app.whenReady().then(start).catch((error) => {
     log('Unable to launch', error);

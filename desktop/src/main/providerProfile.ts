@@ -4,6 +4,7 @@ import type { ProviderOptions, ProviderUpdate, ProviderView } from '../lib/provi
 import type { LocalCharacter } from '../lib/welcome';
 import { customChat, customSpeak, validateUrl, type Message } from './customProvider';
 import type { LocalSpeech } from './localSpeech';
+import { DEFAULT_POCKET_VOICE_ID } from './pocketTts';
 
 interface Vault {
   available(): boolean;
@@ -20,7 +21,7 @@ function defaults(connected: boolean, hasPocket = false): Profile {
   return { options: {
     chat: connected ? 'heysimp' : 'agent',
     voice: connected ? 'heysimp' : (hasPocket ? 'pocket' : 'system'),
-    pocketVoice: 'alba',
+    pocketVoice: DEFAULT_POCKET_VOICE_ID,
     systemVoice: '',
     ollama: { url: 'http://127.0.0.1:11434', model: '' },
     llm: { url: 'https://api.openai.com/v1', model: '', hasKey: false },
@@ -58,7 +59,7 @@ function parse(input: ProviderUpdate, old: Profile, connected: boolean): Profile
   const llmKey = key(input.llmKey, old.llmKey, llm === old.options.llm.url);
   const ttsKey = key(input.ttsKey, old.ttsKey, tts === old.options.tts.url);
   const options: ProviderOptions = {
-    chat, voice, pocketVoice: field(input.pocketVoice ?? old.options.pocketVoice ?? 'alba') || 'alba',
+    chat, voice, pocketVoice: field(input.pocketVoice ?? old.options.pocketVoice ?? DEFAULT_POCKET_VOICE_ID) || DEFAULT_POCKET_VOICE_ID,
     systemVoice: field(input.systemVoice),
     ollama: { url: validateUrl(field(input.ollama.url, true, 512), true), model: field(input.ollama.model, chat === 'ollama') },
     llm: { url: llm, model: field(input.llm.model, chat === 'compatible'), hasKey: !!llmKey },

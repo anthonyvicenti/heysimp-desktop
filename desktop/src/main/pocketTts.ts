@@ -104,7 +104,7 @@ export const DEFAULT_POCKET_TTS_URL =
   `https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/${RELEASE_NAME}.tar.bz2`;
 export const DEFAULT_POCKET_VOICES_BASE_URL =
   'https://huggingface.co/kyutai/tts-voices/resolve/main/';
-export const DEFAULT_POCKET_VOICE_ID = 'alba';
+export const DEFAULT_POCKET_VOICE_ID = 'fantine';
 
 const MAX_DOWNLOAD_BYTES = 300 * 1024 * 1024; // 300 MB safety cap
 const MAX_VOICE_WAV_BYTES = 15 * 1024 * 1024; // 15 MB clip cap
@@ -133,11 +133,19 @@ interface PresetVoiceSpec extends PocketVoiceInfo {
  */
 const PRESET_VOICE_SPECS: readonly PresetVoiceSpec[] = Object.freeze([
   Object.freeze<PresetVoiceSpec>({
+    id: 'fantine',
+    name: 'Fantine',
+    kind: 'preset',
+    gender: 'female',
+    description: 'British woman, poised and gentle (default)',
+    sampleRelPath: 'vctk/p244_023_enhanced.wav',
+  }),
+  Object.freeze<PresetVoiceSpec>({
     id: 'alba',
     name: 'Alba',
     kind: 'preset',
     gender: 'female',
-    description: 'Warm, natural casual voice (Kyutai default)',
+    description: 'Warm, natural casual voice',
     sampleRelPath: 'alba-mackenna/casual.wav',
   }),
   Object.freeze<PresetVoiceSpec>({
@@ -171,14 +179,6 @@ const PRESET_VOICE_SPECS: readonly PresetVoiceSpec[] = Object.freeze([
     gender: 'female',
     description: 'Canadian woman, warm and steady',
     sampleRelPath: 'vctk/p303_023_enhanced.wav',
-  }),
-  Object.freeze<PresetVoiceSpec>({
-    id: 'fantine',
-    name: 'Fantine',
-    kind: 'preset',
-    gender: 'female',
-    description: 'British woman, poised and gentle',
-    sampleRelPath: 'vctk/p244_023_enhanced.wav',
   }),
   Object.freeze<PresetVoiceSpec>({
     id: 'eponine',
@@ -1481,7 +1481,7 @@ export class PocketTts {
     );
 
     if (presetId === 'default') {
-      const defaultNames = ['alba.wav', 'bria.wav', 'en.wav'];
+      const defaultNames = ['fantine.wav', 'alba.wav', 'bria.wav', 'en.wav'];
       for (const fileName of defaultNames) {
         candidates.push(join(this.presetsVoicesDir, fileName));
         if (this.bundledDir) candidates.push(join(this.bundledDir, fileName));
