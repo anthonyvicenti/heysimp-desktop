@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { isOwnPage, pageFor } from '../src/lib/appPages';
-import { cleanRects, draggedTo, MAX_HOT_RECTS, placeWindow, pointInRects } from '../src/lib/geometry';
+import { centerWindowBounds, cleanRects, draggedTo, MAX_HOT_RECTS, placeWindow, pointInRects } from '../src/lib/geometry';
 
 // --- which parts of the window catch the mouse -----------------------------------
 
@@ -80,6 +80,35 @@ test('a remembered place that is not numbers goes back to the corner', () => {
 
 test('dragging moves the window by as far as the pointer moved', () => {
   assert.deepEqual(draggedTo({ x: 100, y: 100 }, { x: 500, y: 500 }, { x: 460, y: 530 }), { x: 60, y: 130 });
+});
+
+test('centerWindowBounds centers on the primary screen by default', () => {
+  assert.deepEqual(centerWindowBounds({ width: 960, height: 680 }, [SCREEN, SECOND]), {
+    x: 480,
+    y: 180,
+    width: 960,
+    height: 680,
+  });
+});
+
+test('centerWindowBounds centers on the anchored monitor when multi-monitor', () => {
+  const overlayOnSecond = { x: 2600, y: 300, width: 380, height: 640 };
+  assert.deepEqual(centerWindowBounds({ width: 960, height: 680 }, [SCREEN, SECOND], overlayOnSecond), {
+    x: 2080,
+    y: 152,
+    width: 960,
+    height: 680,
+  });
+});
+
+test('centerWindowBounds clamps oversized windows to fit a small or scaled display', () => {
+  const small = { x: 0, y: 0, width: 800, height: 600 };
+  assert.deepEqual(centerWindowBounds({ width: 960, height: 680 }, [small]), {
+    x: 0,
+    y: 0,
+    width: 800,
+    height: 600,
+  });
 });
 
 // --- the app's own pages ---------------------------------------------------------

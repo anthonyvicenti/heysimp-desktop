@@ -102,6 +102,7 @@ const newCharCreateBtn = el<HTMLButtonElement>('new-char-create');
 const railStatus = el('rail-status');
 const railStatusLabel = el('rail-status-label');
 const doneBtn = el<HTMLButtonElement>('done-btn');
+const contentEl = el('settings-content');
 
 const panelSignIn = el('panel-signin');
 const panelLocalSetup = el('panel-local-setup');
@@ -334,6 +335,9 @@ type LookFilter = 'all' | 'starters' | 'mine' | 'local';
 let lookFilter: LookFilter = 'all';
 let lookQuery = '';
 let lastLookVisible = false;
+let lastViewLayoutKey = '';
+let contentResizeObserver: ResizeObserver | null = null;
+let recenterFrame = 0;
 let listedFormats = false;
 let autoPreviewedKey = '';
 let stopTalking: (() => void) | undefined;
@@ -943,10 +947,37 @@ function renderRail(s: SettingsSnapshot): void {
   railStatus.title = railStatusLabel.textContent;
 }
 
+function recenterContent(resetScroll = false): void {
+  if (closed) return;
+  contentEl.scrollLeft = 0;
+  const centeredPanel = !panelSignIn.hidden || !panelLocalSetup.hidden;
+  if (resetScroll) {
+    contentEl.scrollTop = 0;
+  } else if (centeredPanel && contentEl.scrollHeight <= contentEl.clientHeight + 1) {
+    contentEl.scrollTop = 0;
+  }
+}
+
+function scheduleRecenter(resetScroll = false): void {
+  if (closed) return;
+  if (resetScroll) {
+    recenterContent(true);
+  }
+  if (recenterFrame !== 0) window.cancelAnimationFrame(recenterFrame);
+  recenterFrame = window.requestAnimationFrame(() => {
+    recenterFrame = 0;
+    recenterContent(resetScroll);
+  });
+}
+
 function renderVisiblePanel(s: SettingsSnapshot, tabChanged: boolean): void {
   const needSignIn = isSignInRequired(s);
   const needLocalSetup = !needSignIn && isLocalSetupRequired(s);
   const gated = needSignIn || needLocalSetup;
+  const viewKey = `${s.mode}:${needSignIn ? 'signin' : needLocalSetup ? 'local-setup' : activeTab}`;
+  const viewChanged = viewKey !== lastViewLayoutKey;
+  lastViewLayoutKey = viewKey;
+
   panelSignIn.hidden = !needSignIn;
   panelLocalSetup.hidden = !needLocalSetup;
   panelPersonality.hidden = gated || activeTab !== 'personality';
@@ -954,6 +985,10 @@ function renderVisiblePanel(s: SettingsSnapshot, tabChanged: boolean): void {
   panelVoice.hidden = gated || activeTab !== 'voice';
   panelModules.hidden = gated || activeTab !== 'modules';
   panelEngine.hidden = gated || activeTab !== 'engine';
+
+  if (viewChanged || tabChanged) {
+    scheduleRecenter(true);
+  }
 
   const lookVisible = !gated && activeTab === 'look';
   if (lookVisible !== lastLookVisible) {
@@ -2939,6 +2974,12 @@ function bindEvents(): void {
   document.addEventListener('visibilitychange', () => {
     lookCtrl.setDocumentHidden(document.hidden);
   });
+
+  window.addEventListener('resize', () => scheduleRecenter(false));
+  if (typeof ResizeObserver !== 'undefined') {
+    contentResizeObserver = new ResizeObserver(() => scheduleRecenter(false));
+    contentResizeObserver.observe(contentEl);
+  }
 }
 
 // ─── Bootstrap & Cleanup ──────────────────────────────────────
@@ -2959,6 +3000,12 @@ window.addEventListener('pagehide', () => {
     window.clearInterval(jobPollTimer);
     jobPollTimer = 0;
   }
+  if (recenterFrame !== 0) {
+    window.cancelAnimationFrame(recenterFrame);
+    recenterFrame = 0;
+  }
+  contentResizeObserver?.disconnect();
+  contentResizeObserver = null;
   unsubscribeSnapshot();
   lookCtrl.dispose();
   modelCardNodes.clear();

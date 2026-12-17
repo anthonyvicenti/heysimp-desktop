@@ -19,6 +19,7 @@ import {
   type Emotion,
 } from '../../../engine/core/voice/emotion.ts';
 import type { HistoryLine, ModelView, OverlayView } from '../lib/ipc';
+import { splitSpeakableSentences } from '../lib/hardware';
 import {
   checkLocalModelFile,
   DEFAULT_LOCAL_CHARACTER_ID,
@@ -85,6 +86,16 @@ export interface LocalSaid {
   audio: string;
 }
 
+export interface LocalSaidChunk {
+  id: string;
+  turnId: string;
+  seq: number;
+  text: string;
+  emotion: Emotion;
+  audio: string;
+  first: boolean;
+}
+
 export interface CreateLocalCharacterInput {
   name: string;
   personality: string;
@@ -132,6 +143,12 @@ export interface LocalCompanionDeps {
   onWriting?: (text: string) => void;
   /** Completed spoken/captioned line with emotion and optional base64 audio. */
   onSaid?: (said: LocalSaid) => void;
+  /**
+   * Optional streaming sentence callback: when provided alongside `speak`,
+   * completed sentences are synthesized and emitted incrementally while the
+   * LLM is still streaming so audio playback overlaps with text generation.
+   */
+  onSaidChunk?: (chunk: LocalSaidChunk) => void;
   /** Called whenever the active character changes. */
   onCharacterChanged?: (character: LocalCharacterRecord) => void;
   /** Optional short user-facing status notice. */
@@ -1089,9 +1106,50 @@ export class LocalCompanion {
     this.error = '';
     this.push();
 
+    const herRecordId = `msg-${randomUUID().slice(0, 12)}`;
     const filter = new EmotionTagFilter();
     let receivedDelta = false;
     let visible = '';
+
+    const streamTts = Boolean(
+      this.deps.onSaidChunk && this.deps.speak && (this.deps.voiceOn ? this.deps.voiceOn() : true),
+    );
+    let sentenceBuf = '';
+    let ttsTail: Promise<void> = Promise.resolve();
+    let chunkSeq = 0;
+    let emittedChunks = 0;
+
+    const queueSentence = (sentence: string): void => {
+      const spoken = sentence.trim();
+      if (!streamTts || !spoken || !this.deps.speak || !this.deps.onSaidChunk) return;
+      const speakFn = this.deps.speak;
+      const emitChunk = this.deps.onSaidChunk;
+      const seq = chunkSeq;
+      chunkSeq += 1;
+      ttsTail = ttsTail.then(async () => {
+        if (signal.aborted || this.hushed || generation !== this.generation || this.closed) return;
+        if (this.deps.voiceOn && !this.deps.voiceOn()) return;
+        let audio = '';
+        try {
+          audio = (await speakFn(spoken, character.voice, signal)) || '';
+        } catch {
+          audio = '';
+        }
+        if (!audio || signal.aborted || this.hushed || generation !== this.generation || this.closed) return;
+        if (this.deps.voiceOn && !this.deps.voiceOn()) return;
+        const first = emittedChunks === 0;
+        emittedChunks += 1;
+        emitChunk({
+          id: `${herRecordId}:${seq}`,
+          turnId: herRecordId,
+          seq,
+          text: spoken,
+          emotion: filter.emotion ?? DEFAULT_EMOTION,
+          audio,
+          first,
+        });
+      });
+    };
 
     try {
       const messages = this.buildMessages(character, clean);
@@ -1103,7 +1161,13 @@ export class LocalCompanion {
           const chunk = filter.feed(delta);
           if (chunk) {
             visible += chunk;
-            this.deps.onWriting?.(visible);
+            if (emittedChunks === 0) this.deps.onWriting?.(visible);
+            if (streamTts) {
+              sentenceBuf += chunk;
+              const split = splitSpeakableSentences(sentenceBuf, false);
+              sentenceBuf = split.remainder;
+              for (const sentence of split.sentences) queueSentence(sentence);
+            }
           }
         },
         signal,
@@ -1118,18 +1182,21 @@ export class LocalCompanion {
         const tail = filter.flush();
         if (tail) {
           visible += tail;
+          if (streamTts) sentenceBuf += tail;
           const preview = visible.trim();
-          if (preview) this.deps.onWriting?.(preview);
+          if (preview && emittedChunks === 0) this.deps.onWriting?.(preview);
         }
       } else if (typeof returned === 'string' && returned) {
         visible = filter.feed(returned) + filter.flush();
+        if (streamTts) sentenceBuf = visible;
         const preview = visible.trim();
-        if (preview) this.deps.onWriting?.(preview);
+        if (preview && emittedChunks === 0) this.deps.onWriting?.(preview);
       }
 
       const replyText = visible.trim();
       const emotion: Emotion = filter.emotion ?? DEFAULT_EMOTION;
       if (!replyText) {
+        controller.abort();
         this.deps.onWriting?.('');
         this.error = 'No reply came back. Try again.';
         return;
@@ -1146,7 +1213,7 @@ export class LocalCompanion {
         call: false,
       };
       const herRecord: LocalChatRecord = {
-        id: `msg-${randomUUID().slice(0, 12)}`,
+        id: herRecordId,
         characterId: character.id,
         who: 'her',
         text: replyText,
@@ -1156,24 +1223,40 @@ export class LocalCompanion {
       const existing = this.readHistoryRecords(character.id);
       this.writeHistoryRecords(character.id, [...existing, userRecord, herRecord]);
 
-      let audio = '';
-      const wantVoice = this.deps.voiceOn ? this.deps.voiceOn() : true;
-      if (wantVoice && this.deps.speak) {
-        try {
-          audio = (await this.deps.speak(replyText, character.voice, signal)) || '';
-        } catch {
-          audio = '';
+      if (streamTts) {
+        const finalSplit = splitSpeakableSentences(sentenceBuf, true);
+        sentenceBuf = '';
+        for (const sentence of finalSplit.sentences) queueSentence(sentence);
+        await ttsTail;
+
+        if (signal.aborted || this.hushed || generation !== this.generation) {
+          if (generation === this.generation && !this.closed) this.deps.onWriting?.('');
+          return;
         }
-      }
+        if (emittedChunks === 0) {
+          this.deps.onSaid?.({ id: herRecord.id, text: replyText, emotion, audio: '' });
+        }
+      } else {
+        let audio = '';
+        const wantVoice = this.deps.voiceOn ? this.deps.voiceOn() : true;
+        if (wantVoice && this.deps.speak) {
+          try {
+            audio = (await this.deps.speak(replyText, character.voice, signal)) || '';
+          } catch {
+            audio = '';
+          }
+        }
 
-      if (signal.aborted || this.hushed || generation !== this.generation) {
-        if (generation === this.generation && !this.closed) this.deps.onWriting?.('');
-        return;
-      }
-      if (this.deps.voiceOn && !this.deps.voiceOn()) audio = '';
+        if (signal.aborted || this.hushed || generation !== this.generation) {
+          if (generation === this.generation && !this.closed) this.deps.onWriting?.('');
+          return;
+        }
+        if (this.deps.voiceOn && !this.deps.voiceOn()) audio = '';
 
-      this.deps.onSaid?.({ id: herRecord.id, text: replyText, emotion, audio });
+        this.deps.onSaid?.({ id: herRecord.id, text: replyText, emotion, audio });
+      }
     } catch (failure) {
+      controller.abort();
       if (signal.aborted || this.hushed || generation !== this.generation) {
         if (generation === this.generation && !this.closed) this.deps.onWriting?.('');
       } else {
@@ -1207,8 +1290,48 @@ export class LocalCompanion {
     const signal = AbortSignal.any([this.sessionAbort.signal, controller.signal]);
 
     const wantAudio = (opts?.aloud ?? true) && (this.deps.voiceOn ? this.deps.voiceOn() : true);
-    let audio = '';
+    const emotionTag = normalizeEmotion(emotion);
+    const turnId = `focus-${randomUUID().slice(0, 8)}`;
     try {
+      if (wantAudio && this.deps.speak && this.deps.onSaidChunk) {
+        const sentences = splitSpeakableSentences(clean, true).sentences;
+        if (sentences.length > 1) {
+          let emitted = 0;
+          for (let seq = 0; seq < sentences.length; seq += 1) {
+            if (signal.aborted || generation !== this.generation || this.closed) return emitted > 0;
+            if (this.deps.voiceOn && !this.deps.voiceOn()) break;
+            const sentence = sentences[seq]!;
+            let chunkAudio = '';
+            try {
+              chunkAudio = (await this.deps.speak(sentence, voice, signal)) || '';
+            } catch {
+              chunkAudio = '';
+            }
+            if (signal.aborted || generation !== this.generation || this.closed) return emitted > 0;
+            if (emitted === 0 && opts?.skipIfSpeaking && (this.busy || this.deps.speaking?.())) return false;
+            if (this.deps.voiceOn && !this.deps.voiceOn()) break;
+            if (!chunkAudio) continue;
+            const first = emitted === 0;
+            emitted += 1;
+            this.deps.onSaidChunk({
+              id: `${turnId}:${seq}`,
+              turnId,
+              seq,
+              text: sentence,
+              emotion: emotionTag,
+              audio: chunkAudio,
+              first,
+            });
+          }
+          if (emitted > 0) return true;
+          if (signal.aborted || generation !== this.generation || this.closed) return false;
+          if (opts?.skipIfSpeaking && (this.busy || this.deps.speaking?.())) return false;
+          this.deps.onSaid?.({ id: turnId, text: clean, emotion: emotionTag, audio: '' });
+          return true;
+        }
+      }
+
+      let audio = '';
       if (wantAudio && this.deps.speak) {
         try {
           audio = (await this.deps.speak(clean, voice, signal)) || '';
@@ -1221,9 +1344,9 @@ export class LocalCompanion {
       if (this.deps.voiceOn && !this.deps.voiceOn()) audio = '';
 
       this.deps.onSaid?.({
-        id: `focus-${randomUUID().slice(0, 8)}`,
+        id: turnId,
         text: clean,
-        emotion: normalizeEmotion(emotion),
+        emotion: emotionTag,
         audio,
       });
       return true;

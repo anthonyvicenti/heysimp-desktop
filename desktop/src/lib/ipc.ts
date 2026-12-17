@@ -105,6 +105,8 @@ export interface SaidPayload {
   expressions?: { at: number; id: string }[];
   /** Base64 audio of her voice for it, '' for none. */
   audio: string;
+  /** When true, queue after any currently playing reply clip instead of cutting it off. */
+  append?: boolean;
 }
 
 export interface WatchPayload {

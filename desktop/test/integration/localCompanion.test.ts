@@ -18,6 +18,7 @@ import {
   type LocalChatMessage,
   type LocalCompanionDeps,
   type LocalSaid,
+  type LocalSaidChunk,
 } from '../../src/main/localCompanion.ts';
 
 function makeTempDir(t: TestContext, prefix: string): string {
@@ -448,4 +449,107 @@ test('say() streams deltas, saves persistent paginated history, speaks audio, an
   assert.equal(abortWritings.at(-1), '');
   assert.equal(hushedCompanion.view().error, '');
   assert.equal(hushedCompanion.history().length, beforeCount);
+});
+
+test('say() and speakFocusReply() pipeline streaming sentence TTS via onSaidChunk before LLM stream ends', async (t) => {
+  const { open } = setup(t);
+
+  let releaseSecondSentence!: () => void;
+  const secondSentenceGate = new Promise<void>((resolve) => { releaseSecondSentence = resolve; });
+  let firstSpeakStarted!: () => void;
+  const firstSpeakReady = new Promise<void>((resolve) => { firstSpeakStarted = resolve; });
+
+  const chunks: LocalSaidChunk[] = [];
+  const fallbackSaid: LocalSaid[] = [];
+  const spokenSentences: string[] = [];
+  let streamFinished = false;
+  let sentence1StartedBeforeStreamEnd = false;
+
+  const companion = open({
+    onSaid: (line) => fallbackSaid.push(line),
+    onSaidChunk: (chunk) => chunks.push(chunk),
+    replyStream: async (_messages, onDelta) => {
+      onDelta('[excited] First full sentence is ready now! ');
+      await secondSentenceGate;
+      onDelta('Second sentence finishes the thought.');
+      streamFinished = true;
+    },
+    speak: async (sentence, voiceId) => {
+      spokenSentences.push(sentence);
+      if (spokenSentences.length === 1) {
+        sentence1StartedBeforeStreamEnd = !streamFinished;
+        firstSpeakStarted();
+      }
+      return Buffer.from(`audio:${voiceId}:${sentence}`).toString('base64');
+    },
+  });
+
+  const turn = companion.say('Tell me two sentences');
+  await firstSpeakReady;
+  assert.equal(sentence1StartedBeforeStreamEnd, true);
+  assert.equal(streamFinished, false);
+
+  releaseSecondSentence();
+  await turn;
+
+  assert.equal(fallbackSaid.length, 0);
+  assert.deepEqual(spokenSentences, [
+    'First full sentence is ready now!',
+    'Second sentence finishes the thought.',
+  ]);
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0]?.first, true);
+  assert.equal(chunks[0]?.seq, 0);
+  assert.equal(chunks[0]?.emotion, 'excited');
+  assert.equal(chunks[0]?.text, 'First full sentence is ready now!');
+  assert.equal(chunks[1]?.first, false);
+  assert.equal(chunks[1]?.seq, 1);
+  assert.equal(chunks[1]?.turnId, chunks[0]?.turnId);
+  assert.equal(chunks[1]?.text, 'Second sentence finishes the thought.');
+
+  // History stores the single combined reply text cleanly.
+  const hist = companion.history();
+  assert.equal(hist.at(-1)?.id, chunks[0]?.turnId);
+  assert.equal(hist.at(-1)?.text, 'First full sentence is ready now! Second sentence finishes the thought.');
+
+  // Multi-sentence speakFocusReply also emits ordered chunks via onSaidChunk without tripping skipIfSpeaking on chunk 2.
+  chunks.length = 0;
+  spokenSentences.length = 0;
+  let currentlySpeaking = false;
+  const focusCompanion = open({
+    speaking: () => currentlySpeaking,
+    onSaid: (line) => fallbackSaid.push(line),
+    onSaidChunk: (chunk) => {
+      currentlySpeaking = true;
+      chunks.push(chunk);
+    },
+    speak: async (sentence) => Buffer.from(`focus:${sentence}`).toString('base64'),
+  });
+  const spoke = await focusCompanion.speakFocusReply(
+    'Watch the top lane closely right now! Their jungler is pathing straight toward you.',
+    'concerned',
+    { aloud: true, skipIfSpeaking: true },
+  );
+  assert.equal(spoke, true);
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0]?.first, true);
+  assert.equal(chunks[1]?.first, false);
+  assert.equal(fallbackSaid.length, 0);
+
+  // When speak() returns empty audio (e.g. Pocket TTS not downloaded), say() falls back to silent onSaid.
+  const silentChunks: LocalSaidChunk[] = [];
+  const silentSaid: LocalSaid[] = [];
+  const silentCompanion = open({
+    onSaid: (line) => silentSaid.push(line),
+    onSaidChunk: (chunk) => silentChunks.push(chunk),
+    speak: async () => '',
+    replyStream: async (_messages, onDelta) => {
+      onDelta('[happy] Silent caption fallback works cleanly.');
+    },
+  });
+  await silentCompanion.say('Silent test');
+  assert.equal(silentChunks.length, 0);
+  assert.equal(silentSaid.length, 1);
+  assert.equal(silentSaid[0]?.text, 'Silent caption fallback works cleanly.');
+  assert.equal(silentSaid[0]?.audio, '');
 });

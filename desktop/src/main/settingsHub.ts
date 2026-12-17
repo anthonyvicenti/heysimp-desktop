@@ -325,7 +325,17 @@ export class SettingsHub {
     this.tab = tab;
     this.notice = '';
     this.error = '';
+    if (tab === 'voice') this.warmPocketIfInstalled();
     this.emit();
+  }
+
+  private warmPocketIfInstalled(): void {
+    const pocket = this.deps.pocketTts();
+    if (!pocket.isInstalled()) return;
+    const voiceId = this.deps.getMode() === 'local'
+      ? this.deps.localCompanion().characterVoice
+      : this.deps.connections().profile.view(false).pocketVoice;
+    void pocket.warmup(voiceId, this.abort.signal).catch(() => undefined);
   }
 
   private emit(): void {
@@ -1193,6 +1203,7 @@ export class SettingsHub {
         }
         case 'setTab': {
           this.tab = action.tab;
+          if (action.tab === 'voice') this.warmPocketIfInstalled();
           if (action.tab === 'engine' || action.tab === 'voice' || action.tab === 'look') {
             await this.refreshAll();
           }

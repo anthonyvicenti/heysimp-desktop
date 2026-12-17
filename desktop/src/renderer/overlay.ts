@@ -105,6 +105,7 @@ let openingPicker = false;
 let live: LiveView = { phase: 'idle', caption: '', heard: '', muted: false, note: '' };
 /** The clip of her voice for a typed reply, while it is due or playing. */
 let voiceId = '';
+const voiceQueue: SaidPayload[] = [];
 let voiceGuard = 0;
 let noticeTimer = 0;
 let hotFrame = 0;
@@ -164,7 +165,7 @@ function setPose(next: StageState): void {
 
 /** Her pose from everything known: live talk first, then a reply being written or said. */
 function refreshPose(): void {
-  if (voiceId) return setPose('speaking');
+  if (voiceId || voiceQueue.length > 0) return setPose('speaking');
   switch (live.phase) {
     case 'listening':
       return setPose('listening');
@@ -209,8 +210,13 @@ function heardFromStage(event: Record<string, unknown>): void {
           captions.playing(duration);
         } else {
           voiceId = '';
-          captions.finished(status === 'failed');
-          refreshPose();
+          const next = voiceQueue.shift();
+          if (next) {
+            playSaidNow(next);
+          } else {
+            captions.finished(status === 'failed');
+            refreshPose();
+          }
         }
       }
       break;
@@ -296,7 +302,7 @@ function guardVoice(id: string, delay: number, status: 'failed' | 'ended'): void
   }, delay);
 }
 
-function said(event: SaidPayload): void {
+function playSaidNow(event: SaidPayload): void {
   const { text, id, audio } = event;
   cues.expect(event);
   if (audio && id) {
@@ -306,6 +312,16 @@ function said(event: SaidPayload): void {
     if (!stageLink.send({ type: 'play', id, audio })) heardFromStage({ type: 'playback', id, status: 'failed' });
   }
   refreshPose();
+}
+
+function said(event: SaidPayload): void {
+  if (event.append && event.audio && event.id && (voiceId || voiceQueue.length > 0)) {
+    voiceQueue.push(event);
+    refreshPose();
+    return;
+  }
+  voiceQueue.length = 0;
+  playSaidNow(event);
 }
 
 // --- live talk & listen-in audio capture ------------------------------------------------------------
@@ -396,6 +412,7 @@ function showView(view: OverlayView): void {
     cues.clear();
     characterId = view.characterId;
     window.clearTimeout(voiceGuard);
+    voiceQueue.length = 0;
     voiceId = '';
     toStage({ type: 'stop' });
     toStage({ type: 'emotion', emotion: 'neutral', withVoice: false });
@@ -654,6 +671,7 @@ talkForm.addEventListener('submit', (event) => {
   const text = input.value.trim();
   if (!text || busy || !characterId) return;
   input.value = '';
+  voiceQueue.length = 0;
   captions.clear();
   cues.clear();
   desk.say(text);
@@ -800,7 +818,7 @@ function release(event: PointerEvent, clicked: boolean): void {
   desk.drag('end');
   if (!clicked || moved) return;
   // A click on her while she talks stops her; otherwise it opens typing.
-  if (voiceId || live.phase === 'speaking' || live.phase === 'thinking') desk.hush();
+  if (voiceId || voiceQueue.length > 0 || live.phase === 'speaking' || live.phase === 'thinking') desk.hush();
   else if (signedIn) desk.talk(talkBar.hidden);
   else desk.signIn();
 }
@@ -834,7 +852,7 @@ desk.onEvent((event) => {
       showLive(event);
       break;
     case 'writing':
-      captions.show('writing', event.text);
+      if (!voiceId && voiceQueue.length === 0) captions.show('writing', event.text);
       break;
     case 'said':
       said(event);
@@ -842,11 +860,13 @@ desk.onEvent((event) => {
       break;
     case 'play':
       window.clearTimeout(voiceGuard);
+      voiceQueue.length = 0;
       if (event.face) cues.expect(event.face);
       toStage({ type: 'play', id: event.id, audio: event.audio });
       break;
     case 'stop-voice':
       window.clearTimeout(voiceGuard);
+      voiceQueue.length = 0;
       cues.clear();
       voiceId = '';
       captions.clear('voice');
@@ -882,7 +902,7 @@ desk.onEvent((event) => {
     }
     case 'mood':
       // Her face while she listens; her own lines set their own while she speaks.
-      if (event.emotion && !cues.active && !voiceId && live.phase !== 'speaking') {
+      if (event.emotion && !cues.active && !voiceId && voiceQueue.length === 0 && live.phase !== 'speaking') {
         toStage({ type: 'emotion', emotion: event.emotion, withVoice: false });
       }
       break;

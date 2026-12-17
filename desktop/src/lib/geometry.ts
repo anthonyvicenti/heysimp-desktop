@@ -119,3 +119,30 @@ export function draggedTo(windowAtStart: Point, pointerAtStart: Point, pointerNo
     y: Math.round(windowAtStart.y + pointerNow.y - pointerAtStart.y),
   };
 }
+
+/**
+ * Center a window of `desired` size inside the matching monitor's work area
+ * (falling back to the primary monitor), clamping dimensions so it never
+ * overflows smaller or scaled displays.
+ */
+export function centerWindowBounds(
+  desired: Size,
+  workAreas: readonly Rect[],
+  anchor?: Point | Rect,
+): Rect {
+  const probe: Rect | undefined = anchor
+    ? ('width' in anchor ? anchor : { ...anchor, ...desired })
+    : undefined;
+  const area = (probe && workAreaFor(probe, workAreas)) ?? workAreas[0];
+  if (!area) {
+    return { x: 0, y: 0, width: Math.round(desired.width), height: Math.round(desired.height) };
+  }
+  const width = Math.max(1, Math.min(Math.round(desired.width), Math.round(area.width)));
+  const height = Math.max(1, Math.min(Math.round(desired.height), Math.round(area.height)));
+  return {
+    x: Math.round(area.x + (area.width - width) / 2),
+    y: Math.round(area.y + (area.height - height) / 2),
+    width,
+    height,
+  };
+}

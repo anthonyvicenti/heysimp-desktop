@@ -23,6 +23,7 @@ import {
   writeFile,
   type FileHandle,
 } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 
 export interface PocketVoiceInfo {
@@ -87,11 +88,15 @@ export interface PocketTtsPorts {
   presetVoicesBaseUrl?: string;
   /** Explicitly enable/disable auto-downloading official Kyutai preset WAVs on demand. */
   downloadPresets?: boolean;
+  /** Override ONNX Runtime CPU thread count (defaults to `optimalPocketThreads()`). */
+  numThreads?: number;
 }
 
 export interface PocketSpeakOptions {
   voiceId?: string;
   speed?: number;
+  /** Override flow-matching decode steps (defaults to `DEFAULT_POCKET_NUM_STEPS = 2`). */
+  numSteps?: number;
   signal?: AbortSignal;
   /** When true, fail with a clear error instead of falling back to another speaker if a preset sample cannot be fetched. */
   requirePresetSample?: boolean;
@@ -110,6 +115,21 @@ const MAX_DOWNLOAD_BYTES = 300 * 1024 * 1024; // 300 MB safety cap
 const MAX_VOICE_WAV_BYTES = 15 * 1024 * 1024; // 15 MB clip cap
 const MIN_VOICE_SECONDS = 0.5;
 const MAX_VOICE_SECONDS = 30;
+/**
+ * Cap reference conditioning audio at 6s during synthesis: every extra second
+ * adds 12.5 Mimi frames to the FP32 encoder and transformer KV-cache prefix on
+ * every generated step, while 6s of active speech preserves full voice timbre.
+ */
+export const MAX_SYNTHESIS_REF_SECONDS = 6.0;
+/**
+ * Kyutai Pocket TTS is trained with Lagrangian Self-Distillation (LSD) for
+ * 1-step decoding; sherpa-onnx's generic `GenerationConfig` defaults to 5 steps
+ * (intended for Supertonic/ZipVoice). Using 2 steps preserves natural voice
+ * fidelity while cutting `lm_flow` inference work by 2.5x.
+ */
+export const DEFAULT_POCKET_NUM_STEPS = 2;
+const REF_SILENCE_THRESHOLD = 0.008;
+const REF_LEAD_IN_SECONDS = 0.05;
 const MIN_SAMPLE_RATE = 8_000;
 const MAX_SAMPLE_RATE = 192_000;
 const DEFAULT_OUTPUT_SAMPLE_RATE = 24_000;
@@ -117,6 +137,45 @@ const MAX_SPEAK_CHARS = 4_000;
 const MAX_VOICE_NAME_CHARS = 40;
 const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 const PRESET_DOWNLOAD_TIMEOUT_MS = 30_000;
+
+/**
+ * Picks an optimal ONNX Runtime CPU thread count for Pocket TTS (~100M INT8):
+ * scales up to 4 threads on multi-core desktops without hitting small-batch
+ * thread-sync overhead or starving games/Electron.
+ */
+export function optimalPocketThreads(logicalCores = availableParallelism()): number {
+  const cores = Number.isFinite(logicalCores) && logicalCores > 0 ? Math.floor(logicalCores) : 2;
+  return Math.max(2, Math.min(4, Math.floor(cores / 2)));
+}
+
+/**
+ * Trims oversized reference clips (> `maxSeconds`) down to an active-speech
+ * window so Pocket TTS does not waste encoder/KV-cache work on 10–30s clips.
+ * Short clips (`<= maxSeconds`) are returned untouched.
+ */
+export function trimReferenceWave(
+  wave: { samples: Float32Array; sampleRate: number },
+  maxSeconds = MAX_SYNTHESIS_REF_SECONDS,
+): { samples: Float32Array; sampleRate: number } {
+  if (!Number.isFinite(maxSeconds) || maxSeconds <= 0 || !Number.isFinite(wave.sampleRate) || wave.sampleRate <= 0) {
+    return wave;
+  }
+  const maxSamples = Math.round(maxSeconds * wave.sampleRate);
+  if (wave.samples.length <= maxSamples) return wave;
+  let speechStart = 0;
+  for (let i = 0; i < wave.samples.length; i++) {
+    if (Math.abs(wave.samples[i] ?? 0) >= REF_SILENCE_THRESHOLD) {
+      speechStart = i;
+      break;
+    }
+  }
+  const leadIn = Math.round(REF_LEAD_IN_SECONDS * wave.sampleRate);
+  const start = Math.max(0, Math.min(speechStart - leadIn, wave.samples.length - maxSamples));
+  return {
+    samples: wave.samples.slice(start, start + maxSamples),
+    sampleRate: wave.sampleRate,
+  };
+}
 
 const SAFE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 // eslint-disable-next-line no-control-regex
@@ -866,6 +925,27 @@ export class PocketTts {
   }
 
   /**
+   * Background pre-warm when the Pocket TTS model is already installed on disk:
+   * loads the ONNX engine and pre-caches the requested voice reference WAV in
+   * memory so the first reply speaks immediately without a cold load stall.
+   * Never triggers an unsolicited download when the model is not yet installed.
+   */
+  async warmup(voiceId?: string, signal?: AbortSignal): Promise<void> {
+    if (!this.isInstalled()) return;
+    const active = this.combineSignal(signal);
+    active.throwIfAborted();
+    if (!this.ready) {
+      await this.prepare(undefined, active);
+    }
+    active.throwIfAborted();
+    const target = voiceId?.trim();
+    const safeVoice = target && SAFE_ID_PATTERN.test(target) ? target : DEFAULT_POCKET_VOICE_ID;
+    await this.resolveReferenceWave(safeVoice, active, false).catch((err) => {
+      if (isAbortError(err, active)) throw abortError(active);
+    });
+  }
+
+  /**
    * Lists built-in preset voices (with `filePath` populated whenever a reference
    * `.wav` is found on disk) followed by custom voices stored under `voicesDir/custom/`.
    */
@@ -1007,6 +1087,11 @@ export class PocketTts {
       throw new Error('Speech speed must be between 0.5 and 2.0.');
     }
 
+    const rawNumSteps = options.numSteps;
+    const numSteps = typeof rawNumSteps === 'number' && Number.isFinite(rawNumSteps)
+      ? Math.max(1, Math.min(10, Math.round(rawNumSteps)))
+      : DEFAULT_POCKET_NUM_STEPS;
+
     const requestedVoiceId = options.voiceId?.trim();
     if (requestedVoiceId !== undefined && requestedVoiceId !== '' && !SAFE_ID_PATTERN.test(requestedVoiceId)) {
       throw new Error('Invalid voice ID.');
@@ -1071,6 +1156,10 @@ export class PocketTts {
           referenceAudio: reference.wave.samples,
           referenceSampleRate: reference.wave.sampleRate,
           speed,
+          numSteps,
+          extra: {
+            max_reference_audio_len: MAX_SYNTHESIS_REF_SECONDS,
+          },
         },
         onProgress: (info) => {
           if (active.aborted) return 0;
@@ -1202,6 +1291,11 @@ export class PocketTts {
       signal.throwIfAborted();
       this.emitProgress(0.95, 'Loading Pocket TTS model...');
 
+      const rawThreads = this.ports.numThreads;
+      const numThreads = typeof rawThreads === 'number' && Number.isFinite(rawThreads)
+        ? Math.max(1, Math.min(8, Math.round(rawThreads)))
+        : optimalPocketThreads();
+
       const config = {
         model: {
           pocket: {
@@ -1212,9 +1306,9 @@ export class PocketTts {
             textConditioner: installed.files.textConditioner,
             vocabJson: installed.files.vocabJson,
             tokenScoresJson: installed.files.tokenScoresJson,
-            voiceEmbeddingCacheCapacity: 8,
+            voiceEmbeddingCacheCapacity: 16,
           },
-          numThreads: 2,
+          numThreads,
           provider: 'cpu',
           debug: false,
         },
@@ -1589,7 +1683,7 @@ export class PocketTts {
 
   private async loadReferenceWaveFile(filePath: string): Promise<{ samples: Float32Array; sampleRate: number }> {
     if (this.ports.readWave) {
-      return this.ports.readWave(filePath);
+      return trimReferenceWave(this.ports.readWave(filePath));
     }
 
     const st = await stat(filePath);
@@ -1606,7 +1700,7 @@ export class PocketTts {
     }
 
     const bytes = await readFile(filePath);
-    const wave = parseWavMono(bytes);
+    const wave = trimReferenceWave(parseWavMono(bytes));
     this.waveCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, wave });
     return wave;
   }

@@ -161,6 +161,9 @@ class Stage {
 
   constructor(private readonly readBuiltIn: () => Pro2dCharacter | null) {
     window.addEventListener('resize', this.resize);
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(this.resize).observe(document.documentElement);
+    }
     document.addEventListener('visibilitychange', this.syncLoop);
     this.syncLoop();
   }
@@ -698,6 +701,10 @@ class Stage {
     const pixelRatio = Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
     this.scene?.resize(width, height, pixelRatio, this.zoom);
     this.selfDrawn?.resize(width, height, pixelRatio, this.zoom);
+    if (this.frame === 0 && width > 1 && height > 1) {
+      if (this.selfDrawn) this.selfDrawn.draw();
+      else this.scene?.draw();
+    }
   };
 
   private readonly syncLoop = (): void => {

@@ -42,7 +42,7 @@ import {
 
 import { isOwnPage, OVERLAY_ORIGIN, pageFor, SCHEME } from '../lib/appPages';
 import { overlayBounds } from '../lib/appearance';
-import { cleanRects, draggedTo, type Point, pointInRects, type Rect } from '../lib/geometry';
+import { centerWindowBounds, cleanRects, draggedTo, type Point, pointInRects, type Rect } from '../lib/geometry';
 import { DEFAULT_LOCAL_LLM_BACKEND, type HardwareTierId, type LocalLlmBackend, tierSpec } from '../lib/hardware';
 import { type ModuleOverlayCommand, type ModuleOverlayView, type OverlayEvent } from '../lib/ipc';
 import type { AppMode, ModulesState, SettingsAction, SettingsTab, SignInState } from '../lib/settingsModal';
@@ -105,6 +105,7 @@ const HOVER_WATCH_MS = 60;
 const MAX_AUDIO_SAMPLES = SAMPLE_RATE * 2;
 const HEARING_REST_MS = 5 * 60_000;
 const QUIT_SAVE_MS = 12_000;
+const SETTINGS_WINDOW_SIZE = { width: 960, height: 680 };
 
 protocol.registerSchemesAsPrivileged([
   { scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
@@ -414,6 +415,20 @@ function fitOverlay(): void {
   saveSettings();
 }
 
+function fitSettingsWindow(): void {
+  if (!settingsWindow || settingsWindow.isDestroyed() || settingsWindow.isMaximized() || settingsWindow.isFullScreen()) return;
+  const old = settingsWindow.getBounds();
+  const bounds = centerWindowBounds({ width: old.width, height: old.height }, workAreas(), old);
+  if (bounds.width !== old.width || bounds.height !== old.height || bounds.x !== old.x || bounds.y !== old.y) {
+    settingsWindow.setBounds(bounds);
+  }
+}
+
+function fitAllWindows(): void {
+  fitOverlay();
+  fitSettingsWindow();
+}
+
 function createOverlay(): BrowserWindow {
   const window = new BrowserWindow({
     ...overlayBounds(settings.appearance.size, workAreas(), settings.position),
@@ -471,6 +486,7 @@ function setTalk(open: boolean): void {
     if (!overlay.isVisible()) showOverlay();
     overlay.focus();
     warmLocalLlm();
+    warmLocalVoice();
   } else if (overlay.isFocused()) {
     overlay.blur();
   }
@@ -481,7 +497,12 @@ function setTalk(open: boolean): void {
 function setVoice(on: boolean): void {
   settings.voice = on;
   saveSettings();
-  if (!on) send({ type: 'stop-voice' });
+  if (!on) {
+    pendingVoice = null;
+    send({ type: 'stop-voice' });
+  } else {
+    warmLocalVoice();
+  }
   pushStatus();
   pushSettingsSnapshot();
 }
@@ -533,8 +554,8 @@ function ensureDesktopShell(): void {
   if (desktopShellReady) return;
   desktopShellReady = true;
   createOverlay();
-  screen.on('display-metrics-changed', fitOverlay);
-  screen.on('display-removed', fitOverlay);
+  screen.on('display-metrics-changed', fitAllWindows);
+  screen.on('display-removed', fitAllWindows);
   try {
     tray = new Tray(trayIcon());
     tray.on('double-click', () => openSettings());
@@ -595,6 +616,7 @@ function startLocalTalk(): void {
   localTalkActive = true;
   localTalkMuted = false;
   warmLocalLlm();
+  warmLocalVoice();
   pushLocalTalkView('starting', '', '', 'Preparing Whisper on this PC…');
   applyMic();
   void liveHearing.prepare((f) => {
@@ -735,6 +757,15 @@ function warmLocalLlm(): void {
   const model = cfg.model || localLlm.listInstalledGgufs()[0] || '';
   if (!model) return;
   void ensureLocalLlamaReady(model).catch(() => undefined);
+}
+
+function warmLocalVoice(voiceId?: string): void {
+  if (appMode !== 'local' || !settings.voice || !pocketTts?.isInstalled()) return;
+  const profileView = connections?.profile.view(false);
+  const voiceMode = profileView ? (profileView.voice === 'heysimp' ? 'pocket' : profileView.voice) : 'pocket';
+  if (voiceMode !== 'pocket') return;
+  const targetVoice = voiceId ?? localCompanion?.characterVoice;
+  void pocketTts.warmup(targetVoice).catch(() => undefined);
 }
 
 async function ensureLocalLlamaReady(model: string, signal?: AbortSignal): Promise<void> {
@@ -1394,6 +1425,7 @@ async function switchAppMode(next: AppMode): Promise<void> {
     pushStatus();
     localCompanion.refreshModel();
     pushActiveView();
+    warmLocalVoice();
     return;
   }
 
@@ -1419,12 +1451,15 @@ function openSettings(tab?: SettingsTab): void {
     return;
   }
 
+  const anchor = overlay && !overlay.isDestroyed() ? overlay.getBounds() : undefined;
+  const initialBounds = centerWindowBounds(SETTINGS_WINDOW_SIZE, workAreas(), anchor);
+
   const win = new BrowserWindow({
     title: 'HeySimp · Settings',
-    width: 960,
-    height: 680,
+    ...initialBounds,
     minWidth: 820,
     minHeight: 580,
+    center: true,
     show: false,
     autoHideMenuBar: true,
     backgroundColor: '#181222',
@@ -1574,7 +1609,10 @@ function openSettings(tab?: SettingsTab): void {
   if (tab) hub.setTab(tab);
   settingsHub = hub;
 
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => {
+    fitSettingsWindow();
+    win.show();
+  });
   win.once('closed', () => {
     hub.close();
     if (settingsWindow === win) {
@@ -1713,6 +1751,7 @@ function listen(): void {
     if (!fromOverlay(event)) return;
     focusAbort?.abort();
     focusAbort = null;
+    pendingVoice = null;
     companion?.hush();
     localCompanion.hush();
     send({ type: 'stop-voice' });
@@ -1936,9 +1975,24 @@ async function start(): Promise<void> {
       pendingVoice = said.audio ? { id: said.id, until: Date.now() + 9000 } : null;
       send({ type: 'said', ...said });
     },
-    onCharacterChanged: () => {
+    onSaidChunk: (chunk) => {
+      if (appMode !== 'local') return;
+      pendingVoice = chunk.audio
+        ? { id: chunk.id, until: Date.now() + (chunk.first ? 9000 : 30_000) }
+        : null;
+      send({
+        type: 'said',
+        id: chunk.id,
+        text: chunk.text,
+        emotion: chunk.emotion,
+        audio: chunk.audio,
+        ...(chunk.first ? {} : { append: true }),
+      });
+    },
+    onCharacterChanged: (character) => {
       pushSettingsSnapshot();
       refreshTray();
+      warmLocalVoice(character.voice);
     },
     notice,
   });
@@ -1999,6 +2053,7 @@ async function start(): Promise<void> {
     firstRun = !settings.mode;
     pushStatus();
     pushActiveView();
+    warmLocalVoice();
     const cfg = localLlmConfig();
     const llmReady = cfg.backend === 'llama_server'
       ? (localLlm.hasLlamaServer() && localLlm.listInstalledGgufs().length > 0)
@@ -2038,8 +2093,8 @@ if (!app.requestSingleInstanceLock()) {
     void Promise.race([Promise.all(tasks), new Promise((resolve) => setTimeout(resolve, QUIT_SAVE_MS))]).finally(() => app.quit());
   });
   app.on('will-quit', () => {
-    screen.off('display-metrics-changed', fitOverlay);
-    screen.off('display-removed', fitOverlay);
+    screen.off('display-metrics-changed', fitAllWindows);
+    screen.off('display-removed', fitAllWindows);
     watchHover(false);
     globalShortcut.unregisterAll();
     tray?.destroy();

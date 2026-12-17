@@ -5,10 +5,14 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
 import {
+  DEFAULT_POCKET_NUM_STEPS,
   DEFAULT_POCKET_VOICES,
   encodeWavPcm16,
+  MAX_SYNTHESIS_REF_SECONDS,
+  optimalPocketThreads,
   parseWavMono,
   PocketTts,
+  trimReferenceWave,
   type PocketTtsEngine,
   type PocketTtsRequest,
 } from '../src/main/pocketTts';
@@ -401,9 +405,9 @@ test('PocketTts.prepare() deduplicates concurrent downloads, tracks status trans
       provider: string;
     };
   };
-  assert.equal(cfg.model.numThreads, 2);
+  assert.equal(cfg.model.numThreads, optimalPocketThreads());
   assert.equal(cfg.model.provider, 'cpu');
-  assert.equal(cfg.model.pocket.voiceEmbeddingCacheCapacity, 8);
+  assert.equal(cfg.model.pocket.voiceEmbeddingCacheCapacity, 16);
   assert.equal(cfg.model.pocket.lmFlow, join(modelsRoot, 'pocket-tts-int8', 'lm_flow.int8.onnx'));
   assert.equal(cfg.model.pocket.vocabJson, join(modelsRoot, 'pocket-tts-int8', 'vocab.json'));
 
@@ -607,6 +611,8 @@ test('PocketTts.speak() queues serially, passes reference audio into generationC
   assert.equal(req1.generationConfig?.referenceSampleRate, 24_000);
   assert.equal(req1.generationConfig?.referenceAudio?.length, fantineSamples.length);
   assert.equal(req1.generationConfig?.speed, 1.1);
+  assert.equal(req1.generationConfig?.numSteps, DEFAULT_POCKET_NUM_STEPS);
+  assert.equal(req1.generationConfig?.extra?.max_reference_audio_len, MAX_SYNTHESIS_REF_SECONDS);
 
   assert.equal(req2.generationConfig?.referenceSampleRate, 16_000);
   assert.equal(req2.generationConfig?.referenceAudio?.length, customSamples.length);
@@ -769,5 +775,95 @@ test('PocketTts downloads and caches distinct reference WAV samples per official
   await assert.rejects(
     tts.speak('Hi from Eve', { voiceId: 'eve', requirePresetSample: true }),
     /Could not download the Eve voice sample/i,
+  );
+});
+
+// -----------------------------------------------------------------------------
+// 5. Performance tuning: threading, reference trimming, numSteps, and warmup()
+// -----------------------------------------------------------------------------
+
+test('optimalPocketThreads scales cleanly within [2, 4] and trimReferenceWave caps long clips past leading silence', () => {
+  assert.equal(optimalPocketThreads(2), 2);
+  assert.equal(optimalPocketThreads(4), 2);
+  assert.equal(optimalPocketThreads(6), 3);
+  assert.equal(optimalPocketThreads(8), 4);
+  assert.equal(optimalPocketThreads(32), 4);
+
+  // Short clips are returned unchanged.
+  const shortWave = { samples: sineWave(3.0, 24_000), sampleRate: 24_000 };
+  assert.equal(trimReferenceWave(shortWave), shortWave);
+
+  // Long clips (> 6s) skip leading silence and cap to 6.0s of active speech.
+  const sr = 24_000;
+  const total = Math.round(12.0 * sr);
+  const longSamples = new Float32Array(total);
+  // First 2.0s silent, followed by 10.0s of speech tone.
+  const speechOffset = Math.round(2.0 * sr);
+  for (let i = speechOffset; i < total; i++) {
+    longSamples[i] = Math.sin((2 * Math.PI * 300 * (i - speechOffset)) / sr) * 0.4;
+  }
+  const trimmed = trimReferenceWave({ samples: longSamples, sampleRate: sr });
+  assert.equal(trimmed.sampleRate, sr);
+  assert.equal(trimmed.samples.length, Math.round(MAX_SYNTHESIS_REF_SECONDS * sr));
+  // Leading 50ms lead-in stays quiet; window right after lead-in contains active speech.
+  assert.ok(Math.abs(trimmed.samples[10] ?? 0) < 0.008);
+  let windowPeak = 0;
+  for (let i = Math.round(0.055 * sr); i < Math.round(0.08 * sr); i++) {
+    windowPeak = Math.max(windowPeak, Math.abs(trimmed.samples[i] ?? 0));
+  }
+  assert.ok(windowPeak > 0.3);
+});
+
+test('PocketTts.warmup() skips uninstalled models, pre-loads installed models, and respects numThreads/numSteps overrides', async (t) => {
+  const root = tempDir(t);
+  let emptyLoads = 0;
+  const uninstalled = new PocketTts(join(root, 'empty-models'), join(root, 'voices-empty'), undefined, {
+    request: async () => assert.fail('warmup() must never trigger unsolicited downloads'),
+    loadTts: async () => {
+      emptyLoads += 1;
+      return {
+        sampleRate: 24_000,
+        async generateAsync() {
+          return { samples: sineWave(0.5, 24_000), sampleRate: 24_000 };
+        },
+      };
+    },
+  });
+  await uninstalled.warmup('fantine');
+  assert.equal(uninstalled.ready, false);
+  assert.equal(emptyLoads, 0);
+
+  // Installed model loads eagerly in warmup(), honors numThreads override, and passes trimmed ref + custom numSteps.
+  const bundledDir = join(root, 'bundled');
+  const voicesDir = join(root, 'voices');
+  writeStubModelFiles(bundledDir);
+  mkdirSync(join(voicesDir, 'presets'), { recursive: true });
+  writeFileSync(join(voicesDir, 'presets', 'alba.wav'), encodeWavPcm16(sineWave(10.0, 24_000, 320, 0.4), 24_000));
+
+  let loadedThreads = 0;
+  let capturedReq: PocketTtsRequest | undefined;
+  const installed = new PocketTts(join(root, 'models'), voicesDir, bundledDir, {
+    numThreads: 3,
+    loadTts: async (cfg) => {
+      loadedThreads = (cfg as { model: { numThreads: number } }).model.numThreads;
+      return {
+        sampleRate: 24_000,
+        async generateAsync(req) {
+          capturedReq = req;
+          return { samples: sineWave(0.5, 24_000), sampleRate: 24_000 };
+        },
+      };
+    },
+  });
+
+  await installed.warmup('alba');
+  assert.equal(installed.ready, true);
+  assert.equal(loadedThreads, 3);
+
+  await installed.speak('Testing quick speech.', { voiceId: 'alba', numSteps: 1 });
+  assert.equal(capturedReq?.generationConfig?.numSteps, 1);
+  assert.equal(
+    capturedReq?.generationConfig?.referenceAudio?.length,
+    Math.round(MAX_SYNTHESIS_REF_SECONDS * 24_000),
   );
 });
