@@ -61,7 +61,7 @@ import { APPROVED_EXTRAS } from '../../../engine/core/contract/avatarMapping.ts'
 import { type AvatarDetail, isUploadSlug } from '../../../engine/core/contract/avatars.ts';
 import type { ModelView, OverlayView } from '../lib/ipc';
 import { desktopCatalog, desktopTuning } from './avatarCatalog';
-import { AvatarAssets } from './avatarAssets';
+import { AvatarAssets, starterFolderMatchesRevision, starterFolderRevision } from './avatarAssets';
 import { HUB_URL, WORKER_URL } from './config';
 import { asksToWatch } from './mind/screenSense';
 import { type PcSendView, sendView } from './pcSendView';
@@ -126,6 +126,10 @@ export interface CompanionDeps {
   see?: (image: string, question: string, account: () => boolean, signal: AbortSignal) => Promise<string>;
   /** Says something unasked in turn with everything else she says (the core's mind/voiceOut.ts). */
   speak?: (note: string, aloud: boolean) => Promise<string | null>;
+  /** Whether `app://stage/index.html` embeds `<script id="builtin-character">` for `ayaka`. Defaults to `true`. */
+  builtInAvailable?: boolean;
+  /** Optional local starter Pro2D folder resolver (`userData/local/starters/<slug>`). */
+  starterFolder?: (slug: string) => string | null;
 }
 
 /** They asked her in chat to look at their screen (handled by pointing them to the 👀 button, never by capturing). */
@@ -155,7 +159,7 @@ export const HISTORY_PAGE = 30;
 export class Companion {
   core: Core | null = null;
   private userId = '';
-  readonly avatars = new AvatarAssets();
+  readonly avatars: AvatarAssets;
   private character: Pick<Character, 'id' | 'name' | 'voice' | 'personality' | 'speakingStyle'> | null = null;
   private model: string | null = null;
   private asset?: ModelView;
@@ -188,6 +192,10 @@ export class Companion {
   private sessionAbort = new AbortController();
 
   constructor(private readonly deps: CompanionDeps) {
+    this.avatars = new AvatarAssets(undefined, {
+      builtInAvailable: deps.builtInAvailable,
+      log: deps.log,
+    });
     this.chat = new TextChat({
       core: () => {
         if (!this.core) throw new WorkerError('unauthorized', 'not signed in');
@@ -353,14 +361,34 @@ export class Companion {
 
   private selectModel(core: Core, slug: string, entry?: AvatarDetail, tuning?: ModelView['tuning']): void {
     const library = this.models!;
+    const starterDir = (!entry || entry.source === 'builtin' || entry.source === 'starter')
+      ? (this.deps.starterFolder?.(slug) ?? null)
+      : null;
+    const useLocalStarter = Boolean(starterDir && starterFolderMatchesRevision(starterDir, entry?.revision));
+    const localRevision = useLocalStarter ? starterFolderRevision(starterDir!) : null;
     const asset = entry ? {
-      format: entry.format, revision: entry.revision, packaged: entry.source === 'uploaded',
-      mappingRevision: entry.mappingRevision, mapping: entry.mapping ?? null, tuning,
+      format: entry.format,
+      revision: useLocalStarter && (!entry.revision || entry.revision === 'bundled') && localRevision
+        ? localRevision
+        : entry.revision,
+      packaged: entry.source === 'uploaded',
+      mappingRevision: entry.mappingRevision,
+      mapping: entry.mapping ?? null,
+      tuning,
+    } : useLocalStarter ? {
+      format: 'pro2d' as const,
+      revision: localRevision ?? `local-starter-${slug}`,
+      packaged: false,
+      mappingRevision: 0,
+      mapping: null,
+      tuning,
     } : undefined;
-    if (this.worn !== slug || this.asset?.revision !== asset?.revision) {
+    if (this.worn !== slug || this.asset?.revision !== asset?.revision || (useLocalStarter && !this.model)) {
       this.model = entry?.source === 'uploaded'
         ? this.avatars.selectUpload(entry, (model, signal) => library.access(model, signal))
-        : this.avatars.select(core.worker, slug, entry);
+        : useLocalStarter
+          ? this.avatars.selectLocalFolder(starterDir!)
+          : this.avatars.select(core.worker, slug, entry);
       this.loaded = [];
     } else if (asset?.mappingRevision !== this.asset?.mappingRevision) {
       this.loaded = [];

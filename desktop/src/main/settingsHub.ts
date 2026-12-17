@@ -80,7 +80,7 @@ import type {
   VoiceOption,
 } from '../lib/settingsModal';
 import { blankDraft, LIMITS, LOCAL_BUDGET, readDraft, renderPersona, shareable, type StudioDraft } from '../lib/studio';
-import { AvatarAssets } from './avatarAssets';
+import { AvatarAssets, starterFolderMatchesRevision, starterFolderRevision } from './avatarAssets';
 import { desktopCatalog, desktopTuning } from './avatarCatalog';
 import { exportCard, MAX_CARD_BYTES, readCard } from './characterCards';
 import type { Connections } from './connections';
@@ -156,6 +156,8 @@ export interface SettingsHubDeps {
   pickCardExport(): Promise<string | null>;
   confirmDeleteModel(name: string, wearers: string[]): Promise<boolean>;
   // Notifications & lifecycle
+  builtInAvailable?: boolean;
+  log?: (text: string) => void;
   push(snapshot: SettingsSnapshot): void;
   close(): void;
 }
@@ -209,7 +211,7 @@ function draftFromLocalRecord(record: LocalCompanion['activeCharacter']): Studio
 }
 
 export class SettingsHub {
-  readonly previewAssets = new AvatarAssets();
+  readonly previewAssets: AvatarAssets;
   private tab: SettingsTab = 'personality';
   private notice = '';
   private error = '';
@@ -236,7 +238,12 @@ export class SettingsHub {
   private closed = false;
   private readonly abort = new AbortController();
 
-  constructor(private readonly deps: SettingsHubDeps) {}
+  constructor(private readonly deps: SettingsHubDeps) {
+    this.previewAssets = new AvatarAssets(undefined, {
+      builtInAvailable: deps.builtInAvailable,
+      log: deps.log,
+    });
+  }
 
   setTab(tab: SettingsTab): void {
     this.tab = tab;
@@ -318,10 +325,31 @@ export class SettingsHub {
     }
     try {
       const cat = await desktopCatalog(core, lib, this.abort.signal);
-      this.accountCatalog = cat.models.map((m) => availableEntry(m, this.formats));
+      // Deduplicate by slug, preferring a real Worker revision over the synthetic 'bundled' placeholder.
+      const deduped = new Map<string, AvatarEntry>();
+      for (const raw of cat.models) {
+        const entry = availableEntry(raw, this.formats);
+        const existing = deduped.get(entry.slug);
+        if (!existing || (existing.revision === 'bundled' && entry.revision !== 'bundled')) {
+          deduped.set(entry.slug, entry);
+        }
+      }
+      this.accountCatalog = [...deduped.values()];
       this.accountImports = cat.imports.filter((f) => this.formats.includes(f));
-    } catch {
-      // Keep previous catalog.
+    } catch (err) {
+      this.deps.log?.(`settingsHub: account catalog refresh failed: ${err instanceof Error ? err.message : String(err)}`);
+      if (this.accountCatalog.length === 0) {
+        this.accountCatalog = STARTER_BODIES.map((body) => availableEntry({
+          slug: body.slug,
+          name: body.name,
+          source: body.builtin ? 'builtin' : 'starter',
+          format: 'pro2d',
+          revision: 'bundled',
+          mappingRevision: 0,
+          size: 0,
+          actions: ['preview', 'apply'],
+        }, this.formats));
+      }
     }
   }
 
@@ -797,9 +825,13 @@ export class SettingsHub {
 
   /** Called when background starter caching completes for a slug; upgrades active fallback preview live. */
   async onStarterCached(slug: string): Promise<void> {
-    if (this.closed || this.deps.getMode() !== 'local') return;
+    if (this.closed) return;
     if (this.preview && this.preview.model.slug === slug && this.preview.url === null) {
-      await this.selectLocalPreview(slug).catch(() => undefined);
+      if (this.deps.getMode() === 'local') {
+        await this.selectLocalPreview(slug).catch(() => undefined);
+      } else {
+        await this.selectAccountPreview(slug).catch(() => undefined);
+      }
       this.emit();
     }
   }
@@ -870,25 +902,39 @@ export class SettingsHub {
   }
 
   private async selectAccountPreview(slug: string): Promise<void> {
+    this.lookNote = '';
     const core = this.deps.accountCore();
     const library = this.deps.accountLibrary();
     if (!core || !library) throw new Error('Sign in to preview HeySimp models.');
-    const entry = this.accountCatalog.find((m) => m.slug === slug);
+    let entry = this.accountCatalog.find((m) => m.slug === slug);
+    if (!entry) {
+      await this.refreshAccountCatalog();
+      entry = this.accountCatalog.find((m) => m.slug === slug);
+    }
     if (!entry) throw new Error('Model not found.');
     const detail: AvatarDetail = entry.source === 'uploaded' ? await library.detail(entry.slug, this.abort.signal) : entry;
     const tuning = await desktopTuning(core, detail, this.abort.signal);
     const model = availableEntry(detail, this.formats);
     const packaged = model.source === 'uploaded';
+    const starterDir = (!packaged && (model.source === 'builtin' || model.source === 'starter'))
+      ? this.deps.localCompanion().starterFolderPath(model.slug)
+      : null;
+    const useLocalStarter = Boolean(starterDir && starterFolderMatchesRevision(starterDir, model.revision));
+    const localRevision = useLocalStarter ? starterFolderRevision(starterDir!) : null;
     const url = packaged
       ? this.previewAssets.selectUpload(model, (m, sig) => library.access(m, sig))
-      : this.previewAssets.select(core.worker, model.slug, model);
+      : useLocalStarter
+        ? this.previewAssets.selectLocalFolder(starterDir!)
+        : this.previewAssets.select(core.worker, model.slug, model);
     this.preview = {
       model,
       url,
       draft: Boolean(this.uploadDraftId),
       asset: {
         format: model.format,
-        revision: model.revision,
+        revision: useLocalStarter && (!model.revision || model.revision === 'bundled') && localRevision
+          ? localRevision
+          : model.revision,
         mappingRevision: model.mappingRevision,
         packaged,
         mapping: detail.mapping ?? null,
@@ -927,12 +973,16 @@ export class SettingsHub {
           return { snapshot: this.buildSnapshot() };
         }
         case 'signInGoogle': {
+          this.preview = null;
+          this.previewAssets.clear();
           await this.deps.signInGoogle();
           await this.refreshAll();
           this.emit();
           return { snapshot: this.buildSnapshot() };
         }
         case 'signInPassword': {
+          this.preview = null;
+          this.previewAssets.clear();
           await this.deps.signInPassword(action.email, action.password);
           await this.refreshAll();
           this.emit();

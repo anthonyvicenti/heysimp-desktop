@@ -283,7 +283,8 @@ export class StageFace {
       // About a character asked for earlier and since replaced: no longer news.
       if (event.url !== undefined && event.url !== this.sentUrl) return;
       if (event.type === 'loaded') {
-        if ((this.formats && event.renderer !== format) ||
+        const rendererOk = event.renderer === format || (this.sentUrl === null && event.renderer === 'placeholder');
+        if ((this.formats && !rendererOk) ||
             (event.rig !== undefined && !isAvatarRig(event.rig)) ||
             (event.mapping !== undefined && !isAvatarMapping(event.mapping))) {
           this.failedLoad('This stage could not verify the selected model.');

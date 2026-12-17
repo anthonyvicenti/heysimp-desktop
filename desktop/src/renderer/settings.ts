@@ -328,6 +328,7 @@ let suggestedPersonality = '';
 const stage = new StageFace();
 let stageFormatsList: AvatarFormat[] = [];
 let stageReady = false;
+let lastLookVisible = false;
 let listedFormats = false;
 let stageLoadId: number | undefined;
 let currentPreviewKey: string | undefined;
@@ -777,6 +778,7 @@ function setNewCharPopoverOpen(open: boolean): void {
 function applySnapshot(next: SettingsSnapshot): void {
   const prevTab = activeTab;
   const prevMode = snap?.mode ?? null;
+  const prevSignedIn = snap?.signIn.signedIn ?? null;
   snap = next;
   activeTab = next.tab;
 
@@ -787,8 +789,14 @@ function applySnapshot(next: SettingsSnapshot): void {
     localAdvDirty = false;
     localSetupDismissed = false;
     autoPreviewedSlug = null;
+    currentPreviewKey = undefined;
+    stageLoadId = undefined;
     stopVoicePreview();
     clearPendingConfirm();
+  } else if (prevSignedIn !== null && prevSignedIn !== next.signIn.signedIn) {
+    autoPreviewedSlug = null;
+    currentPreviewKey = undefined;
+    stageLoadId = undefined;
   }
 
   // Surface transient notices / errors without re-showing dismissed identical messages
@@ -888,18 +896,22 @@ function renderVisiblePanel(s: SettingsSnapshot, tabChanged: boolean): void {
   panelEngine.hidden = gated || activeTab !== 'engine';
 
   const lookVisible = !gated && activeTab === 'look';
-  if (tabChanged) {
+  if (lookVisible !== lastLookVisible) {
+    lastLookVisible = lookVisible;
     if (!lookVisible) {
       idleStage();
       sendToStage({ type: 'active', active: false });
+      currentPreviewKey = undefined;
+      stageLoadId = undefined;
+      stage.set({ wanted: { kind: 'unknown' }, list: null, inView: false });
     } else {
       if (!stageReady) stageLink.start();
       sendToStage({ type: 'zoom', level: s.look.appearance.frame });
       sendToStage({ type: 'active', active: Boolean(s.look.preview) && !document.hidden });
     }
-    if (activeTab !== 'voice') {
-      stopVoicePreview();
-    }
+  }
+  if (tabChanged && activeTab !== 'voice') {
+    stopVoicePreview();
   }
 }
 
@@ -1233,15 +1245,16 @@ function renderLook(s: SettingsSnapshot): void {
   renderModelGroups(look.models, look.wearing, look.preview?.model.slug ?? null);
 
   // Auto-preview currently worn model on first entry into Look tab if preview is empty
-  if (isLookTabVisible() && !look.preview && !look.pickedUpload && look.wearing && autoPreviewedSlug !== look.wearing) {
-    if (look.models.some((m) => m.slug === look.wearing)) {
-      autoPreviewedSlug = look.wearing;
-      queueMicrotask(() => {
-        if (!closed && snap && !snap.look.preview) {
-          void dispatch({ type: 'previewModel', slug: look.wearing }, { quiet: true });
-        }
-      });
-    }
+  const autoTarget = look.models.some((m) => m.slug === look.wearing)
+    ? look.wearing
+    : (look.models[0]?.slug ?? '');
+  if (isLookTabVisible() && !look.preview && !look.pickedUpload && autoTarget && autoPreviewedSlug !== autoTarget) {
+    autoPreviewedSlug = autoTarget;
+    queueMicrotask(() => {
+      if (!closed && snap && !snap.look.preview) {
+        void dispatch({ type: 'previewModel', slug: autoTarget }, { quiet: true });
+      }
+    });
   }
 
   // Sync preview stage (only load when the Look tab is visible so WebGL never initializes at 0x0)
@@ -1331,7 +1344,10 @@ function renderModelGroups(models: readonly LookModelItem[], wearing: string, pr
       }
 
       card.addEventListener('click', () => {
-        if (model.slug !== snap?.look.preview?.model.slug) {
+        const isCurrent = model.slug === snap?.look.preview?.model.slug;
+        const failed = stage.getState().status.phase === 'fallback';
+        if (!isCurrent || failed) {
+          if (failed) currentPreviewKey = undefined;
           void dispatch({ type: 'previewModel', slug: model.slug });
         }
       });
@@ -2456,7 +2472,15 @@ function bindEvents(): void {
   el('test-idle').addEventListener('click', idleStage);
   el('test-blink').addEventListener('click', () => sendToStage({ type: 'blink' }));
   el('test-talk').addEventListener('click', testTalkStage);
-  stageRetryBtn.addEventListener('click', () => stage.retry());
+  stageRetryBtn.addEventListener('click', () => {
+    const slug = snap?.look.preview?.model.slug;
+    currentPreviewKey = undefined;
+    if (slug) {
+      void dispatch({ type: 'previewModel', slug });
+    } else {
+      stage.retry();
+    }
+  });
 
   lookCancelDraftBtn.addEventListener('click', () => void dispatch({ type: 'cancelModelUpload' }));
   lookSaveDraftBtn.addEventListener('click', () => void dispatch({ type: 'saveModel' }));

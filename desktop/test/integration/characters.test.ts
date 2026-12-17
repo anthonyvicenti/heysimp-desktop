@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import { MemoryStore } from '../../../engine/core/testing/memoryStore.ts';
@@ -308,5 +311,54 @@ test('an explicit local selection supersedes a delayed refresh without another c
   await stale;
   assert.equal(view().model, chosen);
   assert.equal(view().characterId, character.id);
+  companion.stop();
+});
+
+test('OverlayFace accepts placeholder renderer for built-in fallback while still rejecting it for real model URLs', () => {
+  const states: Drawing[] = [];
+  const loads: import('../../../engine/lib/stageFace.ts').LoadWord[] = [];
+  const face = new OverlayFace((word) => loads.push(word), (state) => states.push(state), () => assert.fail());
+  face.pageReady(['pro2d', 'vrm']);
+
+  face.select(null);
+  const builtInLoad = loads.at(-1)!;
+  face.said({ type: 'loaded', loadId: builtInLoad.loadId, renderer: 'placeholder', url: null });
+  assert.equal(states.at(-1), 'ready');
+
+  face.select('app://stage/avatar/test/model.json', {
+    format: 'pro2d', revision: 'rev1', packaged: false, mappingRevision: 0, mapping: null,
+  });
+  const realLoad = loads.at(-1)!;
+  face.said({ type: 'loaded', loadId: realLoad.loadId, renderer: 'placeholder', url: realLoad.url });
+  assert.equal(states.at(-1), 'failed');
+});
+
+test('open-source Companion serves cached starter folders directly for Ayaka and falls back to Worker when uncached', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'heysimp-companion-starter-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const ayakaDir = path.join(root, 'ayaka');
+  mkdirSync(path.join(ayakaDir, 'layers'), { recursive: true });
+  writeFileSync(path.join(ayakaDir, 'model.json'), JSON.stringify({ assetHash: '3f9df1017751' }));
+
+  const { store, companion, view, requests } = desk({
+    builtInAvailable: false,
+    starterFolder: (slug) => (slug === 'ayaka' ? ayakaDir : null),
+  });
+  const ayaka = await addPreset(store, 'ayaka');
+  await companion.chooseCharacter(ayaka.id);
+  const localUrl = view().model!;
+  assert.match(localUrl, /^app:\/\/stage\/avatar\/.+\/model\.json$/);
+  const res = await companion.avatars.serve(new Request(localUrl));
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { assetHash: '3f9df1017751' });
+  assert.deepEqual(requests, []);
+
+  // Uncached starter falls back to Worker lookup instead of returning null.
+  const hina = await addPreset(store, 'hina');
+  await companion.chooseCharacter(hina.id);
+  const hinaUrl = view().model!;
+  assert.match(hinaUrl, /^app:\/\/stage\/avatar\/.+\/model\.json$/);
+  await companion.avatars.serve(new Request(hinaUrl));
+  assert.deepEqual(requests, ['/v1/pro2d/avatars/hina/versions']);
   companion.stop();
 });

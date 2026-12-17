@@ -1064,7 +1064,9 @@ export class PocketTts {
         text: cleaned,
         sid: 0,
         speed,
-        enableExternalBuffer: true,
+        // Electron's V8 sandbox forbids external C++ ArrayBuffers (`TTS settlement failed`);
+        // copy into a V8-owned ArrayBuffer instead.
+        enableExternalBuffer: false,
         generationConfig: {
           referenceAudio: reference.wave.samples,
           referenceSampleRate: reference.wave.sampleRate,

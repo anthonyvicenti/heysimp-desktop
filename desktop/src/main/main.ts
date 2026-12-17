@@ -11,7 +11,7 @@
  * All windows stay zero-network under strict CSP; credentials, network calls,
  * speech models, and local LLM processes live strictly in this main process.
  */
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -81,6 +81,16 @@ const ROOT = path.resolve(__dirname, '..', '..', '..');
 const APP_DIR = path.join(ROOT, 'app');
 const RENDERER_DIR = path.join(ROOT, 'dist', 'renderer');
 const PRELOAD_DIR = path.join(ROOT, 'dist', 'src', 'preload');
+
+function hasEmbeddedBuiltInCharacter(): boolean {
+  try {
+    return readFileSync(path.join(APP_DIR, 'stage', 'index.html'), 'utf8').includes('id="builtin-character"');
+  } catch {
+    return false;
+  }
+}
+
+const HAS_BUILTIN_CHARACTER = hasEmbeddedBuiltInCharacter();
 
 const TYPE_SHORTCUT = 'CommandOrControl+Shift+Space';
 const LIVE_SHORTCUT = 'CommandOrControl+Shift+V';
@@ -1165,6 +1175,8 @@ async function startHeySimpSession(userId: string, userName: string, email: stri
     log: (text) => log(text),
     see: async (image, question, acct, signal) => (await mind!.look(Buffer.from(image, 'base64'), question, acct, signal)).text,
     speak: (note, aloud) => mind!.speak('report', note, aloud),
+    builtInAvailable: HAS_BUILTIN_CHARACTER,
+    starterFolder: (slug) => localCompanion?.starterFolderPath(slug) ?? null,
   });
   listenAudio = new ListenAudioRouter({
     appSound: new AppSound((samples) => mind?.call.hearThem(samples)),
@@ -1293,6 +1305,7 @@ async function startHeySimpSession(userId: string, userName: string, email: stri
   let activeUserId = userId;
   unsubscribeAccount = account.onChange((signedIn, newSignIn) => {
     const nextUserId = signedIn?.user.id ?? '';
+    if (signedIn && activeUserId === nextUserId && companion?.signedIn) return;
     if (signedIn && activeUserId === nextUserId && !newSignIn) return;
     if (!signedIn || activeUserId !== nextUserId || newSignIn) {
       void stopListening();
@@ -1308,8 +1321,9 @@ async function startHeySimpSession(userId: string, userName: string, email: stri
     activeUserId = nextUserId;
     if (signedIn && appMode === 'heysimp') {
       changeProfile(signedIn.user.id);
-      void startCompanionSession(signedIn.user.id).then(() => {
+      void startCompanionSession(signedIn.user.id).then(async () => {
         pushStatus();
+        await settingsHub?.refreshAll().catch(() => undefined);
         pushSettingsSnapshot();
       });
     } else {
@@ -1320,6 +1334,7 @@ async function startHeySimpSession(userId: string, userName: string, email: stri
   });
 
   await startCompanionSession(userId);
+  await settingsHub?.refreshAll().catch(() => undefined);
   pushStatus();
   pushActiveView();
   pushSettingsSnapshot();
@@ -1531,6 +1546,8 @@ function openSettings(tab?: SettingsTab): void {
       });
       return result.response === 1;
     },
+    builtInAvailable: HAS_BUILTIN_CHARACTER,
+    log,
     push: (snapshot) => {
       if (!win.isDestroyed()) win.webContents.send('settings:snapshot', snapshot);
     },
@@ -1920,6 +1937,9 @@ async function start(): Promise<void> {
     onCached: (slug) => {
       if (localCompanion?.activeCharacter.avatar === slug) {
         localCompanion.refreshModel();
+      }
+      if (appMode === 'heysimp' && companion?.signedIn) {
+        void companion.refreshModel();
       }
       void settingsHub?.onStarterCached(slug);
       pushSettingsSnapshot();

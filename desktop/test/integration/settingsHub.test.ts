@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+
+import { MemoryStore } from '../../../engine/core/testing/memoryStore.ts';
+import { addPreset, AvatarLibrary, type Core, WorkerError } from '../../shared/index.ts';
 
 import type { Appearance } from '../../src/lib/appearance';
 import { classifyHardware } from '../../src/lib/hardware';
@@ -262,4 +265,126 @@ test('SettingsHub adapts local voice list and previews to the active voice provi
   assert.equal(compat.snapshot.voice.provider, 'compatible');
   assert.equal(compat.snapshot.voice.voices.length, 1);
   assert.equal(compat.snapshot.voice.voices[0]?.id, 'af_heart');
+});
+
+test('SettingsHub in HeySimp mode loads Ayaka and starters from cached folders or Worker when no built-in character is embedded', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'heysimp-settingshub-cloud-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const startersRoot = path.join(root, 'local', 'starters');
+  for (const [slug, hash] of [['ayaka', '3f9df1017751'], ['hina', 'eb03f3656c0f']] as const) {
+    const dir = path.join(startersRoot, slug);
+    mkdirSync(path.join(dir, 'layers'), { recursive: true });
+    writeFileSync(path.join(dir, 'model.json'), JSON.stringify({ assetHash: hash }));
+  }
+
+  const store = new MemoryStore();
+  const ayakaRow = await addPreset(store, 'ayaka');
+  const core = {
+    store,
+    worker: {
+      listVoices: async () => [],
+      spending: async () => null,
+      pro2d: async (_method: string, reqPath: string) => {
+        if (reqPath === '/v1/pro2d/jobs') return { jobs: [] };
+        if (reqPath === '/v1/pro2d/avatars') {
+          return {
+            avatars: [
+              { slug: 'ayaka', name: 'Ayaka', asset_hash: '3f9df1017751', model_path: '/v1/pro2d/bundles/ayaka/3f9df1017751/model.json', owned: false },
+              { slug: 'hina', name: 'Hina', asset_hash: 'eb03f3656c0f', model_path: '/v1/pro2d/bundles/hina/eb03f3656c0f/model.json', owned: false },
+              { slug: 'rin', name: 'Rin', asset_hash: '3ce36714d2c9', model_path: '/v1/pro2d/bundles/rin/3ce36714d2c9/model.json', owned: false },
+            ],
+          };
+        }
+        if (reqPath.endsWith('/tuning')) return { emotions: {}, body: {} };
+        return null;
+      },
+      avatars: {
+        // Simulate /v1/avatars returning an upstream error; desktopCatalog should fall back to /v1/pro2d/avatars.
+        catalog: async () => { throw new WorkerError('upstream', 'Unreadable avatar response'); },
+      },
+    },
+  } as unknown as Core;
+  const library = new AvatarLibrary(core.worker);
+  const local = new LocalCompanion({ folder: path.join(root, 'local'), replyStream: async () => 'Hi!' });
+  const pocket = new PocketTts(path.join(root, 'models'), path.join(root, 'voices'));
+  const llm = new LocalLlm(path.join(root, 'models'));
+  const speech = { speak: async () => '', transcribe: async () => '', prepare: async () => undefined, close: () => undefined, voices: async () => [] };
+  const welcome = new Welcome({ folder: path.join(root, 'local'), speech, push: () => undefined, copy: () => true, connect: async () => undefined, back: () => undefined, modules: () => undefined });
+  const vault = { available: () => true, seal: (p: string) => Buffer.from(p), open: (b: Buffer) => b.toString() };
+  const connections = new Connections(root, 'user-1', vault, {
+    speech, pocket, copy: () => true, notice: () => undefined, modules: () => undefined,
+    welcome: () => welcome, character: () => 'Ayaka', canChange: () => true,
+  });
+
+  const hub = new SettingsHub({
+    getMode: () => 'heysimp',
+    isFirstRun: () => false,
+    setMode: async () => undefined,
+    getSignIn: () => ({ signedIn: true, email: 'u@example.com', busy: false, note: '' }),
+    signInGoogle: async () => undefined,
+    signInPassword: async () => undefined,
+    signInCancel: () => undefined,
+    signOut: async () => undefined,
+    getAppearance: () => ({ frame: 'full', size: 100 }),
+    setAppearance: () => undefined,
+    getVoiceEnabled: () => true,
+    setVoiceEnabled: () => undefined,
+    accountCore: () => core,
+    accountLibrary: () => library,
+    accountCharacterId: () => ayakaRow.id,
+    accountChooseCharacter: async () => undefined,
+    accountEditedCharacter: () => undefined,
+    accountRefreshModel: async () => undefined,
+    accountCleanup: () => null,
+    localCompanion: () => local,
+    pocketTts: () => pocket,
+    localLlm: () => llm,
+    probeHardware: async () => classifyHardware({
+      platform: 'win32', arch: 'x64', cpuModel: 'CPU', cpuCores: 8, ramGb: 16, gpuName: 'RTX', vramGb: 8, freeDiskGb: 100,
+    }),
+    getLocalLlmConfig: () => ({ backend: 'llama_server', tier: 'moderate_gpu', model: '', ollamaUrl: 'http://127.0.0.1:11434', gameFriendlySleep: true }),
+    saveLocalLlmConfig: () => undefined,
+    connections: () => connections,
+    systemVoices: async () => [],
+    modules: () => null,
+    pickModelFile: async () => null,
+    pickPhotoFile: async () => null,
+    pickAudioFile: async () => null,
+    pickCardFile: async () => null,
+    pickCardExport: async () => null,
+    confirmDeleteModel: async () => true,
+    builtInAvailable: false,
+    push: () => undefined,
+    close: () => undefined,
+  });
+  t.after(() => {
+    hub.close();
+    library.dispose();
+    connections.close(true);
+    welcome.close();
+    local.close();
+    llm.close();
+    pocket.close();
+  });
+
+  const snap = await hub.act({ type: 'listModels', formats: ['pro2d', 'vrm'] });
+  // Deduplicated Ayaka + Hina + Rin (no duplicate 'ayaka' entry).
+  assert.deepEqual(snap.snapshot.look.models.map((m) => m.slug), ['ayaka', 'hina', 'rin']);
+  // Ayaka loads from the cached starter folder (real model URL, never null!).
+  assert.ok(snap.snapshot.look.preview?.url?.endsWith('/model.json'));
+  const ayakaRes = await hub.previewAssets.serve(new Request(snap.snapshot.look.preview!.url!));
+  assert.equal(ayakaRes.status, 200);
+  assert.deepEqual(await ayakaRes.json(), { assetHash: '3f9df1017751' });
+
+  // Hina loads from the cached starter folder too.
+  const hinaSnap = await hub.act({ type: 'previewModel', slug: 'hina' });
+  assert.ok(hinaSnap.snapshot.look.preview?.url?.endsWith('/model.json'));
+  const hinaRes = await hub.previewAssets.serve(new Request(hinaSnap.snapshot.look.preview!.url!));
+  assert.equal(hinaRes.status, 200);
+  assert.deepEqual(await hinaRes.json(), { assetHash: 'eb03f3656c0f' });
+
+  // Uncached Rin gets a Worker bundle URL cleanly.
+  const rinSnap = await hub.act({ type: 'previewModel', slug: 'rin' });
+  assert.ok(rinSnap.snapshot.look.preview?.url?.endsWith('/model.json'));
 });

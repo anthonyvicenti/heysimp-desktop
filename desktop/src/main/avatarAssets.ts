@@ -6,6 +6,7 @@
  * headers supplied by the page go to the network.
  */
 import { randomUUID } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -123,18 +124,62 @@ async function readLocalBoundedFile(filePath: string, signal: AbortSignal): Prom
   }
 }
 
+export interface AvatarAssetsOptions {
+  /** Whether `app://stage/index.html` embeds `<script id="builtin-character">` for `ayaka`. Defaults to `true`. */
+  builtInAvailable?: boolean;
+  /** Optional main-process logger for diagnosing bundle/file failures (never logs tokens). */
+  log?: (text: string) => void;
+}
+
+const starterHashCache = new Map<string, { mtimeMs: number; size: number; assetHash: string | null }>();
+
+/** Reads and caches the `assetHash` of an extracted local starter folder (`<dir>/model.json`). */
+export function starterFolderRevision(dirPath: string): string | null {
+  try {
+    const manifestPath = path.join(dirPath, 'model.json');
+    const info = statSync(manifestPath);
+    if (!info.isFile()) return null;
+    const cached = starterHashCache.get(dirPath);
+    if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+      return cached.assetHash;
+    }
+    const raw = readFileSync(manifestPath, 'utf8');
+    const parsed = JSON.parse(raw) as { assetHash?: unknown } | null;
+    const assetHash = typeof parsed?.assetHash === 'string' && parsed.assetHash.trim() ? parsed.assetHash.trim() : null;
+    starterHashCache.set(dirPath, { mtimeMs: info.mtimeMs, size: info.size, assetHash });
+    return assetHash;
+  } catch {
+    return null;
+  }
+}
+
+/** True when a cached starter folder can satisfy `expectedRevision` (missing/`bundled` or exact `assetHash` match). */
+export function starterFolderMatchesRevision(dirPath: string, expectedRevision?: string): boolean {
+  if (!expectedRevision || expectedRevision === 'bundled') return true;
+  const cachedHash = starterFolderRevision(dirPath);
+  return cachedHash !== null && cachedHash === expectedRevision;
+}
+
 export class AvatarAssets {
   private upload: PrivateAsset | null = null;
   private active: Selection | null = null;
   private localPackage: LocalPackageAsset | null = null;
   private localFolder: LocalFolderAsset | null = null;
+  private readonly builtInAvailable: boolean;
+  private readonly log?: (text: string) => void;
 
-  constructor(private readonly fetchFile: (url: string, init: RequestInit) => Promise<Response> = fetch) {}
+  constructor(
+    private readonly fetchFile: (url: string, init: RequestInit) => Promise<Response> = fetch,
+    options: AvatarAssetsOptions = {},
+  ) {
+    this.builtInAvailable = options.builtInAvailable ?? true;
+    this.log = options.log;
+  }
 
-  /** Null asks the stage for its built-in drawing. Every other choice gets its own address. */
+  /** Null asks the stage for its built-in drawing (when embedded). Every other choice gets its own address. */
   select(worker: Pro2dSender, slug: string, entry?: AvatarEntry): string | null {
     this.clear();
-    if (slug === DEFAULT_AVATAR) return null;
+    if (slug === DEFAULT_AVATAR && this.builtInAvailable) return null;
     // An unavailable private model must never be looked up as a public builder bundle.
     // Older public models may predate the reserved upload prefix. Only
     // an explicit builder entry in the catalog identifies those.
@@ -146,10 +191,10 @@ export class AvatarAssets {
     return local + 'model.json';
   }
 
-  /** Serve a public starter bundle via unauthenticated GETs (null for built-in Ayaka). */
+  /** Serve a public starter bundle via unauthenticated GETs (null for built-in Ayaka when embedded). */
   selectPublicStarter(slug: string): string | null {
     this.clear();
-    if (slug === DEFAULT_AVATAR) return null;
+    if (slug === DEFAULT_AVATAR && this.builtInAvailable) return null;
     if (!AVATAR_PATTERN.test(slug) || isUploadSlug(slug)) {
       return STAGE_ORIGIN + '/avatar/' + randomUUID() + '/missing';
     }
@@ -237,7 +282,12 @@ export class AvatarAssets {
           'Cache-Control': 'private, no-store',
           'X-Content-Type-Options': 'nosniff',
         } });
-      } catch { return missing(); }
+      } catch (err) {
+        if (!upload.stop.signal.aborted) {
+          this.log?.(`avatarAssets: private package fetch failed for ${upload.model.slug}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return missing();
+      }
     }
 
     const pkg = this.localPackage;
@@ -252,7 +302,12 @@ export class AvatarAssets {
           'Cache-Control': 'private, no-store',
           'X-Content-Type-Options': 'nosniff',
         } });
-      } catch { return missing(); }
+      } catch (err) {
+        if (!pkg.stop.signal.aborted) {
+          this.log?.(`avatarAssets: local package read failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return missing();
+      }
     }
 
     const localFolder = this.localFolder;
@@ -286,7 +341,12 @@ export class AvatarAssets {
           'Cache-Control': 'private, no-store',
           'X-Content-Type-Options': 'nosniff',
         } });
-      } catch { return missing(); }
+      } catch (err) {
+        if (!localFolder.stop.signal.aborted) {
+          this.log?.(`avatarAssets: local folder read failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return missing();
+      }
     }
 
     const active = this.active;
@@ -300,26 +360,41 @@ export class AvatarAssets {
         !part || part.startsWith('.') || /[\/\\\u0000-\u001f\u007f]/.test(part))) return missing();
       const model = file === 'model.json';
       const last = parts.at(-1) ?? '';
-      const image = parts[0] === 'layers' ? /\.(png|webp)$/i.exec(last) : null;
+      const image = parts[0] === 'layers' ? /\.(png|webp|jpe?g)$/i.exec(last) : null;
       if (!model && !image) return missing();
       // Every retry of the model gets a fresh lookup. All its textures use
       // the same version without another lookup per layer.
       if (model) active.folder = await bundleFolder(active);
-      if (!active.folder || active !== this.active) return missing();
+      if (!active.folder || active !== this.active) {
+        if (model && !active.stop.signal.aborted && active === this.active) {
+          this.log?.(`avatarAssets: no valid bundle version for ${active.slug}`);
+        }
+        return missing();
+      }
       const signal = AbortSignal.any([active.stop.signal, request.signal, AbortSignal.timeout(PRO2D_TIMEOUT_MS)]);
       const response = await this.fetchFile(active.folder + file, { signal, redirect: 'error', credentials: 'omit' });
       const ext = image?.[1]?.toLowerCase();
-      const type = ext ? 'image/' + ext : 'application/json';
-      if (!response.ok || response.headers.get('Content-Type')?.split(';')[0] !== type) {
+      const type = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext ? 'image/' + ext : 'application/json';
+      const upstreamType = response.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase();
+      if (!response.ok || upstreamType !== type) {
+        this.log?.(`avatarAssets: rejected ${active.slug}/${file} (status=${response.status}, type=${upstreamType ?? 'none'}, expected=${type})`);
         await response.body?.cancel();
         return missing();
       }
-      const bytes = await response.arrayBuffer();
+      const bytes = new Uint8Array(await response.arrayBuffer());
       if (signal.aborted || active !== this.active) return missing();
       return new Response(bytes, {
-        headers: { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
+        headers: {
+          'Content-Type': type,
+          'Content-Length': String(bytes.byteLength),
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
       });
-    } catch {
+    } catch (err) {
+      if (!active.stop.signal.aborted) {
+        this.log?.(`avatarAssets: failed serving ${active.slug}: ${err instanceof Error ? err.message : String(err)}`);
+      }
       return missing();
     }
   }

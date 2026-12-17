@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { AvatarAssets } from '../../src/main/avatarAssets';
+import { AvatarAssets, starterFolderMatchesRevision, starterFolderRevision } from '../../src/main/avatarAssets';
 import { WORKER_URL } from '../../src/main/config';
 import type { AvatarEntry } from '../../../engine/core/contract/avatars.ts';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 const folder = '/v1/pro2d/bundles/tohru/abc123/';
 const tohru = { slug: 'tohru', asset_hash: 'abc123', model_path: folder + 'model.json' };
@@ -192,4 +195,41 @@ test('a public model that predates the reserved prefix needs an explicit builder
   assert.equal((await asset.serve(new Request(unavailable))).status, 404);
   const listed = asset.select(historical, slug, { ...upload, format: 'pro2d', source: 'starter' })!;
   assert.equal((await asset.serve(new Request(listed))).status, 200);
+});
+
+test('open-source builds without an embedded built-in character serve ayaka from the Worker and accept JPEG + normalized MIME types', async () => {
+  const ayakaBundle = { slug: 'ayaka', asset_hash: '3f9df1017751', model_path: '/v1/pro2d/bundles/ayaka/3f9df1017751/model.json' };
+  const assets = new AvatarAssets(async (url) => {
+    if (url.endsWith('.json')) {
+      return new Response(JSON.stringify({ assetHash: '3f9df1017751' }), {
+        headers: { 'Content-Type': 'Application/JSON ; charset=utf-8' },
+      });
+    }
+    if (url.endsWith('.jpg')) {
+      return new Response(Uint8Array.of(9, 8), { headers: { 'Content-Type': 'image/jpeg' } });
+    }
+    return new Response('missing', { status: 404 });
+  }, { builtInAvailable: false });
+
+  const modelUrl = assets.select({ pro2d: async () => ayakaBundle }, 'ayaka');
+  assert.ok(modelUrl && modelUrl.endsWith('/model.json'));
+  const modelRes = await assets.serve(new Request(modelUrl!));
+  assert.equal(modelRes.status, 200);
+  assert.deepEqual(await modelRes.json(), { assetHash: '3f9df1017751' });
+
+  const jpgRes = await assets.serve(new Request(new URL('layers/Face.jpg?v=3f9df1017751', modelUrl!)));
+  assert.equal(jpgRes.status, 200);
+  assert.equal(jpgRes.headers.get('Content-Type'), 'image/jpeg');
+  assert.deepEqual(new Uint8Array(await jpgRes.arrayBuffer()), Uint8Array.of(9, 8));
+});
+
+test('starterFolderRevision and starterFolderMatchesRevision match cached assetHash cleanly', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'heysimp-starter-rev-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(path.join(dir, 'model.json'), JSON.stringify({ assetHash: 'eb03f3656c0f' }));
+  assert.equal(starterFolderRevision(dir), 'eb03f3656c0f');
+  assert.equal(starterFolderMatchesRevision(dir, undefined), true);
+  assert.equal(starterFolderMatchesRevision(dir, 'bundled'), true);
+  assert.equal(starterFolderMatchesRevision(dir, 'eb03f3656c0f'), true);
+  assert.equal(starterFolderMatchesRevision(dir, 'olderhash'), false);
 });

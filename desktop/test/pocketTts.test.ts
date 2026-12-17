@@ -603,6 +603,7 @@ test('PocketTts.speak() queues serially, passes reference audio into generationC
   const req2 = requests[1];
   const req3 = requests[2];
   assert.ok(req1 && req2 && req3);
+  assert.equal(req1.enableExternalBuffer, false);
   assert.equal(req1.generationConfig?.referenceSampleRate, 24_000);
   assert.equal(req1.generationConfig?.referenceAudio?.length, albaSamples.length);
   assert.equal(req1.generationConfig?.speed, 1.1);

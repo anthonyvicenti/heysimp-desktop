@@ -9,7 +9,7 @@ export async function desktopCatalog(core: Core, library: AvatarLibrary, signal?
   try {
     return await withTimeout((s) => library.refresh(s), PRO2D_TIMEOUT_MS, signal);
   } catch (error) {
-    if (!(error instanceof WorkerError && error.kind === 'not_found')) throw error;
+    if (!(error instanceof WorkerError && (error.kind === 'not_found' || error.kind === 'upstream'))) throw error;
     const response = await sendPro2d(core.worker, pro2dRequests.listAvatars(), signal);
     const bundles = parsePro2dAvatarList(response);
     if (!bundles) throw error;
