@@ -89,6 +89,8 @@ const voicesPrivacy = element<HTMLParagraphElement>('voices-privacy');
 const voicesStop = element<HTMLButtonElement>('voices-stop');
 const voicesClose = element<HTMLButtonElement>('voices-close');
 const historyEl = element<HTMLDivElement>('history');
+const historyClose = element<HTMLButtonElement>('history-close');
+const historyToggle = element<HTMLButtonElement>('history-toggle');
 const historyList = element<HTMLOListElement>('history-list');
 const historyOlder = element<HTMLButtonElement>('history-older');
 const historyEmpty = element<HTMLParagraphElement>('history-empty');
@@ -419,7 +421,6 @@ function showView(view: OverlayView): void {
     captions.clear();
     input.value = '';
     setHistoryOpen(false);
-    if (characterId && !talkBar.hidden) setHistoryOpen(true);
   }
   picker.hidden = !signedIn;
   picker.disabled = switching || openingPicker;
@@ -430,6 +431,7 @@ function showView(view: OverlayView): void {
     picker.setAttribute('aria-label', picker.title);
   }
   sendButton.disabled = !characterId || busy;
+  historyToggle.disabled = !signedIn || !characterId;
   face.select(signedIn && !characterId ? undefined : view.model, view.asset);
   if (!busy) captions.clear('writing');
   refreshPose();
@@ -549,10 +551,15 @@ function readHistory(raw: unknown): HistoryLine[] | null {
 }
 
 function setHistoryOpen(open: boolean): void {
-  if (historyOpen === open) return;
-  historyOpen = open;
+  const next = open && signedIn && !!characterId;
+  historyToggle.setAttribute('aria-expanded', String(next));
+  const toggleLabel = next ? 'Hide chat history' : 'Show chat history';
+  historyToggle.title = toggleLabel;
+  historyToggle.setAttribute('aria-label', toggleLabel);
+  if (historyOpen === next) return;
+  historyOpen = next;
   historyGeneration += 1;
-  historyEl.hidden = !open;
+  historyEl.hidden = !next;
   window.clearInterval(historyTimer);
   window.clearTimeout(historySoon);
   historyLines = [];
@@ -562,7 +569,8 @@ function setHistoryOpen(open: boolean): void {
   historyList.replaceChildren();
   historyOlder.hidden = true;
   historyEmpty.hidden = true;
-  if (!open) return;
+  hotChanged();
+  if (!next) return;
   historyEmpty.textContent = 'Loading…';
   historyEmpty.hidden = false;
   void refreshHistory(true);
@@ -653,6 +661,11 @@ function drawHistory(scroll: 'bottom' | 'keep' | 'older'): void {
   else if (scroll === 'older') historyEl.scrollTop = historyEl.scrollHeight - fromBottom;
 }
 
+historyToggle.addEventListener('click', () => {
+  if (!signedIn || !characterId) return;
+  setHistoryOpen(!historyOpen);
+});
+historyClose.addEventListener('click', () => setHistoryOpen(false));
 historyOlder.addEventListener('click', () => void loadOlderHistory());
 historyEl.addEventListener('scroll', () => {
   if (historyEl.scrollTop < 30) void loadOlderHistory();
@@ -840,6 +853,7 @@ desk.onEvent((event) => {
       watchesHover = event.watchesHover;
       dockMute.textContent = event.voice ? '🔊' : '🔇';
       input.placeholder = signedIn ? 'Say something…' : 'Sign in first';
+      historyToggle.disabled = !signedIn || !characterId;
       if (!signedIn) {
         captions.clear();
         setHistoryOpen(false);
@@ -852,11 +866,13 @@ desk.onEvent((event) => {
       showLive(event);
       break;
     case 'writing':
-      if (!voiceId && voiceQueue.length === 0) captions.show('writing', event.text);
+      // Keep captions cleanly line-by-line when each spoken/cued line arrives
+      // instead of flashing the full streamed reply text first.
+      if (!event.text) captions.clear('writing');
       break;
     case 'said':
       said(event);
-      refreshHistorySoon();
+      refreshHistorySoon(400);
       break;
     case 'play':
       window.clearTimeout(voiceGuard);
@@ -915,9 +931,12 @@ desk.onEvent((event) => {
       break;
     case 'talk':
       talkBar.hidden = !event.open;
-      if (!event.open) captions.clear('text');
+      if (!event.open) {
+        captions.clear('text');
+        setHistoryOpen(false);
+      }
       sendButton.disabled = !characterId || busy;
-      setHistoryOpen(event.open && signedIn && !!characterId);
+      historyToggle.disabled = !signedIn || !characterId;
       if (event.open) input.focus();
       break;
     case 'visible':

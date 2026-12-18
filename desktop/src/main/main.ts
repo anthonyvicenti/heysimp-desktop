@@ -43,7 +43,7 @@ import {
 import { isOwnPage, OVERLAY_ORIGIN, pageFor, SCHEME } from '../lib/appPages';
 import { overlayBounds } from '../lib/appearance';
 import { centerWindowBounds, cleanRects, draggedTo, type Point, pointInRects, type Rect } from '../lib/geometry';
-import { DEFAULT_LOCAL_LLM_BACKEND, type HardwareTierId, type LocalLlmBackend, tierSpec } from '../lib/hardware';
+import { DEFAULT_LOCAL_LLM_BACKEND, findModelOptionByGguf, type HardwareTierId, type LocalLlmBackend, tierSpec } from '../lib/hardware';
 import { type ModuleOverlayCommand, type ModuleOverlayView, type OverlayEvent } from '../lib/ipc';
 import type { AppMode, ModulesState, SettingsAction, SettingsTab, SignInState } from '../lib/settingsModal';
 import { Account, type Sealer, SignInProblem } from './account';
@@ -803,6 +803,30 @@ async function triggerLookOnce(): Promise<void> {
     notice('Set up a vision-capable model (like Gemma 4 E4B or Qwen3.5 4B) in Settings → AI Engine to look at your screen locally.');
     return;
   }
+  if (!isOllama) {
+    const modelOpt = findModelOptionByGguf(llamaModel);
+    if (modelOpt && !modelOpt.supportsVision) {
+      notice(`${modelOpt.name} is text-only. Switch to Gemma 4 E2B/E4B or Qwen3.5 4B in Settings → AI Engine to read images.`);
+      return;
+    }
+    if (modelOpt?.mmprojFilename && modelOpt.mmprojUrl && !localLlm.installedMmprojFor(llamaModel)) {
+      notice(`👀 Downloading vision add-on for ${modelOpt.name} (one-time)…`);
+      let lastPct = 0;
+      try {
+        await localLlm.downloadMmproj(modelOpt, (frac) => {
+          const pct = Math.round(frac * 100);
+          if (pct >= lastPct + 20 || pct === 100) {
+            lastPct = pct;
+            notice(`👀 Downloading vision add-on for ${modelOpt.name} (${pct}%)…`);
+          }
+        });
+      } catch (err) {
+        log('localLlm: mmproj download failed', err);
+        notice(`Couldn't download vision support for ${modelOpt.name}. Check your internet connection and try again.`);
+        return;
+      }
+    }
+  }
   notice('👀 Looking at your screen…');
   const image = await captureScreen().catch(() => null);
   if (!image) {
@@ -826,7 +850,8 @@ async function triggerLookOnce(): Promise<void> {
       reply = await localLlm.chatStreamLlamaServer(visionMessages);
     }
     await localCompanion.speakFocusReply(reply, 'curious', { aloud: settings.voice });
-  } catch {
+  } catch (err) {
+    log('localLlm: vision look failed', err);
     notice('Your current local model could not read images. Try Gemma 4 E2B/E4B or Qwen3.5 4B in Settings → AI Engine.');
   }
 }

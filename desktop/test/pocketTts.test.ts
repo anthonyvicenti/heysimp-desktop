@@ -789,15 +789,18 @@ test('optimalPocketThreads scales cleanly within [2, 4] and trimReferenceWave ca
   assert.equal(optimalPocketThreads(8), 4);
   assert.equal(optimalPocketThreads(32), 4);
 
+  assert.equal(DEFAULT_POCKET_NUM_STEPS, 5);
+  assert.equal(MAX_SYNTHESIS_REF_SECONDS, 10.0);
+
   // Short clips are returned unchanged.
   const shortWave = { samples: sineWave(3.0, 24_000), sampleRate: 24_000 };
   assert.equal(trimReferenceWave(shortWave), shortWave);
 
-  // Long clips (> 6s) skip leading silence and cap to 6.0s of active speech.
+  // Long clips (> 10s) skip leading silence, cap to 10.0s of active speech, and fade cleanly to 0.
   const sr = 24_000;
-  const total = Math.round(12.0 * sr);
+  const total = Math.round(14.0 * sr);
   const longSamples = new Float32Array(total);
-  // First 2.0s silent, followed by 10.0s of speech tone.
+  // First 2.0s silent, followed by 12.0s of speech tone.
   const speechOffset = Math.round(2.0 * sr);
   for (let i = speechOffset; i < total; i++) {
     longSamples[i] = Math.sin((2 * Math.PI * 300 * (i - speechOffset)) / sr) * 0.4;
@@ -805,8 +808,9 @@ test('optimalPocketThreads scales cleanly within [2, 4] and trimReferenceWave ca
   const trimmed = trimReferenceWave({ samples: longSamples, sampleRate: sr });
   assert.equal(trimmed.sampleRate, sr);
   assert.equal(trimmed.samples.length, Math.round(MAX_SYNTHESIS_REF_SECONDS * sr));
-  // Leading 50ms lead-in stays quiet; window right after lead-in contains active speech.
+  // Leading 50ms lead-in stays quiet; window right after lead-in contains active speech; tail fades to 0.
   assert.ok(Math.abs(trimmed.samples[10] ?? 0) < 0.008);
+  assert.equal(Math.abs(trimmed.samples[trimmed.samples.length - 1] ?? 1), 0);
   let windowPeak = 0;
   for (let i = Math.round(0.055 * sr); i < Math.round(0.08 * sr); i++) {
     windowPeak = Math.max(windowPeak, Math.abs(trimmed.samples[i] ?? 0));
@@ -838,7 +842,7 @@ test('PocketTts.warmup() skips uninstalled models, pre-loads installed models, a
   const voicesDir = join(root, 'voices');
   writeStubModelFiles(bundledDir);
   mkdirSync(join(voicesDir, 'presets'), { recursive: true });
-  writeFileSync(join(voicesDir, 'presets', 'alba.wav'), encodeWavPcm16(sineWave(10.0, 24_000, 320, 0.4), 24_000));
+  writeFileSync(join(voicesDir, 'presets', 'alba.wav'), encodeWavPcm16(sineWave(14.0, 24_000, 320, 0.4), 24_000));
 
   let loadedThreads = 0;
   let capturedReq: PocketTtsRequest | undefined;

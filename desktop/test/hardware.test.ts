@@ -5,6 +5,7 @@ import {
   BACKEND_COMPARISON,
   classifyHardware,
   DEFAULT_LOCAL_LLM_BACKEND,
+  findModelOptionByGguf,
   HARDWARE_TIERS,
   selectLlamaCppAsset,
   splitSpeakableSentences,
@@ -19,6 +20,18 @@ test('hardware catalog exposes all 4 GPU tiers and llama_server default backend 
   assert.equal(DEFAULT_LOCAL_LLM_BACKEND, 'llama_server');
   assert.deepEqual(BACKEND_COMPARISON.map((b) => b.id), ['llama_server', 'ollama']);
   assert.equal(tierSpec('moderate_gpu').primary.supportsVision, true);
+  for (const tier of HARDWARE_TIERS) {
+    for (const opt of [tier.primary, tier.alternative]) {
+      if (opt.supportsVision) {
+        assert.match(opt.mmprojFilename ?? '', /^mmproj-.*\.gguf$/i);
+        assert.match(opt.mmprojUrl ?? '', /^https:\/\/huggingface\.co\/.*mmproj-.*\.gguf$/i);
+      }
+    }
+  }
+  assert.equal(findModelOptionByGguf('gemma-4-e4b-it-Q4_K_M.gguf')?.id, 'gemma4-e4b');
+  assert.equal(findModelOptionByGguf('google_gemma-4-E4B-it-Q4_K_M.gguf')?.id, 'gemma4-e4b');
+  assert.equal(findModelOptionByGguf('Qwen3.5-4B-Q4_K_M.gguf')?.id, 'qwen3.5-4b');
+  assert.equal(findModelOptionByGguf('unknown-model.gguf'), undefined);
 });
 
 test('selectLlamaCppAsset picks matching Windows, macOS, and Linux prebuilt release archives', () => {

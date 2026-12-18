@@ -17,6 +17,10 @@
   <!-- Everything she shows stacks up from just above her head. -->
   <section id="bubbles">
     <div id="history" class="bubble history" data-hot hidden aria-label="Your conversation with her">
+      <div class="history-head">
+        <span>Chat history</span>
+        <button id="history-close" type="button" class="history-x" aria-label="Hide chat history">✕</button>
+      </div>
       <button id="history-older" type="button" class="history-older" hidden>Earlier messages</button>
       <p id="history-empty" class="history-empty" hidden></p>
       <ol id="history-list" class="history-list"></ol>
@@ -103,6 +107,11 @@
 
   <div id="talk-bar" data-hot hidden>
     <form id="talk">
+      <button id="history-toggle" type="button" aria-expanded="false" aria-controls="history" title="Show chat history" aria-label="Show chat history">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 8.5 7 4.5l4 4"/>
+        </svg>
+      </button>
       <input id="say" type="text" maxlength="2000" autocomplete="off" spellcheck="false"
              aria-label="Say something to her" placeholder="Say something…">
       <button id="send" type="submit" aria-label="Send">Send</button>

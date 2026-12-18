@@ -14,6 +14,7 @@ import { gunzipSync, inflateRawSync } from 'node:zlib';
 
 import {
   DEFAULT_LOCAL_LLM_BACKEND,
+  findModelOptionByGguf,
   type HardwareModelOption,
   type LocalLlmBackend,
   type ReleaseAssetRef,
@@ -64,6 +65,7 @@ const MAX_GGUF_BYTES = 24 * 1024 ** 3; // 24 GB safety cap
 const MAX_RUNTIME_ARCHIVE_BYTES = 250 * 1024 ** 2; // 250 MB safety cap
 const MAX_RUNTIME_EXTRACTED_BYTES = 512 * 1024 ** 2; // 512 MB total extracted safety cap
 const SAFE_GGUF_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,160}\.gguf$/;
+const MMPROJ_PREFIX = /^mmproj-/i;
 const SAFE_OLLAMA_MODEL = /^[a-z0-9][a-z0-9._/-]*(?::[a-z0-9][a-z0-9._-]*)?$/i;
 const SAFE_RUNTIME_FILE = /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}$/;
 
@@ -280,6 +282,8 @@ async function hasGgufMagic(file: string): Promise<boolean> {
 export interface LlamaServerArgOptions {
   port: number;
   modelPath: string;
+  /** Optional companion multimodal projector GGUF path (`--mmproj`) for vision models. */
+  mmprojPath?: string;
   ctxSize: number;
   gpuLayers: number;
   /** Disable hidden chain-of-thought reasoning tokens (default: true for fast conversational turns). */
@@ -303,6 +307,7 @@ export function buildLlamaServerArgs(opts: LlamaServerArgOptions): string[] {
     '--host', '127.0.0.1',
     '--port', String(opts.port),
     '--model', opts.modelPath,
+    ...(opts.mmprojPath ? ['--mmproj', opts.mmprojPath] : []),
     '--ctx-size', ctxSize,
     '-ngl', String(gpuLayers),
     '-np', '1',
@@ -346,10 +351,12 @@ export class LocalLlm {
   private serverProcess: ChildProcess | null = null;
   private serverPort = 0;
   private serverModel = '';
+  private serverMmproj = '';
   private serverReady = false;
-  private startingServer: { model: string; promise: Promise<number> } | null = null;
+  private startingServer: { model: string; mmproj: string; promise: Promise<number> } | null = null;
   private idleTimer: NodeJS.Timeout | null = null;
   private installingServer: Promise<string> | null = null;
+  private readonly mmprojDownloads = new Map<string, Promise<string>>();
   private lifetime = new AbortController();
 
   constructor(modelsDir: string, ports: LocalLlmPorts = {}) {
@@ -401,11 +408,20 @@ export class LocalLlm {
     if (!existsSync(this.llmDir)) return [];
     try {
       return readdirSync(this.llmDir)
-        .filter((f) => SAFE_GGUF_NAME.test(f))
+        .filter((f) => SAFE_GGUF_NAME.test(f) && !MMPROJ_PREFIX.test(f))
         .sort();
     } catch {
       return [];
     }
+  }
+
+  /** Returns the on-disk path of the companion vision projector (`mmproj-*.gguf`) for a GGUF model, if installed. */
+  installedMmprojFor(ggufFilename: string): string | null {
+    const option = findModelOptionByGguf(ggufFilename);
+    const mmprojFilename = option?.mmprojFilename;
+    if (!mmprojFilename || !SAFE_GGUF_NAME.test(mmprojFilename)) return null;
+    const candidate = path.join(this.llmDir, mmprojFilename);
+    return existsSync(candidate) ? candidate : null;
   }
 
   status(): LocalLlmStatus {
@@ -753,21 +769,21 @@ export class LocalLlm {
     }
   }
 
-  async downloadGguf(
-    option: HardwareModelOption,
+  private async downloadGgufFile(
+    filename: string,
+    rawUrl: string,
+    label: string,
     progress?: (fraction: number, note: string) => void,
     signal?: AbortSignal,
   ): Promise<string> {
-    if (!SAFE_GGUF_NAME.test(option.ggufFilename)) {
+    if (!SAFE_GGUF_NAME.test(filename)) {
       throw new Error('Invalid GGUF filename.');
     }
-    const downloadUrl = validateModelDownloadUrl(option.ggufUrl);
+    const downloadUrl = validateModelDownloadUrl(rawUrl);
     await mkdir(this.llmDir, { recursive: true, mode: 0o700 });
-    const dest = path.join(this.llmDir, option.ggufFilename);
+    const dest = path.join(this.llmDir, filename);
     if (existsSync(dest) && await hasGgufMagic(dest)) {
-      this.activeModel = option.ggufFilename;
-      this.setState('ready', `${option.name} ready.`, 1);
-      progress?.(1, `${option.name} ready.`);
+      progress?.(1, `${label} ready.`);
       return dest;
     }
 
@@ -782,57 +798,153 @@ export class LocalLlm {
       received = 0;
     }
 
-    this.setState('downloading', `Downloading ${option.name}…`, 0);
-    progress?.(0, `Downloading ${option.name}…`);
+    progress?.(0, `Downloading ${label}…`);
 
+    const headers: Record<string, string> = {};
+    if (received > 0) headers.Range = `bytes=${received}-`;
+    const response = await this.request(downloadUrl, { headers, signal: active, credentials: 'omit' });
+    if (response.status === 200) received = 0;
+    if (!response.body || (response.status !== 200 && response.status !== 206)) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`Could not download ${label} (HTTP ${response.status}).`);
+    }
+    const contentLength = Number(response.headers.get('content-length') ?? 0);
+    const total = response.status === 206 && contentLength > 0 ? received + contentLength : contentLength;
+    if (total > MAX_GGUF_BYTES) {
+      await response.body.cancel().catch(() => undefined);
+      throw new Error('Model file exceeds the maximum allowed size.');
+    }
+
+    const reader = response.body.getReader();
+    const fh = await open(temp, received > 0 ? 'a' : 'w', 0o600);
+    let lastPct = -1;
     try {
-      const headers: Record<string, string> = {};
-      if (received > 0) headers.Range = `bytes=${received}-`;
-      const response = await this.request(downloadUrl, { headers, signal: active, credentials: 'omit' });
-      if (response.status === 200) received = 0;
-      if (!response.body || (response.status !== 200 && response.status !== 206)) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new Error(`Could not download ${option.name} (HTTP ${response.status}).`);
-      }
-      const contentLength = Number(response.headers.get('content-length') ?? 0);
-      const total = response.status === 206 && contentLength > 0 ? received + contentLength : contentLength;
-      if (total > MAX_GGUF_BYTES) {
-        await response.body.cancel().catch(() => undefined);
-        throw new Error('Model file exceeds the maximum allowed size.');
-      }
-
-      const reader = response.body.getReader();
-      const fh = await open(temp, received > 0 ? 'a' : 'w', 0o600);
-      let lastPct = -1;
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          active.throwIfAborted();
-          if (done) break;
-          if (received + value.byteLength > MAX_GGUF_BYTES) throw new Error('Model download exceeded size cap.');
-          await fh.writeFile(value);
-          received += value.byteLength;
-          const frac = total > 0 ? Math.min(0.99, received / total) : 0.5;
-          const pct = Math.round(frac * 100);
-          if (pct !== lastPct) {
-            lastPct = pct;
-            this.setState('downloading', `Downloading ${option.name} (${pct}%)…`, frac);
-            progress?.(frac, `Downloading ${option.name}…`);
-          }
+      for (;;) {
+        const { done, value } = await reader.read();
+        active.throwIfAborted();
+        if (done) break;
+        if (received + value.byteLength > MAX_GGUF_BYTES) throw new Error('Model download exceeded size cap.');
+        await fh.writeFile(value);
+        received += value.byteLength;
+        const frac = total > 0 ? Math.min(0.99, received / total) : 0.5;
+        const pct = Math.round(frac * 100);
+        if (pct !== lastPct) {
+          lastPct = pct;
+          progress?.(frac, `Downloading ${label} (${pct}%)…`);
         }
-      } finally {
-        await fh.close();
-        reader.releaseLock();
       }
+    } finally {
+      await fh.close();
+      reader.releaseLock();
+    }
 
-      if (!await hasGgufMagic(temp)) {
-        await unlink(temp).catch(() => undefined);
-        throw new Error('Downloaded file is not a valid GGUF model.');
+    if (!await hasGgufMagic(temp)) {
+      await unlink(temp).catch(() => undefined);
+      throw new Error('Downloaded file is not a valid GGUF model.');
+    }
+    await rename(temp, dest);
+    progress?.(1, `${label} downloaded.`);
+    return dest;
+  }
+
+  /**
+   * Downloads the companion multimodal projector (`mmproj-*.gguf`) required by
+   * `llama-server` to read images with vision models such as Gemma 4 / Qwen3.5.
+   */
+  async downloadMmproj(
+    option: HardwareModelOption,
+    progress?: (fraction: number, note: string) => void,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    if (!option.mmprojFilename || !option.mmprojUrl) return null;
+    const filename = option.mmprojFilename;
+    const url = option.mmprojUrl;
+    const existing = this.mmprojDownloads.get(filename);
+    if (existing) {
+      if (!signal) return existing;
+      if (signal.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+      return new Promise<string>((resolve, reject) => {
+        const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+        signal.addEventListener('abort', onAbort, { once: true });
+        existing.then(
+          (dest) => {
+            signal.removeEventListener('abort', onAbort);
+            resolve(dest);
+          },
+          (err) => {
+            signal.removeEventListener('abort', onAbort);
+            reject(err);
+          },
+        );
+      });
+    }
+
+    const label = `${option.name} vision`;
+    const run = this.downloadGgufFile(
+      filename,
+      url,
+      label,
+      (frac, note) => {
+        this.setState('downloading', note, frac);
+        progress?.(frac, note);
+      },
+      signal,
+    ).finally(() => {
+      if (this.mmprojDownloads.get(filename) === run) {
+        this.mmprojDownloads.delete(filename);
       }
-      await rename(temp, dest);
+    });
+    this.mmprojDownloads.set(filename, run);
+    try {
+      const dest = await run;
+      this.setState('ready', `${option.name} vision ready.`, 1);
+      return dest;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Vision add-on download failed.';
+      this.setState('error', msg, 0);
+      throw error;
+    }
+  }
+
+  async downloadGguf(
+    option: HardwareModelOption,
+    progress?: (fraction: number, note: string) => void,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const hasMmproj = Boolean(option.mmprojFilename && option.mmprojUrl);
+    const mainWeight = hasMmproj ? 0.88 : 1;
+    try {
+      const dest = await this.downloadGgufFile(
+        option.ggufFilename,
+        option.ggufUrl,
+        option.name,
+        (frac, note) => {
+          const scaled = frac * mainWeight;
+          this.setState('downloading', note, scaled);
+          progress?.(scaled, note);
+        },
+        signal,
+      );
+      if (hasMmproj) {
+        try {
+          await this.downloadMmproj(
+            option,
+            (frac, note) => {
+              const scaled = mainWeight + frac * (1 - mainWeight);
+              this.setState('downloading', note, scaled);
+              progress?.(scaled, note);
+            },
+            signal,
+          );
+        } catch (err) {
+          if (signal?.aborted) throw err;
+          // Keep main model usable for chat even if the optional vision projector fails now;
+          // Look at Screen retries downloading `mmproj` on demand.
+        }
+      }
       this.activeModel = option.ggufFilename;
-      this.setState('ready', `${option.name} downloaded.`, 1);
-      progress?.(1, `${option.name} downloaded.`);
+      this.setState('ready', `${option.name} ready.`, 1);
+      progress?.(1, `${option.name} ready.`);
       return dest;
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Model download failed.';
@@ -854,7 +966,7 @@ export class LocalLlm {
 
   async startLlamaServer(
     ggufFilename: string,
-    opts: { ctxSize?: number; gpuLayers?: number; disableReasoning?: boolean; signal?: AbortSignal } = {},
+    opts: { ctxSize?: number; gpuLayers?: number; disableReasoning?: boolean; mmprojFilename?: string; signal?: AbortSignal } = {},
   ): Promise<number> {
     if (!SAFE_GGUF_NAME.test(ggufFilename)) throw new Error('Invalid GGUF model name.');
     const modelPath = path.join(this.llmDir, ggufFilename);
@@ -864,12 +976,27 @@ export class LocalLlm {
       throw new Error('Built-in local AI engine is not installed yet. Click Set up & Download in Settings → AI Engine.');
     }
 
-    if (this.serverReady && this.serverProcess && this.serverPort > 0 && this.serverModel === ggufFilename) {
+    let mmprojPath = '';
+    if (opts.mmprojFilename) {
+      if (!SAFE_GGUF_NAME.test(opts.mmprojFilename)) throw new Error('Invalid mmproj GGUF filename.');
+      const explicit = path.join(this.llmDir, opts.mmprojFilename);
+      if (existsSync(explicit)) mmprojPath = explicit;
+    } else {
+      mmprojPath = this.installedMmprojFor(ggufFilename) ?? '';
+    }
+
+    if (
+      this.serverReady &&
+      this.serverProcess &&
+      this.serverPort > 0 &&
+      this.serverModel === ggufFilename &&
+      this.serverMmproj === mmprojPath
+    ) {
       this.touchIdle();
       return this.serverPort;
     }
     // Deduplicate concurrent startup calls (e.g. background pre-warm + user pressing Enter).
-    if (this.startingServer && this.startingServer.model === ggufFilename) {
+    if (this.startingServer && this.startingServer.model === ggufFilename && this.startingServer.mmproj === mmprojPath) {
       const pending = this.startingServer.promise;
       if (!opts.signal) return pending;
       if (opts.signal.aborted) throw opts.signal.reason ?? new DOMException('Aborted', 'AbortError');
@@ -890,10 +1017,10 @@ export class LocalLlm {
     }
     this.sleepNow();
 
-    const run = this.bootLlamaServer(binary, ggufFilename, modelPath, opts).finally(() => {
+    const run = this.bootLlamaServer(binary, ggufFilename, modelPath, mmprojPath, opts).finally(() => {
       if (this.startingServer?.promise === run) this.startingServer = null;
     });
-    this.startingServer = { model: ggufFilename, promise: run };
+    this.startingServer = { model: ggufFilename, mmproj: mmprojPath, promise: run };
     return run;
   }
 
@@ -901,12 +1028,13 @@ export class LocalLlm {
     binary: string,
     ggufFilename: string,
     modelPath: string,
+    mmprojPath: string,
     opts: { ctxSize?: number; gpuLayers?: number; disableReasoning?: boolean; signal?: AbortSignal },
   ): Promise<number> {
     const ctxSize = opts.ctxSize ?? 8192;
     const gpuLayers = opts.gpuLayers ?? 99;
     try {
-      return await this.spawnAndWaitLlamaServer(binary, ggufFilename, modelPath, {
+      return await this.spawnAndWaitLlamaServer(binary, ggufFilename, modelPath, mmprojPath, {
         ctxSize,
         gpuLayers,
         disableReasoning: opts.disableReasoning,
@@ -917,7 +1045,7 @@ export class LocalLlm {
       const msg = err instanceof Error ? err.message : '';
       if (opts.signal?.aborted || !isUnknownFlagStderr(msg)) throw err;
       // Older llama-server binary rejected newer optimization flags — retry with minimal flags.
-      return this.spawnAndWaitLlamaServer(binary, ggufFilename, modelPath, {
+      return this.spawnAndWaitLlamaServer(binary, ggufFilename, modelPath, mmprojPath, {
         ctxSize,
         gpuLayers,
         compatibleOnly: true,
@@ -930,6 +1058,7 @@ export class LocalLlm {
     binary: string,
     ggufFilename: string,
     modelPath: string,
+    mmprojPath: string,
     opts: { ctxSize: number; gpuLayers: number; disableReasoning?: boolean; compatibleOnly: boolean; signal?: AbortSignal },
   ): Promise<number> {
     const active = opts.signal ? AbortSignal.any([this.lifetime.signal, opts.signal]) : this.lifetime.signal;
@@ -938,6 +1067,7 @@ export class LocalLlm {
     const args = buildLlamaServerArgs({
       port,
       modelPath,
+      ...(mmprojPath ? { mmprojPath } : {}),
       ctxSize: opts.ctxSize,
       gpuLayers: opts.gpuLayers,
       disableReasoning: opts.disableReasoning,
@@ -953,6 +1083,7 @@ export class LocalLlm {
     this.serverProcess = child;
     this.serverPort = port;
     this.serverModel = ggufFilename;
+    this.serverMmproj = mmprojPath;
     this.serverReady = false;
     this.activeModel = ggufFilename;
 
@@ -967,6 +1098,7 @@ export class LocalLlm {
         this.serverProcess = null;
         this.serverPort = 0;
         this.serverModel = '';
+        this.serverMmproj = '';
         this.serverReady = false;
         if (this.idleTimer) {
           clearTimeout(this.idleTimer);
@@ -1050,7 +1182,14 @@ export class LocalLlm {
       credentials: 'omit',
       redirect: 'error',
     });
-    if (!response.ok || !response.body) throw new Error('Local llama-server refused the chat request.');
+    if (!response.ok || !response.body) {
+      const detail = (await response.text().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 200);
+      throw new Error(
+        detail
+          ? `Local llama-server refused the chat request (HTTP ${response.status}: ${detail}).`
+          : `Local llama-server refused the chat request (HTTP ${response.status}).`,
+      );
+    }
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -1111,6 +1250,7 @@ export class LocalLlm {
     this.serverProcess = null;
     this.serverPort = 0;
     this.serverModel = '';
+    this.serverMmproj = '';
     this.serverReady = false;
     this.startingServer = null;
     if (!child) return;

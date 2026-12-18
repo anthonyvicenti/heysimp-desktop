@@ -204,12 +204,52 @@ input:focus-visible {
 
 #talk {
   display: flex;
+  align-items: center;
   gap: 6px;
   padding: 6px;
   border-radius: 999px;
   background: var(--bubble);
   border: 1px solid var(--edge);
   box-shadow: 0 6px 22px rgba(0, 0, 0, 0.4);
+}
+
+#history-toggle {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--quiet);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+#history-toggle:hover:enabled {
+  background: rgba(255, 255, 255, 0.13);
+  color: var(--ink);
+}
+
+#history-toggle[aria-expanded="true"] {
+  background: rgba(240, 110, 160, 0.18);
+  border-color: rgba(240, 110, 160, 0.45);
+  color: var(--accent);
+}
+
+#history-toggle svg {
+  transition: transform 0.16s ease;
+}
+
+#history-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+#history-toggle:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 #say {
@@ -554,6 +594,33 @@ input:focus-visible {
   -webkit-user-select: text;
   user-select: text;
   scrollbar-width: thin;
+}
+
+.history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--quiet);
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.history-x {
+  border: none;
+  background: transparent;
+  color: var(--quiet);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 4px;
+}
+
+.history-x:hover {
+  color: var(--ink);
 }
 
 .history-list {

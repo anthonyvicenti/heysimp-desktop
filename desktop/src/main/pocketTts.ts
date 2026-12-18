@@ -95,7 +95,7 @@ export interface PocketTtsPorts {
 export interface PocketSpeakOptions {
   voiceId?: string;
   speed?: number;
-  /** Override flow-matching decode steps (defaults to `DEFAULT_POCKET_NUM_STEPS = 2`). */
+  /** Override flow-matching decode steps (defaults to `DEFAULT_POCKET_NUM_STEPS = 5`). */
   numSteps?: number;
   signal?: AbortSignal;
   /** When true, fail with a clear error instead of falling back to another speaker if a preset sample cannot be fetched. */
@@ -116,20 +116,20 @@ const MAX_VOICE_WAV_BYTES = 15 * 1024 * 1024; // 15 MB clip cap
 const MIN_VOICE_SECONDS = 0.5;
 const MAX_VOICE_SECONDS = 30;
 /**
- * Cap reference conditioning audio at 6s during synthesis: every extra second
- * adds 12.5 Mimi frames to the FP32 encoder and transformer KV-cache prefix on
- * every generated step, while 6s of active speech preserves full voice timbre.
+ * Cap reference conditioning audio at 10s during synthesis (matching sherpa-onnx's
+ * official Pocket TTS config) so oversized 15–30s clips don't bloat encoder and
+ * KV-cache work while preserving full natural prosody.
  */
-export const MAX_SYNTHESIS_REF_SECONDS = 6.0;
+export const MAX_SYNTHESIS_REF_SECONDS = 10.0;
 /**
- * Kyutai Pocket TTS is trained with Lagrangian Self-Distillation (LSD) for
- * 1-step decoding; sherpa-onnx's generic `GenerationConfig` defaults to 5 steps
- * (intended for Supertonic/ZipVoice). Using 2 steps preserves natural voice
- * fidelity while cutting `lm_flow` inference work by 2.5x.
+ * Default flow-matching decode steps for Pocket TTS INT8 (`lm_flow.int8.onnx`).
+ * Lowering below 5 under-converges INT8 Euler sampling and sounds grainy; speed
+ * gains come losslessly from pre-warming, CPU threading, and sentence streaming.
  */
-export const DEFAULT_POCKET_NUM_STEPS = 2;
+export const DEFAULT_POCKET_NUM_STEPS = 5;
 const REF_SILENCE_THRESHOLD = 0.008;
 const REF_LEAD_IN_SECONDS = 0.05;
+const REF_FADE_OUT_SECONDS = 0.01;
 const MIN_SAMPLE_RATE = 8_000;
 const MAX_SAMPLE_RATE = 192_000;
 const DEFAULT_OUTPUT_SAMPLE_RATE = 24_000;
@@ -171,8 +171,17 @@ export function trimReferenceWave(
   }
   const leadIn = Math.round(REF_LEAD_IN_SECONDS * wave.sampleRate);
   const start = Math.max(0, Math.min(speechStart - leadIn, wave.samples.length - maxSamples));
+  const sliced = wave.samples.slice(start, start + maxSamples);
+  // Apply a brief 10ms fade-out when trimming mid-clip so the reference boundary never clicks.
+  const fadeSamples = Math.min(sliced.length, Math.round(REF_FADE_OUT_SECONDS * wave.sampleRate));
+  if (fadeSamples > 1) {
+    const fadeStart = sliced.length - fadeSamples;
+    for (let i = 0; i < fadeSamples; i++) {
+      sliced[fadeStart + i] = (sliced[fadeStart + i] ?? 0) * ((fadeSamples - 1 - i) / (fadeSamples - 1));
+    }
+  }
   return {
-    samples: wave.samples.slice(start, start + maxSamples),
+    samples: sliced,
     sampleRate: wave.sampleRate,
   };
 }

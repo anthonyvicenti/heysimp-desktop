@@ -336,6 +336,7 @@ test('buildLlamaServerArgs sets single-slot, flash-attn, q8_0 KV on GPU, and rea
   const compatArgs = buildLlamaServerArgs({
     port: 12345,
     modelPath: 'C:\\models\\gemma-4-e4b-it-Q4_K_M.gguf',
+    mmprojPath: 'C:\\models\\mmproj-google_gemma-4-E4B-it-f16.gguf',
     ctxSize: 8192,
     gpuLayers: 99,
     compatibleOnly: true,
@@ -343,6 +344,10 @@ test('buildLlamaServerArgs sets single-slot, flash-attn, q8_0 KV on GPU, and rea
   assert.equal(compatArgs.includes('--reasoning'), false);
   assert.equal(compatArgs.includes('-ctk'), false);
   assert.ok(compatArgs.includes('-np'));
+  assert.ok(
+    compatArgs.includes('--mmproj') &&
+    compatArgs[compatArgs.indexOf('--mmproj') + 1] === 'C:\\models\\mmproj-google_gemma-4-E4B-it-f16.gguf',
+  );
 });
 
 test('LocalLlm disables thinking on llama-server & Ollama, deduplicates concurrent boots, and falls back on older llama-server flags', async (t) => {
@@ -428,4 +433,73 @@ test('LocalLlm disables thinking on llama-server & Ollama, deduplicates concurre
   const sentOllama = ollamaPayload as Record<string, unknown> | null;
   assert.equal(sentOllama?.think, false);
   assert.deepEqual(sentOllama?.options, { num_predict: 384 });
+});
+
+test('LocalLlm downloads companion mmproj for vision models, excludes mmproj from model list, and restarts llama-server with --mmproj', async (t) => {
+  const dir = makeTemp(t);
+  const llmDir = path.join(dir, 'llm');
+  const binDir = path.join(llmDir, 'bin');
+  mkdirSync(binDir, { recursive: true });
+  const binName = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+  writeFileSync(path.join(binDir, binName), 'stub');
+
+  const gemmaOpt = {
+    ...tierSpec('moderate_gpu').primary,
+    ggufUrl: 'http://127.0.0.1:9997/google_gemma-4-E4B-it-Q4_K_M.gguf',
+    mmprojUrl: 'http://127.0.0.1:9997/mmproj-google_gemma-4-E4B-it-f16.gguf',
+  };
+  const goodGguf = Buffer.concat([Buffer.from('GGUF'), Buffer.alloc(64)]);
+  const spawnedArgs: string[][] = [];
+  let mmprojDownloads = 0;
+
+  const fakeSpawn = ((cmd: string, args: readonly string[] = []) => {
+    if (cmd === 'taskkill') return Object.assign(new EventEmitter(), { unref: () => undefined });
+    spawnedArgs.push([...args]);
+    const proc = Object.assign(new EventEmitter(), {
+      pid: 2000 + spawnedArgs.length,
+      stderr: new EventEmitter(),
+      kill: () => {
+        proc.emit('exit', 0);
+        return true;
+      },
+    });
+    return proc;
+  }) as unknown as typeof import('node:child_process').spawn;
+
+  const request: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/health')) return new Response('ok', { status: 200 });
+    if (url.endsWith('/mmproj-google_gemma-4-E4B-it-f16.gguf')) {
+      mmprojDownloads += 1;
+      return new Response(goodGguf, { status: 200, headers: { 'content-length': String(goodGguf.length) } });
+    }
+    if (url.endsWith('/google_gemma-4-E4B-it-Q4_K_M.gguf')) {
+      return new Response(goodGguf, { status: 200, headers: { 'content-length': String(goodGguf.length) } });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const llm = new LocalLlm(dir, { request, spawn: fakeSpawn });
+  t.after(() => llm.close());
+
+  // 1) Pre-existing text-only Gemma 4 E4B boots without --mmproj first.
+  writeFileSync(path.join(llmDir, gemmaOpt.ggufFilename), goodGguf);
+  assert.equal(llm.installedMmprojFor(gemmaOpt.ggufFilename), null);
+  await llm.startLlamaServer(gemmaOpt.ggufFilename, { ctxSize: 8192, gpuLayers: 99 });
+  assert.equal(spawnedArgs.length, 1);
+  assert.equal(spawnedArgs[0]!.includes('--mmproj'), false);
+
+  // 2) Downloading mmproj on demand (deduplicated) hides mmproj from listInstalledGgufs()
+  //    and causes the next startLlamaServer() call to restart with --mmproj.
+  const [m1, m2] = await Promise.all([llm.downloadMmproj(gemmaOpt), llm.downloadMmproj(gemmaOpt)]);
+  assert.equal(m1, m2);
+  assert.equal(mmprojDownloads, 1);
+  assert.deepEqual(llm.listInstalledGgufs(), [gemmaOpt.ggufFilename]);
+  const mmprojPath = llm.installedMmprojFor(gemmaOpt.ggufFilename);
+  assert.ok(mmprojPath && mmprojPath.endsWith(gemmaOpt.mmprojFilename!));
+
+  await llm.startLlamaServer(gemmaOpt.ggufFilename, { ctxSize: 8192, gpuLayers: 99 });
+  assert.equal(spawnedArgs.length, 2);
+  const idx = spawnedArgs[1]!.indexOf('--mmproj');
+  assert.ok(idx !== -1 && spawnedArgs[1]![idx + 1] === mmprojPath);
 });

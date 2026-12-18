@@ -94,6 +94,9 @@ export interface HardwareModelOption {
   ollamaTag: string;
   ggufFilename: string;
   ggufUrl: string;
+  /** Companion multimodal projector GGUF required by llama-server for vision models. */
+  mmprojFilename?: string;
+  mmprojUrl?: string;
   downloadGb: number;
   ramOrVramGb: number;
   supportsVision: boolean;
@@ -198,6 +201,8 @@ export const HARDWARE_TIERS: readonly HardwareTierSpec[] = [
       ollamaTag: 'qwen3.5:4b',
       ggufFilename: 'Qwen3.5-4B-Q4_K_M.gguf',
       ggufUrl: 'https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/main/Qwen_Qwen3.5-4B-Q4_K_M.gguf',
+      mmprojFilename: 'mmproj-Qwen_Qwen3.5-4B-f16.gguf',
+      mmprojUrl: 'https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/main/mmproj-Qwen_Qwen3.5-4B-f16.gguf',
       downloadGb: 2.8,
       ramOrVramGb: 4.0,
       supportsVision: true,
@@ -210,6 +215,8 @@ export const HARDWARE_TIERS: readonly HardwareTierSpec[] = [
       ollamaTag: 'gemma4:e2b',
       ggufFilename: 'gemma-4-e2b-it-Q4_K_M.gguf',
       ggufUrl: 'https://huggingface.co/bartowski/google_gemma-4-E2B-it-GGUF/resolve/main/google_gemma-4-E2B-it-Q4_K_M.gguf',
+      mmprojFilename: 'mmproj-google_gemma-4-E2B-it-f16.gguf',
+      mmprojUrl: 'https://huggingface.co/bartowski/google_gemma-4-E2B-it-GGUF/resolve/main/mmproj-google_gemma-4-E2B-it-f16.gguf',
       downloadGb: 3.2,
       ramOrVramGb: 4.4,
       supportsVision: true,
@@ -230,6 +237,8 @@ export const HARDWARE_TIERS: readonly HardwareTierSpec[] = [
       ollamaTag: 'gemma4:e4b',
       ggufFilename: 'gemma-4-e4b-it-Q4_K_M.gguf',
       ggufUrl: 'https://huggingface.co/bartowski/google_gemma-4-E4B-it-GGUF/resolve/main/google_gemma-4-E4B-it-Q4_K_M.gguf',
+      mmprojFilename: 'mmproj-google_gemma-4-E4B-it-f16.gguf',
+      mmprojUrl: 'https://huggingface.co/bartowski/google_gemma-4-E4B-it-GGUF/resolve/main/mmproj-google_gemma-4-E4B-it-f16.gguf',
       downloadGb: 5.0,
       ramOrVramGb: 6.0,
       supportsVision: true,
@@ -262,6 +271,8 @@ export const HARDWARE_TIERS: readonly HardwareTierSpec[] = [
       ollamaTag: 'gemma4:26b',
       ggufFilename: 'gemma-4-26b-a4b-it-Q4_K_M.gguf',
       ggufUrl: 'https://huggingface.co/bartowski/google_gemma-4-26B-A4B-it-GGUF/resolve/main/google_gemma-4-26B-A4B-it-Q4_K_M.gguf',
+      mmprojFilename: 'mmproj-google_gemma-4-26B-A4B-it-f16.gguf',
+      mmprojUrl: 'https://huggingface.co/bartowski/google_gemma-4-26B-A4B-it-GGUF/resolve/main/mmproj-google_gemma-4-26B-A4B-it-f16.gguf',
       downloadGb: 15.0,
       ramOrVramGb: 16.5,
       supportsVision: true,
@@ -274,6 +285,8 @@ export const HARDWARE_TIERS: readonly HardwareTierSpec[] = [
       ollamaTag: 'qwen3.5:9b',
       ggufFilename: 'Qwen3.5-9B-Q4_K_M.gguf',
       ggufUrl: 'https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/main/Qwen_Qwen3.5-9B-Q4_K_M.gguf',
+      mmprojFilename: 'mmproj-Qwen_Qwen3.5-9B-f16.gguf',
+      mmprojUrl: 'https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/main/mmproj-Qwen_Qwen3.5-9B-f16.gguf',
       downloadGb: 6.0,
       ramOrVramGb: 7.5,
       supportsVision: true,
@@ -287,6 +300,20 @@ export const HARDWARE_TIERS: readonly HardwareTierSpec[] = [
 
 export function tierSpec(id: HardwareTierId): HardwareTierSpec {
   return HARDWARE_TIERS.find((t) => t.id === id) ?? HARDWARE_TIERS[0]!;
+}
+
+/** Finds a catalog model entry matching an installed GGUF filename (either local or upstream Hugging Face basename). */
+export function findModelOptionByGguf(ggufFilename: string): HardwareModelOption | undefined {
+  const base = ggufFilename.split(/[\\/]/).pop()?.trim().toLowerCase() ?? '';
+  if (!base) return undefined;
+  for (const tier of HARDWARE_TIERS) {
+    for (const opt of [tier.primary, tier.alternative]) {
+      const localName = opt.ggufFilename.toLowerCase();
+      const urlName = opt.ggufUrl.split('/').pop()?.toLowerCase() ?? '';
+      if (base === localName || (urlName && base === urlName)) return opt;
+    }
+  }
+  return undefined;
 }
 
 export function isHardwareTierId(value: unknown): value is HardwareTierId {
