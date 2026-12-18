@@ -280,9 +280,9 @@ export type SettingsAction =
   | { type: 'setLocalBackend'; backend: LocalEngineState['backend'] }
   | { type: 'setLocalTier'; tier: HardwareTierId }
   | { type: 'setupLocalTier'; tier: HardwareTierId; backend: LocalLlmBackend; modelId?: string; useAlternative?: boolean }
-  | { type: 'downloadLocalBundle'; items: LocalDownloadItemId[]; tier: HardwareTierId; modelId?: string; useAlternative?: boolean; starters?: string[] }
+  | { type: 'downloadLocalBundle'; items: LocalDownloadItemId[]; tier: HardwareTierId; modelId?: string; useAlternative?: boolean; starters?: string[]; backend?: LocalLlmBackend }
   | { type: 'cancelLocalBundle' }
-  | { type: 'selectLocalModel'; model: string; ollamaUrl?: string }
+  | { type: 'selectLocalModel'; model: string; ollamaUrl?: string; backend?: LocalLlmBackend }
   | { type: 'refreshLocalEngine' }
   | { type: 'setGameFriendlySleep'; enabled: boolean }
   | { type: 'saveCompatibleLlm'; url: string; model: string; key?: string }

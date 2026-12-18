@@ -222,7 +222,7 @@ export class SettingsHub {
   readonly previewAssets: AvatarAssets;
   readonly thumbnailAssets: ThumbnailAssets;
   private readonly portraitCache: Map<string, string>;
-  private tab: SettingsTab = 'personality';
+  private tab: SettingsTab = 'engine';
   private notice = '';
   private error = '';
   private formats: AvatarFormat[] = [...AVATAR_FORMATS];
@@ -2244,10 +2244,10 @@ export class SettingsHub {
               }
             }
 
-            // 4. Local AI Brain (`llama-server` default, or Ollama if user swapped in Advanced)
+            // 4. Local AI Brain (`llama-server` default, or Ollama if explicitly requested)
             if (requested.has('llm') && !signal.aborted) {
               const cfg = this.deps.getLocalLlmConfig();
-              const backend: LocalLlmBackend = cfg.backend === 'ollama' ? 'ollama' : 'llama_server';
+              const backend: LocalLlmBackend = action.backend ?? (cfg.backend === 'ollama' ? 'ollama' : 'llama_server');
               const spec = tierSpec(action.tier);
               const opt = resolveTierModel(spec, action.modelId, action.useAlternative);
               const llm = this.deps.localLlm();
@@ -2329,16 +2329,23 @@ export class SettingsHub {
         case 'selectLocalModel': {
           const url = action.ollamaUrl?.trim() || this.deps.getLocalLlmConfig().ollamaUrl;
           const cleanModel = action.model.trim();
-          this.deps.saveLocalLlmConfig({ model: cleanModel, ollamaUrl: url });
-          const cfg = this.deps.getLocalLlmConfig();
-          const cur = this.deps.connections().profile.view(false);
-          if (cfg.backend === 'ollama') {
-            this.deps.connections().profile.save({ ...cur, chat: 'ollama', ollama: { url, model: cleanModel } });
-          } else if (cfg.backend === 'llama_server') {
-            this.deps.connections().profile.save({ ...cur, chat: 'llama_server' });
+          const prevBackend = this.deps.getLocalLlmConfig().backend;
+          const nextBackend = action.backend ?? prevBackend;
+          if (this.deps.getMode() === 'local') {
+            this.deps.saveLocalLlmConfig({ backend: nextBackend, model: cleanModel, ollamaUrl: url });
+            if (nextBackend === 'ollama' || nextBackend === 'llama_server') {
+              this.deps.localLlm().setBackend(nextBackend);
+            }
+          }
+          const conn = this.deps.connections();
+          const cur = conn.profile.view(conn.agentPaired);
+          if (nextBackend === 'ollama' && cleanModel) {
+            conn.profile.save({ ...cur, chat: 'ollama', ollama: { url, model: cleanModel } });
+          } else if (nextBackend === 'llama_server' && this.deps.getMode() === 'local') {
+            conn.profile.save({ ...cur, chat: 'llama_server' });
           }
           const display = findModelOptionByGguf(cleanModel)?.name ?? cleanModel;
-          this.notice = `Selected ${display}.`;
+          this.notice = cleanModel ? `Selected ${display}.` : 'Updated Ollama address.';
           this.emit();
           return { snapshot: this.buildSnapshot() };
         }

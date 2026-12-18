@@ -173,6 +173,7 @@ test('SettingsHub serves 5 starter bodies, local character switching, local VRM 
 
   const initial = await hub.act({ type: 'snapshot' });
   assert.equal(initial.snapshot.mode, 'local');
+  assert.equal(initial.snapshot.tab, 'engine');
   assert.equal(initial.snapshot.activeCharacterId, 'ayaka');
   assert.deepEqual(
     initial.snapshot.look.models.slice(0, 5).map((m) => m.slug),
