@@ -860,7 +860,8 @@ export class SettingsHub {
   }
 
   private buildEngine(): SettingsSnapshot['engine'] {
-    const connView = this.deps.connections().profile.view(false);
+    const conn = this.deps.connections();
+    const connView = conn.profile.view(conn.agentPaired);
     const llmStatus = this.deps.localLlm().status();
     const localCfg = this.deps.getLocalLlmConfig();
 
@@ -873,7 +874,9 @@ export class SettingsHub {
         ollamaUrl: connView.ollama.url,
         ollamaModel: connView.ollama.model,
         compatible: { ...connView.llm },
-        agentPaired: connView.paired,
+        agentPaired: conn.agentPaired,
+        agentWaiting: conn.agentWaiting,
+        agentGuidePath: conn.agentInstructionFile,
         workBridgeAvailable: Boolean(this.deps.accountCore()),
       },
       local: {
@@ -893,7 +896,9 @@ export class SettingsHub {
         setupBundle: this.buildSetupBundle(),
         gameFriendlySleep: localCfg.gameFriendlySleep,
         compatible: { ...connView.llm },
-        agentPaired: connView.paired,
+        agentPaired: conn.agentPaired,
+        agentWaiting: conn.agentWaiting,
+        agentGuidePath: conn.agentInstructionFile,
       },
     };
   }
@@ -924,7 +929,10 @@ export class SettingsHub {
       const model = this.deps.connections().profile.view(false).llm.model;
       return model ? { ok: true, label: `Local · ${model}` } : { ok: false, label: 'Local · Add API model' };
     }
-    return { ok: true, label: 'Local · Agent' };
+    const paired = this.deps.connections().agentPaired;
+    return paired
+      ? { ok: true, label: 'Local · CLI Agent' }
+      : { ok: false, label: 'Local · Pair CLI Agent' };
   }
 
   buildSnapshot(): SettingsSnapshot {
@@ -1996,16 +2004,36 @@ export class SettingsHub {
           this.emit();
           return { snapshot: this.buildSnapshot() };
         }
+        case 'useHeySimpAgent': {
+          const core = this.deps.accountCore();
+          if (!core) throw new Error('Sign in first.');
+          const conn = this.deps.connections();
+          const cur = conn.profile.view(conn.agentPaired);
+          if (cur.chat !== 'agent') {
+            conn.profile.save({ ...cur, chat: 'agent' });
+          }
+          this.notice = conn.agentPaired
+            ? 'Now chatting with your paired CLI agent.'
+            : 'Switched to CLI agent. Copy the 1-line prompt and paste it into Codex or Claude Code to pair.';
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
         case 'setLocalBackend': {
           this.deps.saveLocalLlmConfig({ backend: action.backend });
+          const conn = this.deps.connections();
+          const cur = conn.profile.view(conn.agentPaired);
           if (action.backend === 'ollama' || action.backend === 'llama_server') {
             this.deps.localLlm().setBackend(action.backend);
           }
           if (action.backend === 'ollama') {
             const cfg = this.deps.getLocalLlmConfig();
             const found = await this.deps.localLlm().checkOllama(cfg.ollamaUrl, this.abort.signal);
-            if (found.running && found.models.length && !cfg.model) {
-              this.deps.saveLocalLlmConfig({ model: found.models[0]! });
+            const resolvedModel = cfg.model || (found.running ? found.models[0] ?? '' : '');
+            if (resolvedModel && !cfg.model) {
+              this.deps.saveLocalLlmConfig({ model: resolvedModel });
+            }
+            if (resolvedModel) {
+              conn.profile.save({ ...cur, chat: 'ollama', ollama: { url: cfg.ollamaUrl, model: resolvedModel } });
             }
           } else if (action.backend === 'llama_server') {
             const cfg = this.deps.getLocalLlmConfig();
@@ -2013,6 +2041,16 @@ export class SettingsHub {
             if (installed.length && (!cfg.model || !installed.includes(cfg.model))) {
               this.deps.saveLocalLlmConfig({ model: installed[0]! });
             }
+            if (cur.chat !== 'llama_server') {
+              conn.profile.save({ ...cur, chat: 'llama_server' });
+            }
+          } else if (action.backend === 'agent') {
+            if (cur.chat !== 'agent') {
+              conn.profile.save({ ...cur, chat: 'agent' });
+            }
+            this.notice = conn.agentPaired
+              ? 'Now chatting with your paired CLI agent.'
+              : 'Switched to CLI agent. Copy the 1-line prompt and paste it into Codex or Claude Code to pair.';
           }
           this.emit();
           return { snapshot: this.buildSnapshot() };
@@ -2335,7 +2373,7 @@ export class SettingsHub {
         }
         case 'copyAgentPrompt': {
           await this.deps.connections().act('copyAgent', undefined, this.abort.signal);
-          this.notice = 'Setup prompt copied. Paste it into your AI agent.';
+          this.notice = 'Copied 1-line prompt. Paste it into Codex, Claude Code, or any CLI agent.';
           this.emit();
           return { snapshot: this.buildSnapshot() };
         }

@@ -42,8 +42,12 @@ test('the copied wait works with spaces and quotes, then a local agent pairs and
   });
   assert.equal(agent.view().status, 'waiting');
   await assert.rejects(agent.reply('before setup'), /Connect/);
+  assert.equal(agent.instruction.includes('\n'), false);
+  assert.ok(agent.instruction.includes(agent.instructionFile));
+  assert.equal(existsSync(agent.instructionFile), true);
   const windows = process.platform === 'win32';
-  const command = agent.instruction.split('\n').find(row => row.startsWith(windows ? '$d=' : 'd='));
+  const guide = readFileSync(agent.instructionFile, 'utf8');
+  const command = guide.split('\n').find(row => row.startsWith(windows ? '$d=' : 'd='));
   assert.ok(command);
   const output = execFileSync(windows ? 'powershell.exe' : '/bin/sh',
     windows ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-c', command],
@@ -187,6 +191,7 @@ test('normal quit preserves the pairing location, fresh setup rejects old ids, a
   const next = openLocalAgent({ root });
   t.after(() => next.close());
   assert.equal(next.instruction, agent.instruction);
+  assert.equal(existsSync(next.instructionFile), true);
   assert.equal(next.view().name, 'Kit');
   assert.equal(existsSync(response), false);
   assert.notEqual(read().id, firstSetup.id);

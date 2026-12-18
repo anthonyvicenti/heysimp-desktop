@@ -118,7 +118,35 @@ export class Welcome {
     return this.agent.assist(prompt, signal);
   }
 
-  get paired(): boolean { return this.agent?.view().status === 'ready'; }
+  async replyAgent(
+    text: string,
+    signal: AbortSignal,
+    persona?: { name: string; personality: string },
+  ): Promise<string> {
+    if (!this.paired || !this.agent) throw Error('Connect your CLI agent in Settings → AI Engine first.');
+    if (persona) {
+      const name = persona.name.replace(/[\0-\x1f\x7f]/g, ' ').trim().slice(0, 48) || this.prefs.name;
+      const personality = persona.personality.replace(/[\0-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ' ').trim().slice(0, LOCAL_BUDGET);
+      const current = this.agent.view();
+      if (current.name !== name || current.personality !== personality) {
+        this.agent.setCharacter(name, personality);
+      }
+    }
+    return this.agent.reply(text, signal);
+  }
+
+  get paired(): boolean {
+    const status = this.agent?.view().status;
+    return status === 'ready' || status === 'responding';
+  }
+
+  get agentStatus(): 'idle' | 'waiting' | 'ready' | 'responding' | 'closed' {
+    return this.agent?.view().status ?? 'idle';
+  }
+
+  get agentInstructionFile(): string {
+    return this.agent?.instructionFile ?? '';
+  }
 
   providersChanged(): void {
     this.cancel();

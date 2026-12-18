@@ -798,6 +798,10 @@ async function triggerLookOnce(): Promise<void> {
   }
   // Local Mode offline screenshot look (via built-in llama-server or Ollama multimodal model).
   const cfg = localLlmConfig();
+  if (cfg.backend === 'agent') {
+    notice('Screen Look requires a local vision model (like Gemma 4 E4B) or HeySimp Cloud. CLI agents are text-only right now.');
+    return;
+  }
   const isOllama = cfg.backend === 'ollama' && Boolean(cfg.model);
   const llamaModel = cfg.backend === 'llama_server' ? (cfg.model || localLlm.listInstalledGgufs()[0] || '') : '';
   if (!isOllama && !llamaModel) {
@@ -890,9 +894,12 @@ async function localReplyStream(
     onDelta(out);
     return out;
   }
-  // CLI agent fallback
-  const lastUser = messages.findLast((m) => m.role === 'user')?.content ?? '';
-  const out = await connections.assistAgent(lastUser, signal);
+  // CLI agent
+  const persona = localCompanion.characterPersona;
+  const out = await connections.chatAgent(messages, signal, {
+    name: persona.name,
+    personality: persona.personality,
+  });
   onDelta(out);
   return out;
 }
@@ -1132,6 +1139,7 @@ function ensureFocusSession(): void {
 
 function changeProfile(userId: string | null): void {
   connections?.close();
+  let wasPaired = false;
   connections = new Connections(app.getPath('userData'), userId, keychain, {
     speech,
     pocket: pocketTts,
@@ -1141,7 +1149,21 @@ function changeProfile(userId: string | null): void {
     welcome: () => welcomeStub,
     character: () => activeCharacterName(),
     canChange: () => (userId ? !(companion?.busy || talk?.active || mind?.call.active) : !localCompanion?.busy),
+    onAgentChange: (paired) => {
+      if (userId && paired && !wasPaired && connections.profile.chat !== 'agent') {
+        try {
+          const cur = connections.profile.view(true);
+          connections.profile.save({ ...cur, chat: 'agent' });
+          notice('CLI agent connected and active.');
+        } catch (err) {
+          log('connections: auto-activating CLI agent failed', err);
+        }
+      }
+      wasPaired = paired;
+      pushSettingsSnapshot();
+    },
   });
+  wasPaired = connections.agentPaired;
 }
 
 function cleanupForAccount(): ModelCleanup | null {
@@ -2044,18 +2066,43 @@ async function start(): Promise<void> {
     log,
   });
 
-  // Minimal stub kept only for Connections' legacy `welcome()` port.
+  // Local CLI agent mailbox bridge (uses Welcome's private agent room in Local Mode).
+  let welcomeAgentPaired = false;
   welcomeStub = new Welcome({
     folder: path.join(folder, 'local'),
-    speech,
-    push: () => undefined,
+    speech: {
+      speak: (text, signal, name) => speech.speak(text, signal, name),
+      transcribe: (pcm, signal) => speech.transcribe(pcm, signal),
+      prepare: async () => undefined,
+      close: () => undefined,
+    },
+    push: (view) => {
+      const paired = view.agent === 'ready' || view.agent === 'responding';
+      if (paired && !welcomeAgentPaired && appMode === 'local') {
+        if (localLlmConfig().backend !== 'agent') {
+          saveLocalLlmConfig({ backend: 'agent' });
+        }
+        try {
+          const cur = connections.profile.view(true);
+          if (cur.chat !== 'agent') connections.profile.save({ ...cur, chat: 'agent' });
+        } catch (err) {
+          log('welcomeStub: syncing CLI agent profile failed', err);
+        }
+        notice('CLI agent connected and active.');
+      }
+      welcomeAgentPaired = paired;
+      pushSettingsSnapshot();
+    },
     copy: copySetup,
     connect: async () => undefined,
     back: () => undefined,
     modules: () => openSettings('modules'),
   });
+  if (welcomeStub.view().mode === 'account') await welcomeStub.choose('home');
+  await welcomeStub.choose('local');
 
   changeProfile(null);
+  if (localLlmConfig().backend === 'agent') welcomeStub.resume();
   ensureFocusSession();
   ensureDesktopShell();
 

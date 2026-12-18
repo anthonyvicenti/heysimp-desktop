@@ -161,7 +161,9 @@ test('local agent setup uses the Welcome mailbox and never includes an account c
   const { act, view, welcome } = create(null);
   await welcome.choose('local');
   await act('copyAgent');
+  assert.equal(clips[0].includes('\n'), false);
   assert.match(clips[0], /Local Only/);
+  assert.match(clips[0], /INSTRUCTIONS\.md/);
   const mail = mailbox();
   assert.equal((await view()).paired, true);
   assert.equal(actions.speech, 1);
@@ -218,7 +220,9 @@ test('a signed-in character agent receives the selected persona and ordered cont
   const first = create(user);
   await first.act('save', { ...await first.view(), chat: 'agent' });
   await first.act('copyAgent');
+  assert.equal(clips[0].includes('\n'), false);
   assert.match(clips[0], /signed-in/);
+  assert.match(clips[0], /INSTRUCTIONS\.md/);
   assert.equal(clips[0].includes(user), false);
   const mail = mailbox();
   assert.equal((await first.view()).paired, true);

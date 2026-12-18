@@ -268,8 +268,12 @@ const hsCompatSaved = el('hs-compat-saved');
 const hsOllamaUrl = el<HTMLInputElement>('hs-ollama-url');
 const hsOllamaModel = el<HTMLInputElement>('hs-ollama-model');
 const hsOllamaSaveBtn = el<HTMLButtonElement>('hs-ollama-save');
+const hsAgentCard = el('hs-agent-card');
+const hsAgentPill = el('hs-agent-pill');
 const hsAgentNote = el('hs-agent-note');
+const hsAgentGuide = el('hs-agent-guide');
 const hsCopyAgentBtn = el<HTMLButtonElement>('hs-copy-agent');
+const hsUseAgentBtn = el<HTMLButtonElement>('hs-use-agent');
 const hsCopyBridgeBtn = el<HTMLButtonElement>('hs-copy-bridge');
 
 const localHwText = el('local-hw-text');
@@ -301,7 +305,10 @@ const localCompatSaveBtn = el<HTMLButtonElement>('local-compat-save');
 const localCompatSaved = el('local-compat-saved');
 const localOllamaUrl = el<HTMLInputElement>('local-ollama-url');
 const localOllamaUrlSaveBtn = el<HTMLButtonElement>('local-ollama-url-save');
+const localAgentCard = el('local-agent-card');
+const localAgentPill = el('local-agent-pill');
 const localAgentNote = el('local-agent-note');
+const localAgentGuide = el('local-agent-guide');
 const localCopyAgentBtn = el<HTMLButtonElement>('local-copy-agent');
 const localUseAgentBtn = el<HTMLButtonElement>('local-use-agent');
 
@@ -2016,9 +2023,37 @@ function renderHeySimpEngine(s: SettingsSnapshot): void {
     hsOllamaModel.value = hs.ollamaModel;
   }
   hsCompatSaved.textContent = hs.compatible.hasKey ? 'API key saved' : '';
-  hsAgentNote.textContent = hs.agentPaired
-    ? 'CLI agent is paired.'
-    : 'Connect Codex, Claude Code, or another local agent.';
+  const hsAgentActive = hs.chatOverride === 'agent';
+  hsAgentCard.classList.toggle('active', hsAgentActive);
+  hsAgentCard.classList.toggle('paired', hs.agentPaired);
+  if (hsAgentActive && hs.agentPaired) {
+    hsAgentPill.textContent = 'Active & paired';
+    hsAgentPill.className = 'pill ok';
+    hsAgentNote.textContent = 'CLI agent is paired and handling replies instead of HeySimp cloud.';
+  } else if (hs.agentPaired) {
+    hsAgentPill.textContent = 'Paired';
+    hsAgentPill.className = 'pill ok';
+    hsAgentNote.textContent = 'CLI agent is paired. Click Use CLI agent to route chat through it.';
+  } else if (hs.agentWaiting) {
+    hsAgentPill.textContent = 'Waiting for agent…';
+    hsAgentPill.className = 'pill warn';
+    hsAgentNote.textContent = 'Paste the 1-line prompt into Codex, Claude Code, or Gemini CLI. It will connect automatically.';
+  } else if (hsAgentActive) {
+    hsAgentPill.textContent = 'Not paired';
+    hsAgentPill.className = 'pill warn';
+    hsAgentNote.textContent = 'Copy the 1-line prompt and paste it into Codex, Claude Code, or Gemini CLI to pair.';
+  } else {
+    hsAgentPill.textContent = 'Optional';
+    hsAgentPill.className = 'pill';
+    hsAgentNote.textContent = 'Route chat through your Codex, Claude Code, Gemini CLI, or other AI subscription using a 1-line prompt.';
+  }
+  hsUseAgentBtn.textContent = hsAgentActive ? 'Use HeySimp cloud' : 'Use CLI agent';
+  hsUseAgentBtn.className = hsAgentActive ? 'btn ghost sm' : 'btn soft sm';
+  hsAgentGuide.hidden = !hs.agentGuidePath;
+  if (hs.agentGuidePath) {
+    hsAgentGuide.textContent = `Local instructions file: ${hs.agentGuidePath}`;
+    hsAgentGuide.title = hs.agentGuidePath;
+  }
   hsCopyBridgeBtn.hidden = !hs.workBridgeAvailable;
 }
 
@@ -2082,9 +2117,43 @@ function renderLocalEngine(s: SettingsSnapshot): void {
   // Runtime toggle (lives in Advanced; Built-in llama-server is the default)
   const isOllama = local.backend === 'ollama';
   const isLlama = local.backend === 'llama_server';
+  const isAgent = local.backend === 'agent';
   rtOllamaBtn.setAttribute('aria-pressed', String(isOllama));
   rtLlamaBtn.setAttribute('aria-pressed', String(isLlama));
-  localOverrideBar.hidden = isLlama;
+  localOverrideBar.hidden = isLlama || isAgent;
+
+  // Top CLI Agent card
+  localAgentCard.classList.toggle('active', isAgent);
+  localAgentCard.classList.toggle('paired', local.agentPaired);
+  if (isAgent && local.agentPaired) {
+    localAgentPill.textContent = 'Active & paired';
+    localAgentPill.className = 'pill ok';
+    localAgentNote.textContent = 'CLI agent is paired and handling replies. No local model download needed.';
+  } else if (local.agentPaired) {
+    localAgentPill.textContent = 'Paired';
+    localAgentPill.className = 'pill ok';
+    localAgentNote.textContent = 'CLI agent is paired. Click Use CLI agent to switch replies to it.';
+  } else if (local.agentWaiting) {
+    localAgentPill.textContent = 'Waiting for agent…';
+    localAgentPill.className = 'pill warn';
+    localAgentNote.textContent = 'Paste the 1-line prompt into Codex, Claude Code, or Gemini CLI. It will connect automatically.';
+  } else if (isAgent) {
+    localAgentPill.textContent = 'Not paired';
+    localAgentPill.className = 'pill warn';
+    localAgentNote.textContent = 'Copy the 1-line prompt and paste it into Codex, Claude Code, or Gemini CLI to pair.';
+  } else {
+    localAgentPill.textContent = 'No download needed';
+    localAgentPill.className = 'pill accent';
+    localAgentNote.textContent = 'Use your existing Codex, Claude Code, Gemini CLI, or other AI subscription. Copies a 1-line prompt pointing to a local instruction file.';
+  }
+  localCopyAgentBtn.className = isAgent && local.agentPaired ? 'btn secondary sm' : 'btn primary sm';
+  localUseAgentBtn.textContent = isAgent ? 'Use local model' : 'Use CLI agent';
+  localUseAgentBtn.className = isAgent ? 'btn ghost sm' : 'btn soft sm';
+  localAgentGuide.hidden = !local.agentGuidePath;
+  if (local.agentGuidePath) {
+    localAgentGuide.textContent = `Local instructions file: ${local.agentGuidePath}`;
+    localAgentGuide.title = local.agentGuidePath;
+  }
 
   if (isLlama) {
     localRuntimeHint.textContent = 'Default: runs self-contained inside HeySimp and downloads the engine automatically.';
@@ -2106,7 +2175,6 @@ function renderLocalEngine(s: SettingsSnapshot): void {
     localRuntimeHint.textContent = 'Using a paired CLI agent.';
     localRuntimeBadge.textContent = local.agentPaired ? 'CLI Agent paired' : 'CLI Agent';
     localRuntimeBadge.className = 'pill ' + (local.agentPaired ? 'ok' : 'warn');
-    localOverrideText.textContent = 'Advanced override: using a paired CLI agent.';
   }
 
   const selectedSpec = local.tiers.find((t) => t.id === local.selectedTier) ?? local.tiers[0];
@@ -2447,9 +2515,6 @@ function renderLocalEngine(s: SettingsSnapshot): void {
     localOllamaUrl.value = local.ollamaUrl;
   }
   localCompatSaved.textContent = local.compatible.hasKey ? 'API key saved' : '';
-  localAgentNote.textContent = local.agentPaired
-    ? 'A CLI agent is paired and ready.'
-    : 'Pair Codex, Claude Code, or another local agent.';
 }
 
 // ─── Event Wiring ─────────────────────────────────────────────
@@ -2964,7 +3029,15 @@ function bindEvents(): void {
     }
   });
   hsCopyAgentBtn.addEventListener('click', () => {
-    void dispatch({ type: 'copyAgentPrompt' }, { successToast: 'Copied CLI agent setup prompt.' });
+    void dispatch({ type: 'copyAgentPrompt' }, { successToast: 'Copied 1-line CLI agent prompt.' });
+  });
+  hsUseAgentBtn.addEventListener('click', () => {
+    if (snap?.engine.heysimp.chatOverride === 'agent') {
+      const modelId = snap.engine.heysimp.chatModel || snap.engine.heysimp.models[0]?.id;
+      if (modelId) void dispatch({ type: 'setHeySimpChatModel', modelId });
+    } else {
+      void dispatch({ type: 'useHeySimpAgent' });
+    }
   });
   hsCopyBridgeBtn.addEventListener('click', () => {
     void dispatch({ type: 'copyWorkBridge' }, { successToast: 'Copied PC Work Bridge instructions.' });
@@ -3042,10 +3115,14 @@ function bindEvents(): void {
     }
   });
   localCopyAgentBtn.addEventListener('click', () => {
-    void dispatch({ type: 'copyAgentPrompt' }, { successToast: 'Copied CLI agent setup prompt.' });
+    void dispatch({ type: 'copyAgentPrompt' }, { successToast: 'Copied 1-line CLI agent prompt.' });
   });
   localUseAgentBtn.addEventListener('click', () => {
-    void dispatch({ type: 'setLocalBackend', backend: 'agent' });
+    if (snap?.engine.local.backend === 'agent') {
+      void dispatch({ type: 'setLocalBackend', backend: 'llama_server' }, { successToast: 'Switched back to local model.' });
+    } else {
+      void dispatch({ type: 'setLocalBackend', backend: 'agent' });
+    }
   });
 
   // Global keyboard Escape handling

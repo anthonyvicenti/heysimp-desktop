@@ -153,6 +153,8 @@ export interface HeySimpEngineState {
   ollamaModel: string;
   compatible: { url: string; model: string; hasKey: boolean };
   agentPaired: boolean;
+  agentWaiting: boolean;
+  agentGuidePath: string;
   workBridgeAvailable: boolean;
 }
 
@@ -194,6 +196,8 @@ export interface LocalEngineState {
   gameFriendlySleep: boolean;
   compatible: { url: string; model: string; hasKey: boolean };
   agentPaired: boolean;
+  agentWaiting: boolean;
+  agentGuidePath: string;
 }
 
 export interface EngineState {
@@ -272,6 +276,7 @@ export type SettingsAction =
   | { type: 'openModulesWindow' }
   // AI Engine
   | { type: 'setHeySimpChatModel'; modelId: string }
+  | { type: 'useHeySimpAgent' }
   | { type: 'setLocalBackend'; backend: LocalEngineState['backend'] }
   | { type: 'setLocalTier'; tier: HardwareTierId }
   | { type: 'setupLocalTier'; tier: HardwareTierId; backend: LocalLlmBackend; modelId?: string; useAlternative?: boolean }

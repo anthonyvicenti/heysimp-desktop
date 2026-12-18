@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -57,11 +57,16 @@ function setupHub(t: TestContext) {
     close: () => undefined,
     voices: async () => ['Microsoft Zira Desktop', 'Microsoft David Desktop'],
   };
+  const clips: string[] = [];
+  const copy = (text: string) => {
+    clips.push(text);
+    return true;
+  };
   const welcome = new Welcome({
     folder: path.join(root, 'local'),
     speech,
     push: () => undefined,
-    copy: () => true,
+    copy,
     connect: async () => undefined,
     back: () => undefined,
     modules: () => undefined,
@@ -74,7 +79,7 @@ function setupHub(t: TestContext) {
   const connections = new Connections(root, null, vault, {
     speech,
     pocket,
-    copy: () => true,
+    copy,
     notice: () => undefined,
     modules: () => undefined,
     welcome: () => welcome,
@@ -160,7 +165,7 @@ function setupHub(t: TestContext) {
     pocket.close();
   });
 
-  return { hub, local, pocket, pushed, speechCalls, getMode: () => mode, getStarterCalls: () => starterCalls };
+  return { hub, local, pocket, welcome, connections, clips, pushed, speechCalls, getMode: () => mode, getStarterCalls: () => starterCalls };
 }
 
 test('SettingsHub serves 5 starter bodies, local character switching, local VRM import, Pocket TTS voice cloning, and 4-tier hardware detection', async (t) => {
@@ -696,4 +701,51 @@ test('SettingsHub filters legacy starters (Ahri, Ryuko, Maomao, etc.) from HeySi
   );
   // Wearing filtered legacy starter falls back cleanly to previewing Ayaka.
   assert.equal(snap.snapshot.look.preview?.model.slug, 'ayaka');
+});
+
+test('SettingsHub copies a one-line CLI agent prompt pointing to INSTRUCTIONS.md, reports live pairing status, and routes local chat through chatAgent', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { hub, welcome, connections, clips } = setupHub(t);
+  await welcome.choose('local');
+
+  const copied = await hub.act({ type: 'copyAgentPrompt' });
+  assert.equal(copied.snapshot.error, '');
+  assert.equal(clips.length, 1);
+  assert.equal(clips[0]!.includes('\n'), false);
+  const guidePath = copied.snapshot.engine.local.agentGuidePath;
+  assert.ok(guidePath.endsWith('INSTRUCTIONS.md'));
+  assert.ok(clips[0]!.includes(guidePath));
+  assert.equal(existsSync(guidePath), true);
+  assert.match(readFileSync(guidePath, 'utf8'), /request\.json/);
+  assert.equal(copied.snapshot.engine.local.agentWaiting, true);
+  assert.equal(copied.snapshot.engine.local.agentPaired, false);
+
+  const room = path.dirname(guidePath);
+  const setupReq = JSON.parse(readFileSync(path.join(room, 'request.json'), 'utf8')) as { id: string; type: string };
+  assert.equal(setupReq.type, 'setup');
+  writeFileSync(path.join(room, 'reply.json'), JSON.stringify({ id: setupReq.id, speech: true }));
+  t.mock.timers.tick(200);
+
+  const active = await hub.act({ type: 'setLocalBackend', backend: 'agent' });
+  assert.equal(active.snapshot.engine.local.backend, 'agent');
+  assert.equal(active.snapshot.engine.local.agentPaired, true);
+  assert.equal(active.snapshot.engine.local.agentWaiting, false);
+  assert.equal(active.snapshot.status.ok, true);
+  assert.equal(active.snapshot.status.label, 'Local · CLI Agent');
+
+  const replyPromise = connections.chatAgent(
+    [{ role: 'user', content: 'Hello from local chat!' }],
+    new AbortController().signal,
+    { name: 'Ayaka', personality: 'Warm and bright.' },
+  );
+  const chatReq = JSON.parse(readFileSync(path.join(room, 'request.json'), 'utf8')) as {
+    id: string; type: string; task?: string; name: string; text: string;
+  };
+  assert.equal(chatReq.type, 'chat');
+  assert.equal(chatReq.task, undefined);
+  assert.equal(chatReq.name, 'Ayaka');
+  assert.equal(chatReq.text, 'Hello from local chat!');
+  writeFileSync(path.join(room, 'reply.json'), JSON.stringify({ id: chatReq.id, text: 'Hey there!' }));
+  t.mock.timers.tick(200);
+  assert.equal(await replyPromise, 'Hey there!');
 });

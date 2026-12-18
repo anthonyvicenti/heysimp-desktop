@@ -22,6 +22,7 @@ interface Ports {
   character(): string;
   welcome(): Welcome;
   canChange(): boolean;
+  onAgentChange?: (paired: boolean) => void;
   request?: typeof fetch;
 }
 
@@ -52,6 +53,39 @@ export class Connections {
     return this.agent.assist(prompt, active);
   }
 
+  async chatAgent(
+    messages: Message[],
+    signal: AbortSignal,
+    persona?: { name: string; personality: string },
+  ): Promise<string> {
+    const active = AbortSignal.any([signal, this.lifetime.signal]);
+    if (!this.active()) throw Error('CLI agent is not available right now.');
+    if (this.profile.connected) return this.reply(messages, active);
+    const last = messages.findLast(m => m.role === 'user');
+    if (!last) throw Error('Send a message first.');
+    return this.ports.welcome().replyAgent(last.content, active, persona);
+  }
+
+  get agentPaired(): boolean {
+    if (this.profile.connected) {
+      const status = this.agent?.view().status;
+      return status === 'ready' || status === 'responding';
+    }
+    return this.ports.welcome().paired;
+  }
+
+  get agentWaiting(): boolean {
+    return this.profile.connected
+      ? this.agent?.view().status === 'waiting'
+      : this.ports.welcome().agentStatus === 'waiting';
+  }
+
+  get agentInstructionFile(): string {
+    return this.profile.connected
+      ? (this.agent?.instructionFile ?? '')
+      : this.ports.welcome().agentInstructionFile;
+  }
+
   worker(options: WorkerClientOptions): ProviderWorker {
     return new ProviderWorker(options, {
       profile: this.profile,
@@ -65,10 +99,14 @@ export class Connections {
       root: this.agentFolder, connected: true,
       character: { name: 'Companion', personality: 'Use the active HeySimp character provided for each message.' },
       changed: state => {
-        if (state.status === 'ready' && this.profile.chat === 'agent' && !this.lifetime.signal.aborted) {
-          if (!this.paired) this.ports.notice('Character agent connected.');
-          this.paired = true;
+        if (this.lifetime.signal.aborted) return;
+        const ready = state.status === 'ready' || state.status === 'responding';
+        if (ready && !this.paired && this.profile.chat === 'agent') {
+          this.ports.notice('Character agent connected.');
         }
+        const changed = ready !== this.paired;
+        this.paired = ready;
+        if (changed || state.status === 'closed') this.ports.onAgentChange?.(ready);
       },
     });
   }
@@ -82,8 +120,7 @@ export class Connections {
   }
 
   private view(): ProviderView {
-    return this.profile.view(this.profile.connected
-      ? this.agent?.view().status === 'ready' : this.ports.welcome().paired);
+    return this.profile.view(this.agentPaired);
   }
 
   async quickOllama(): Promise<boolean> {
