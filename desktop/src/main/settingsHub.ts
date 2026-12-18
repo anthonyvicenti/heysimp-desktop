@@ -53,8 +53,10 @@ import { pro2dRequests, sendPro2d } from '../../../engine/lib/pro2dRequests.ts';
 import { toBase64, type Character, type Core } from '../../shared/index.ts';
 import type { Appearance } from '../lib/appearance';
 import {
+  findModelOptionByGguf,
   HARDWARE_TIERS,
   isHardwareTierId,
+  resolveTierModel,
   tierSpec,
   type HardwareProfile,
   type HardwareTierId,
@@ -774,7 +776,12 @@ export class SettingsHub {
     const pocket = this.deps.pocketTts();
     const local = this.deps.localCompanion();
     const spec = tierSpec(localCfg.tier);
-    const opt = spec.primary;
+    const activeOpt = spec.models.find((m) =>
+      localCfg.backend === 'ollama'
+        ? m.ollamaTag.toLowerCase() === localCfg.model.toLowerCase()
+        : m.ggufFilename.toLowerCase() === localCfg.model.toLowerCase(),
+    );
+    const opt = activeOpt ?? spec.primary;
 
     const llmInstalled = localCfg.backend === 'ollama'
       ? llmStatus.ollamaRunning && llmStatus.ollamaModels.some((m) => m === opt.ollamaTag || m.startsWith(`${opt.ollamaTag}:`))
@@ -2018,7 +2025,7 @@ export class SettingsHub {
         }
         case 'setupLocalTier': {
           const spec = tierSpec(action.tier);
-          const opt = action.useAlternative ? spec.alternative : spec.primary;
+          const opt = resolveTierModel(spec, action.modelId, action.useAlternative);
           const llm = this.deps.localLlm();
           llm.setBackend(action.backend);
           this.deps.saveLocalLlmConfig({ backend: action.backend, tier: action.tier });
@@ -2204,7 +2211,7 @@ export class SettingsHub {
               const cfg = this.deps.getLocalLlmConfig();
               const backend: LocalLlmBackend = cfg.backend === 'ollama' ? 'ollama' : 'llama_server';
               const spec = tierSpec(action.tier);
-              const opt = action.useAlternative ? spec.alternative : spec.primary;
+              const opt = resolveTierModel(spec, action.modelId, action.useAlternative);
               const llm = this.deps.localLlm();
               llm.setBackend(backend);
               this.deps.saveLocalLlmConfig({ backend, tier: action.tier });
@@ -2283,15 +2290,17 @@ export class SettingsHub {
         }
         case 'selectLocalModel': {
           const url = action.ollamaUrl?.trim() || this.deps.getLocalLlmConfig().ollamaUrl;
-          this.deps.saveLocalLlmConfig({ model: action.model.trim(), ollamaUrl: url });
+          const cleanModel = action.model.trim();
+          this.deps.saveLocalLlmConfig({ model: cleanModel, ollamaUrl: url });
           const cfg = this.deps.getLocalLlmConfig();
           const cur = this.deps.connections().profile.view(false);
           if (cfg.backend === 'ollama') {
-            this.deps.connections().profile.save({ ...cur, chat: 'ollama', ollama: { url, model: action.model.trim() } });
+            this.deps.connections().profile.save({ ...cur, chat: 'ollama', ollama: { url, model: cleanModel } });
           } else if (cfg.backend === 'llama_server') {
             this.deps.connections().profile.save({ ...cur, chat: 'llama_server' });
           }
-          this.notice = `Selected ${action.model.trim()}.`;
+          const display = findModelOptionByGguf(cleanModel)?.name ?? cleanModel;
+          this.notice = `Selected ${display}.`;
           this.emit();
           return { snapshot: this.buildSnapshot() };
         }

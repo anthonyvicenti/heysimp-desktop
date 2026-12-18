@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  allModelOptions,
   BACKEND_COMPARISON,
   classifyHardware,
   DEFAULT_LOCAL_LLM_BACKEND,
   findModelOptionByGguf,
+  findModelOptionById,
   HARDWARE_TIERS,
+  resolveTierModel,
   selectLlamaCppAsset,
   splitSpeakableSentences,
   tierSpec,
@@ -20,17 +23,33 @@ test('hardware catalog exposes all 4 GPU tiers and llama_server default backend 
   assert.equal(DEFAULT_LOCAL_LLM_BACKEND, 'llama_server');
   assert.deepEqual(BACKEND_COMPARISON.map((b) => b.id), ['llama_server', 'ollama']);
   assert.equal(tierSpec('moderate_gpu').primary.supportsVision, true);
+  const seenIds = new Set<string>();
+  const seenMmprojs = new Set<string>();
   for (const tier of HARDWARE_TIERS) {
-    for (const opt of [tier.primary, tier.alternative]) {
+    assert.ok(tier.models.length >= 4, `tier ${tier.id} should offer at least 4 models`);
+    assert.equal(tier.models[0]?.id, tier.primary.id);
+    for (const opt of tier.models) {
+      assert.equal(seenIds.has(opt.id), false, `duplicate model id: ${opt.id}`);
+      seenIds.add(opt.id);
+      assert.ok(opt.pros.length >= 1, `${opt.id} should list pros`);
+      assert.ok(opt.cons.length >= 1, `${opt.id} should list cons`);
       if (opt.supportsVision) {
         assert.match(opt.mmprojFilename ?? '', /^mmproj-.*\.gguf$/i);
         assert.match(opt.mmprojUrl ?? '', /^https:\/\/huggingface\.co\/.*mmproj-.*\.gguf$/i);
+        assert.equal(seenMmprojs.has(opt.mmprojFilename!), false, `duplicate local mmproj filename: ${opt.mmprojFilename}`);
+        seenMmprojs.add(opt.mmprojFilename!);
       }
     }
   }
+  assert.ok(allModelOptions().length >= 17);
+  assert.equal(findModelOptionById('gpt-oss-20b')?.isMoE, true);
+  assert.equal(findModelOptionById('qwen4-35b-a3b')?.extraShards?.length, 1);
+  assert.equal(resolveTierModel(tierSpec('strong_gpu'), 'qwen3.8-27b').id, 'qwen3.8-27b');
+  assert.equal(resolveTierModel(tierSpec('moderate_gpu'), undefined, true).id, 'qwen3.5-9b');
   assert.equal(findModelOptionByGguf('gemma-4-e4b-it-Q4_K_M.gguf')?.id, 'gemma4-e4b');
   assert.equal(findModelOptionByGguf('google_gemma-4-E4B-it-Q4_K_M.gguf')?.id, 'gemma4-e4b');
   assert.equal(findModelOptionByGguf('Qwen3.5-4B-Q4_K_M.gguf')?.id, 'qwen3.5-4b');
+  assert.equal(findModelOptionByGguf('gemma-4-12b-it-Q4_K_M.gguf')?.id, 'gemma4-12b');
   assert.equal(findModelOptionByGguf('unknown-model.gguf'), undefined);
 });
 

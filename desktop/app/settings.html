@@ -604,7 +604,14 @@
             <button type="button" id="local-reset-builtin" class="btn soft xs">Reset to built-in</button>
           </div>
 
-          <div id="local-tiers" class="tier-grid" role="group" aria-label="Hardware tier"></div>
+          <div class="tier-browser stack-sm">
+            <div id="local-tiers" class="tier-tabs" role="tablist" aria-label="Hardware tier"></div>
+            <div id="local-tier-summary" class="tier-summary">
+              <span id="local-tier-hint" class="muted-xs"></span>
+              <span id="local-tier-speed" class="pill"></span>
+            </div>
+            <div id="local-model-cards" class="llm-card-grid" role="tabpanel" aria-label="Models for selected hardware tier"></div>
+          </div>
 
           <div class="card stack-sm">
             <div class="row-between wrap gap-sm">
@@ -619,11 +626,6 @@
             </div>
 
             <div id="local-bundle-list" class="bundle-list" role="group" aria-label="Local components to download"></div>
-
-            <label id="local-alt-wrap" class="check-row muted-xs" hidden>
-              <input id="local-alt-check" type="checkbox">
-              <span id="local-alt-label"></span>
-            </label>
 
             <progress id="local-setup-progress" class="bar" max="100" value="0" hidden></progress>
             <p id="local-setup-note" class="muted-xs" hidden></p>

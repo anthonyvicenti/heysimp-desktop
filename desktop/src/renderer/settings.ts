@@ -6,7 +6,7 @@
 import type { AvatarFormat } from '../../../engine/core/contract/avatars.ts';
 import { madeUpVoice, TALK_PREVIEW_MS } from '../../../engine/lib/stagePreview.ts';
 import { FRAMES, type Appearance } from '../lib/appearance';
-import type { HardwareTierId, HardwareTierSpec, LocalLlmBackend } from '../lib/hardware';
+import type { HardwareModelOption, HardwareTierId, HardwareTierSpec, LocalLlmBackend } from '../lib/hardware';
 import type {
   AppMode,
   LocalDownloadItemId,
@@ -282,12 +282,12 @@ const rtLlamaBtn = el<HTMLButtonElement>('rt-llama');
 const localRuntimeBadge = el('local-runtime-badge');
 const localRuntimeHint = el('local-runtime-hint');
 const localTiers = el('local-tiers');
+const localTierHint = el('local-tier-hint');
+const localTierSpeed = el('local-tier-speed');
+const localModelCards = el('local-model-cards');
 const localSelectedModelTitle = el('local-selected-model-title');
 const localBundleList = el('local-bundle-list');
 const localCancelBtn = el<HTMLButtonElement>('local-cancel-btn');
-const localAltWrap = el('local-alt-wrap');
-const localAltCheck = el<HTMLInputElement>('local-alt-check');
-const localAltLabel = el('local-alt-label');
 const localSetupBtn = el<HTMLButtonElement>('local-setup-btn');
 const localSetupProgress = el<HTMLProgressElement>('local-setup-progress');
 const localSetupNote = el('local-setup-note');
@@ -359,7 +359,7 @@ let hsAdvDirty = false;
 let hsAdvSyncedKey = '';
 let localAdvDirty = false;
 let localAdvSyncedKey = '';
-let useAlternativeModel = false;
+let selectedLocalModelId = '';
 let lastTierId: HardwareTierId | null = null;
 let localSetupDismissed = false;
 const CORE_LOCAL_ITEMS: readonly LocalDownloadItemId[] = ['whisper', 'llm', 'pocket_tts'];
@@ -2022,13 +2022,11 @@ function renderHeySimpEngine(s: SettingsSnapshot): void {
   hsCopyBridgeBtn.hidden = !hs.workBridgeAvailable;
 }
 
-function isTierModelInstalled(
+function isModelOptionInstalled(
   local: SettingsSnapshot['engine']['local'],
-  tier: HardwareTierSpec,
+  opt: HardwareModelOption,
   backend: LocalLlmBackend,
-  useAlt: boolean,
 ): boolean {
-  const opt = useAlt ? tier.alternative : tier.primary;
   if (backend === 'ollama') {
     if (!local.ollamaRunning) return false;
     const tag = opt.ollamaTag.toLowerCase();
@@ -2039,6 +2037,27 @@ function isTierModelInstalled(
   }
   return local.llamaServerInstalled && local.installedGgufs.includes(opt.ggufFilename);
 }
+
+function isModelOptionActive(
+  local: SettingsSnapshot['engine']['local'],
+  opt: HardwareModelOption,
+  backend: LocalLlmBackend,
+): boolean {
+  const cur = local.selectedModel.trim().toLowerCase();
+  if (!cur) return false;
+  if (backend === 'ollama') {
+    const tag = opt.ollamaTag.toLowerCase();
+    return cur === tag || cur.startsWith(`${tag}:`) || tag.startsWith(`${cur}:`);
+  }
+  return cur === opt.ggufFilename.toLowerCase();
+}
+
+const TIER_TAB_SHORT: Record<HardwareTierId, { title: string; sub: string }> = {
+  no_gpu: { title: 'No GPU', sub: 'CPU' },
+  weak_gpu: { title: 'Weak GPU', sub: '4–6 GB' },
+  moderate_gpu: { title: 'Moderate GPU', sub: '8–12 GB' },
+  strong_gpu: { title: 'Strong GPU', sub: '16–32+ GB' },
+};
 
 function renderLocalEngine(s: SettingsSnapshot): void {
   const local = s.engine.local;
@@ -2090,95 +2109,178 @@ function renderLocalEngine(s: SettingsSnapshot): void {
     localOverrideText.textContent = 'Advanced override: using a paired CLI agent.';
   }
 
-  // Reset alternative checkbox if tier changed
-  if (lastTierId !== local.selectedTier) {
-    lastTierId = local.selectedTier;
-    useAlternativeModel = false;
-    localAltCheck.checked = false;
-  }
-
-  // 4 Hardware Tier Cards
-  const tierFrag = document.createDocumentFragment();
-  for (const tier of local.tiers) {
-    const isSelected = tier.id === local.selectedTier;
-    const isRecommended = hw?.recommendedTier === tier.id;
-
-    const card = document.createElement('button');
-    card.type = 'button';
-    card.className = 'tier-card';
-    card.setAttribute('aria-pressed', String(isSelected));
-
-    const head = document.createElement('div');
-    head.className = 'tier-head';
-    const label = document.createElement('span');
-    label.className = 'tier-label';
-    label.textContent = tier.label;
-    head.append(label);
-
-    if (isRecommended) {
-      const rec = document.createElement('span');
-      rec.className = 'pill accent';
-      rec.textContent = 'Recommended';
-      head.append(rec);
-    } else if (tier.badge) {
-      const badge = document.createElement('span');
-      badge.className = 'pill';
-      badge.textContent = tier.badge;
-      head.append(badge);
-    }
-
-    const modelName = document.createElement('span');
-    modelName.className = 'tier-model';
-    modelName.textContent = tier.primary.name;
-
-    const meta = document.createElement('div');
-    meta.className = 'tier-meta';
-
-    const sizeText = document.createElement('span');
-    sizeText.textContent = `${tier.primary.downloadGb.toFixed(1)} GB`;
-    meta.append(sizeText);
-
-    if (tier.estimatedTokPerSec) {
-      const sep = document.createElement('span');
-      sep.textContent = '·';
-      const speed = document.createElement('span');
-      speed.textContent = tier.estimatedTokPerSec;
-      meta.append(sep, speed);
-    }
-
-    if (tier.primary.supportsVision) {
-      const vis = document.createElement('span');
-      vis.className = 'pill ok';
-      vis.textContent = 'Vision';
-      meta.append(vis);
-    }
-
-    const hint = document.createElement('span');
-    hint.className = 'tier-hint';
-    hint.textContent = tier.hardwareHint;
-
-    card.append(head, modelName, meta, hint);
-    card.addEventListener('click', () => {
-      if (!isSelected) void dispatch({ type: 'setLocalTier', tier: tier.id });
-    });
-    tierFrag.append(card);
-  }
-  localTiers.replaceChildren(tierFrag);
-
-  // Setup & Download Checklist
   const selectedSpec = local.tiers.find((t) => t.id === local.selectedTier) ?? local.tiers[0];
   const runtimeBackend: LocalLlmBackend = local.backend === 'ollama' ? 'ollama' : 'llama_server';
   const bundle = local.setupBundle;
   const working = bundle.running || local.setupState === 'downloading' || local.setupState === 'starting';
 
+  // Sync selected model when tier changes or on initial render
   if (selectedSpec) {
-    const hasAlt = selectedSpec.alternative.id !== selectedSpec.primary.id;
-    localAltWrap.hidden = !hasAlt;
-    if (hasAlt) {
-      localAltLabel.textContent = `Use alternative AI brain: ${selectedSpec.alternative.name} (${selectedSpec.alternative.downloadGb.toFixed(1)} GB)`;
+    const tierModels = selectedSpec.models.length ? selectedSpec.models : [selectedSpec.primary, selectedSpec.alternative];
+    const hasCurrent = tierModels.some((m) => m.id === selectedLocalModelId);
+    if (lastTierId !== local.selectedTier || !hasCurrent) {
+      lastTierId = local.selectedTier;
+      const activeInTier = tierModels.find((m) => isModelOptionActive(local, m, runtimeBackend));
+      selectedLocalModelId = activeInTier?.id ?? selectedSpec.primary.id;
     }
-    const chosen = hasAlt && useAlternativeModel ? selectedSpec.alternative : selectedSpec.primary;
-    const llmInstalledNow = isTierModelInstalled(local, selectedSpec, runtimeBackend, hasAlt && useAlternativeModel);
+  }
+
+  // 4 Hardware Tier Tabs
+  const tierFrag = document.createDocumentFragment();
+  for (const tier of local.tiers) {
+    const isSelected = tier.id === local.selectedTier;
+    const isRecommended = hw?.recommendedTier === tier.id;
+    const short = TIER_TAB_SHORT[tier.id];
+
+    const tabBtn = document.createElement('button');
+    tabBtn.type = 'button';
+    tabBtn.className = 'tier-tab';
+    tabBtn.setAttribute('role', 'tab');
+    tabBtn.setAttribute('aria-selected', String(isSelected));
+    tabBtn.title = tier.hardwareHint;
+
+    const titleEl = document.createElement('span');
+    titleEl.className = 'tier-tab-label';
+    titleEl.textContent = short?.title ?? tier.label;
+
+    const subEl = document.createElement('span');
+    subEl.className = isRecommended ? 'tier-tab-rec' : 'tier-tab-sub';
+    subEl.textContent = isRecommended ? `${short?.sub ?? tier.badge} · Best fit` : (short?.sub ?? tier.badge);
+
+    tabBtn.append(titleEl, subEl);
+    tabBtn.addEventListener('click', () => {
+      if (!isSelected) void dispatch({ type: 'setLocalTier', tier: tier.id });
+    });
+    tierFrag.append(tabBtn);
+  }
+  localTiers.replaceChildren(tierFrag);
+
+  // Model Cards inside the selected tier tab + Setup & Download Checklist
+  if (selectedSpec) {
+    localTierHint.textContent = selectedSpec.hardwareHint;
+    localTierSpeed.textContent = selectedSpec.estimatedTokPerSec || '';
+    localTierSpeed.hidden = !selectedSpec.estimatedTokPerSec;
+
+    const tierModels = selectedSpec.models.length ? selectedSpec.models : [selectedSpec.primary, selectedSpec.alternative];
+    const chosen = tierModels.find((m) => m.id === selectedLocalModelId) ?? selectedSpec.primary;
+    const isCpuTier = selectedSpec.id === 'no_gpu';
+
+    const cardFrag = document.createDocumentFragment();
+    for (let i = 0; i < tierModels.length; i++) {
+      const opt = tierModels[i]!;
+      const isSelectedCard = opt.id === chosen.id;
+      const installed = isModelOptionInstalled(local, opt, runtimeBackend);
+      const active = installed && isModelOptionActive(local, opt, runtimeBackend);
+
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'llm-card';
+      card.setAttribute('aria-pressed', String(isSelectedCard));
+      card.disabled = working;
+
+      const head = document.createElement('div');
+      head.className = 'llm-card-head';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'llm-card-name';
+      nameEl.textContent = opt.name;
+
+      const badges = document.createElement('span');
+      badges.className = 'llm-card-badges';
+      if (active) {
+        const b = document.createElement('span');
+        b.className = 'pill ok';
+        b.textContent = 'Active';
+        badges.append(b);
+      } else if (installed) {
+        const b = document.createElement('span');
+        b.className = 'pill ok';
+        b.textContent = 'Installed';
+        badges.append(b);
+      } else if (i === 0) {
+        const b = document.createElement('span');
+        b.className = 'pill accent';
+        b.textContent = 'Top pick';
+        badges.append(b);
+      }
+      head.append(nameEl, badges);
+
+      const specs = document.createElement('div');
+      specs.className = 'llm-card-specs';
+      const memUnit = isCpuTier ? 'RAM' : 'VRAM';
+      const speedText = opt.estimatedTokPerSec || selectedSpec.estimatedTokPerSec;
+      const parts = [
+        `${opt.downloadGb.toFixed(1)} GB`,
+        `~${opt.ramOrVramGb.toFixed(1)} GB ${memUnit}`,
+        ...(speedText ? [speedText] : []),
+      ];
+      const specText = document.createElement('span');
+      specText.textContent = parts.join(' · ');
+      specs.append(specText);
+      if (opt.supportsVision) {
+        const vis = document.createElement('span');
+        vis.className = 'pill ok';
+        vis.textContent = 'Vision';
+        specs.append(vis);
+      }
+      if (opt.isMoE) {
+        const moe = document.createElement('span');
+        moe.className = 'pill accent';
+        moe.textContent = 'MoE';
+        specs.append(moe);
+      }
+
+      const desc = document.createElement('p');
+      desc.className = 'llm-card-desc';
+      desc.textContent = opt.notes;
+
+      const pcWrap = document.createElement('div');
+      pcWrap.className = 'llm-pros-cons';
+      for (const pro of opt.pros ?? []) {
+        const line = document.createElement('span');
+        line.className = 'llm-pro';
+        const mark = document.createElement('span');
+        mark.className = 'llm-pro-mark';
+        mark.setAttribute('aria-hidden', 'true');
+        mark.textContent = '+';
+        const txt = document.createElement('span');
+        txt.textContent = pro;
+        line.append(mark, txt);
+        pcWrap.append(line);
+      }
+      for (const con of opt.cons ?? []) {
+        const line = document.createElement('span');
+        line.className = 'llm-con';
+        const mark = document.createElement('span');
+        mark.className = 'llm-con-mark';
+        mark.setAttribute('aria-hidden', 'true');
+        mark.textContent = '−';
+        const txt = document.createElement('span');
+        txt.textContent = con;
+        line.append(mark, txt);
+        pcWrap.append(line);
+      }
+
+      card.append(head, specs, desc);
+      if (pcWrap.childElementCount > 0) card.append(pcWrap);
+
+      card.addEventListener('click', () => {
+        selectedLocalModelId = opt.id;
+        if (installed && !active) {
+          const modelValue = runtimeBackend === 'ollama' ? opt.ollamaTag : opt.ggufFilename;
+          void dispatch({
+            type: 'selectLocalModel',
+            model: modelValue,
+            ...(runtimeBackend === 'ollama' ? { ollamaUrl: local.ollamaUrl } : {}),
+          });
+        } else if (snap) {
+          renderLocalEngine(snap);
+        }
+      });
+      cardFrag.append(card);
+    }
+    localModelCards.replaceChildren(cardFrag);
+
+    const llmInstalledNow = isModelOptionInstalled(local, chosen, runtimeBackend);
 
     // Render the 4 checkable local components
     const listFrag = document.createDocumentFragment();
@@ -2189,6 +2291,11 @@ function renderLocalEngine(s: SettingsSnapshot): void {
       const isLlm = item.id === 'llm';
       const effectiveInstalled = isLlm ? llmInstalledNow : item.installed;
       const effectiveLabel = isLlm ? `AI Brain (${chosen.name})` : item.label;
+      const effectiveDetail = isLlm
+        ? (runtimeBackend === 'ollama'
+            ? `${chosen.ollamaTag} via Ollama`
+            : `${chosen.name}${chosen.supportsVision ? ' + Screen Look vision' : ''} · built-in local AI`)
+        : item.detail;
       const effectiveSizeGb = isLlm ? chosen.downloadGb : item.sizeGb;
       const effectiveSizeLabel = isLlm ? `~${chosen.downloadGb.toFixed(1)} GB` : item.sizeLabel;
       const checked = checkedBundleItems.has(item.id);
@@ -2251,7 +2358,7 @@ function renderLocalEngine(s: SettingsSnapshot): void {
 
       const detail = document.createElement('small');
       detail.className = 'muted-xs';
-      detail.textContent = item.detail;
+      detail.textContent = effectiveDetail;
       copy.append(head, detail);
 
       mainLabel.append(cb, copy);
@@ -2280,7 +2387,7 @@ function renderLocalEngine(s: SettingsSnapshot): void {
     localSelectedModelTitle.textContent = pendingCount > 0
       ? `${pendingCount} selected to download (${formatSize(pendingGb)} total)`
       : checkedBundleItems.size > 0
-        ? 'All selected local components are ready.'
+        ? `All selected local components are ready (${chosen.name}).`
         : 'Check the components you want to download.';
 
     localCancelBtn.hidden = !bundle.running;
@@ -2298,8 +2405,10 @@ function renderLocalEngine(s: SettingsSnapshot): void {
       localSetupBtn.className = 'btn primary';
     }
   } else {
+    localTierHint.textContent = '';
+    localTierSpeed.hidden = true;
+    localModelCards.replaceChildren();
     localSelectedModelTitle.textContent = 'Choose a hardware tier above';
-    localAltWrap.hidden = true;
     localCancelBtn.hidden = true;
     localSetupBtn.disabled = true;
   }
@@ -2876,10 +2985,6 @@ function bindEvents(): void {
       void dispatch({ type: 'setLocalBackend', backend: 'llama_server' });
     }
   });
-  localAltCheck.addEventListener('change', () => {
-    useAlternativeModel = localAltCheck.checked;
-    if (snap) renderLocalEngine(snap);
-  });
   localSetupBtn.addEventListener('click', () => {
     if (!snap || checkedBundleItems.size === 0) return;
     const local = snap.engine.local;
@@ -2887,7 +2992,7 @@ function bindEvents(): void {
       type: 'downloadLocalBundle',
       items: [...checkedBundleItems],
       tier: local.selectedTier,
-      ...(useAlternativeModel ? { useAlternative: true } : {}),
+      ...(selectedLocalModelId ? { modelId: selectedLocalModelId } : {}),
     });
   });
   localCancelBtn.addEventListener('click', () => {

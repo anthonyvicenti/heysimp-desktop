@@ -61,11 +61,12 @@ const DEFAULT_LLAMA_RELEASE_API = 'https://api.github.com/repos/ggml-org/llama.c
 const DEFAULT_IDLE_MS = 10 * 60_000;
 const GAME_FRIENDLY_IDLE_MS = 3 * 60_000;
 const DEFAULT_CHAT_MAX_TOKENS = 384;
-const MAX_GGUF_BYTES = 24 * 1024 ** 3; // 24 GB safety cap
+const MAX_GGUF_BYTES = 40 * 1024 ** 3; // 40 GB safety cap
 const MAX_RUNTIME_ARCHIVE_BYTES = 250 * 1024 ** 2; // 250 MB safety cap
 const MAX_RUNTIME_EXTRACTED_BYTES = 512 * 1024 ** 2; // 512 MB total extracted safety cap
 const SAFE_GGUF_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,160}\.gguf$/;
 const MMPROJ_PREFIX = /^mmproj-/i;
+const SECONDARY_SHARD_RE = /-(?:0000[2-9]|000[1-9]\d|00[1-9]\d{2}|0[1-9]\d{3}|[1-9]\d{4})-of-\d{5}\.gguf$/i;
 const SAFE_OLLAMA_MODEL = /^[a-z0-9][a-z0-9._/-]*(?::[a-z0-9][a-z0-9._-]*)?$/i;
 const SAFE_RUNTIME_FILE = /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}$/;
 
@@ -408,7 +409,14 @@ export class LocalLlm {
     if (!existsSync(this.llmDir)) return [];
     try {
       return readdirSync(this.llmDir)
-        .filter((f) => SAFE_GGUF_NAME.test(f) && !MMPROJ_PREFIX.test(f))
+        .filter((f) => {
+          if (!SAFE_GGUF_NAME.test(f) || MMPROJ_PREFIX.test(f) || SECONDARY_SHARD_RE.test(f)) return false;
+          const opt = findModelOptionByGguf(f);
+          if (opt?.extraShards?.length) {
+            return opt.extraShards.every((shard) => existsSync(path.join(this.llmDir, shard.filename)));
+          }
+          return true;
+        })
         .sort();
     } catch {
       return [];
@@ -911,20 +919,32 @@ export class LocalLlm {
     progress?: (fraction: number, note: string) => void,
     signal?: AbortSignal,
   ): Promise<string> {
+    const shards = [
+      { filename: option.ggufFilename, url: option.ggufUrl },
+      ...(option.extraShards ?? []),
+    ];
     const hasMmproj = Boolean(option.mmprojFilename && option.mmprojUrl);
     const mainWeight = hasMmproj ? 0.88 : 1;
+    const shardWeight = mainWeight / shards.length;
     try {
-      const dest = await this.downloadGgufFile(
-        option.ggufFilename,
-        option.ggufUrl,
-        option.name,
-        (frac, note) => {
-          const scaled = frac * mainWeight;
-          this.setState('downloading', note, scaled);
-          progress?.(scaled, note);
-        },
-        signal,
-      );
+      let primaryDest = '';
+      for (let i = 0; i < shards.length; i++) {
+        const shard = shards[i]!;
+        const shardLabel = shards.length > 1 ? `${option.name} (part ${i + 1}/${shards.length})` : option.name;
+        const baseOffset = i * shardWeight;
+        const saved = await this.downloadGgufFile(
+          shard.filename,
+          shard.url,
+          shardLabel,
+          (frac, note) => {
+            const scaled = baseOffset + frac * shardWeight;
+            this.setState('downloading', note, scaled);
+            progress?.(scaled, note);
+          },
+          signal,
+        );
+        if (i === 0) primaryDest = saved;
+      }
       if (hasMmproj) {
         try {
           await this.downloadMmproj(
@@ -945,7 +965,7 @@ export class LocalLlm {
       this.activeModel = option.ggufFilename;
       this.setState('ready', `${option.name} ready.`, 1);
       progress?.(1, `${option.name} ready.`);
-      return dest;
+      return primaryDest;
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Model download failed.';
       this.setState('error', msg, 0);

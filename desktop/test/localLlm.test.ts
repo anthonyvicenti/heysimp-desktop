@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { deflateRawSync, gzipSync } from 'node:zlib';
 
-import { tierSpec } from '../src/lib/hardware';
+import { findModelOptionById, tierSpec } from '../src/lib/hardware';
 import { buildLlamaServerArgs, extractTarGzRuntimeFiles, extractZipRuntimeFiles, LocalLlm } from '../src/main/localLlm';
 
 /** Builds a valid ZIP buffer for testing stored + deflated extraction and path/symlink guards. */
@@ -502,4 +502,48 @@ test('LocalLlm downloads companion mmproj for vision models, excludes mmproj fro
   assert.equal(spawnedArgs.length, 2);
   const idx = spawnedArgs[1]!.indexOf('--mmproj');
   assert.ok(idx !== -1 && spawnedArgs[1]![idx + 1] === mmprojPath);
+});
+
+test('LocalLlm downloads multi-part split GGUF shards + mmproj and only reports ready once every shard exists', async (t) => {
+  const dir = makeTemp(t);
+  const llmDir = path.join(dir, 'llm');
+  const qwen4Base = findModelOptionById('qwen4-35b-a3b');
+  assert.ok(qwen4Base?.extraShards?.length);
+  const qwen4Opt = {
+    ...qwen4Base,
+    ggufUrl: 'http://127.0.0.1:9996/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf',
+    extraShards: [
+      {
+        filename: qwen4Base.extraShards[0]!.filename,
+        url: 'http://127.0.0.1:9996/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf',
+      },
+    ],
+    mmprojUrl: 'http://127.0.0.1:9996/mmproj-F16.gguf',
+  };
+  const goodGguf = Buffer.concat([Buffer.from('GGUF'), Buffer.alloc(64)]);
+  const fetched: string[] = [];
+
+  const request: typeof fetch = async (input) => {
+    const url = String(input);
+    fetched.push(url);
+    return new Response(goodGguf, { status: 200, headers: { 'content-length': String(goodGguf.length) } });
+  };
+
+  const llm = new LocalLlm(dir, { request });
+  t.after(() => llm.close());
+
+  // Partial install (only shard 1 present) must NOT report as installed yet.
+  mkdirSync(llmDir, { recursive: true });
+  writeFileSync(path.join(llmDir, qwen4Opt.ggufFilename), goodGguf);
+  assert.deepEqual(llm.listInstalledGgufs(), []);
+
+  // Full download skips already-valid shard 1, fetches shard 2 + mmproj, and lists only shard 1 as the model.
+  const saved = await llm.downloadGguf(qwen4Opt);
+  assert.equal(saved, path.join(llmDir, qwen4Opt.ggufFilename));
+  assert.deepEqual(fetched, [
+    'http://127.0.0.1:9996/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf',
+    'http://127.0.0.1:9996/mmproj-F16.gguf',
+  ]);
+  assert.deepEqual(llm.listInstalledGgufs(), [qwen4Opt.ggufFilename]);
+  assert.equal(llm.installedMmprojFor(qwen4Opt.ggufFilename), path.join(llmDir, qwen4Opt.mmprojFilename!));
 });

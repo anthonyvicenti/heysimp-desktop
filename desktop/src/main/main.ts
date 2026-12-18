@@ -771,11 +771,12 @@ function warmLocalVoice(voiceId?: string): void {
 async function ensureLocalLlamaReady(model: string, signal?: AbortSignal): Promise<void> {
   const cfg = localLlmConfig();
   const spec = tierSpec(cfg.tier);
+  const modelCtx = findModelOptionByGguf(model)?.ctxSize ?? spec.primary.ctxSize;
   const preferGpu = cfg.tier !== 'no_gpu';
   await localLlm.ensureLlamaServer({ preferGpu, signal });
   try {
     await localLlm.startLlamaServer(model, {
-      ctxSize: spec.primary.ctxSize,
+      ctxSize: modelCtx,
       gpuLayers: preferGpu ? 99 : 0,
       signal,
     });
@@ -783,7 +784,7 @@ async function ensureLocalLlamaReady(model: string, signal?: AbortSignal): Promi
     if (!preferGpu || signal?.aborted) throw err;
     log('localLlm: GPU start failed, retrying on CPU', err);
     await localLlm.startLlamaServer(model, {
-      ctxSize: Math.min(spec.primary.ctxSize, 4096),
+      ctxSize: Math.min(modelCtx, 4096),
       gpuLayers: 0,
       signal,
     });

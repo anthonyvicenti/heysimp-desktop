@@ -274,8 +274,8 @@ export type SettingsAction =
   | { type: 'setHeySimpChatModel'; modelId: string }
   | { type: 'setLocalBackend'; backend: LocalEngineState['backend'] }
   | { type: 'setLocalTier'; tier: HardwareTierId }
-  | { type: 'setupLocalTier'; tier: HardwareTierId; backend: LocalLlmBackend; useAlternative?: boolean }
-  | { type: 'downloadLocalBundle'; items: LocalDownloadItemId[]; tier: HardwareTierId; useAlternative?: boolean; starters?: string[] }
+  | { type: 'setupLocalTier'; tier: HardwareTierId; backend: LocalLlmBackend; modelId?: string; useAlternative?: boolean }
+  | { type: 'downloadLocalBundle'; items: LocalDownloadItemId[]; tier: HardwareTierId; modelId?: string; useAlternative?: boolean; starters?: string[] }
   | { type: 'cancelLocalBundle' }
   | { type: 'selectLocalModel'; model: string; ollamaUrl?: string }
   | { type: 'refreshLocalEngine' }

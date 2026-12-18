@@ -88,20 +88,31 @@ export interface HardwareProfile {
   summary: string;
 }
 
+export interface GgufShardSpec {
+  filename: string;
+  url: string;
+}
+
 export interface HardwareModelOption {
   id: string;
   name: string;
   ollamaTag: string;
   ggufFilename: string;
   ggufUrl: string;
+  /** Additional split-GGUF shard files (e.g. `*-00002-of-00002.gguf`) downloaded alongside `ggufFilename`. */
+  extraShards?: readonly GgufShardSpec[];
   /** Companion multimodal projector GGUF required by llama-server for vision models. */
   mmprojFilename?: string;
   mmprojUrl?: string;
   downloadGb: number;
   ramOrVramGb: number;
   supportsVision: boolean;
+  isMoE?: boolean;
   ctxSize: number;
+  estimatedTokPerSec?: string;
   notes: string;
+  pros: readonly string[];
+  cons: readonly string[];
 }
 
 export interface HardwareTierSpec {
@@ -111,6 +122,8 @@ export interface HardwareTierSpec {
   hardwareHint: string;
   primary: HardwareModelOption;
   alternative: HardwareModelOption;
+  /** Full ordered list of curated models for this tier (`models[0] === primary`). */
+  models: readonly HardwareModelOption[];
   estimatedTokPerSec: string;
   recommendedForGames: boolean;
 }
@@ -157,73 +170,324 @@ export const BACKEND_COMPARISON: readonly BackendComparison[] = [
   },
 ];
 
+const NO_GPU_MODELS: readonly HardwareModelOption[] = [
+  {
+    id: 'qwen3.5-2b',
+    name: 'Qwen3.5 2B',
+    ollamaTag: 'qwen3.5:2b',
+    ggufFilename: 'Qwen3.5-2B-Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/bartowski/Qwen_Qwen3.5-2B-GGUF/resolve/main/Qwen_Qwen3.5-2B-Q4_K_M.gguf',
+    downloadGb: 1.4,
+    ramOrVramGb: 2.5,
+    supportsVision: false,
+    ctxSize: 4096,
+    estimatedTokPerSec: '15–35 tok/s',
+    notes: 'Ultra-lightweight daily driver for CPU-only PCs with minimal RAM impact.',
+    pros: ['Fast replies on CPU with a small 1.4 GB download', 'Leaves plenty of RAM free while multitasking or gaming'],
+    cons: ['Text-only (no Screen Look vision)', 'Lighter knowledge depth than 4B+ models'],
+  },
+  {
+    id: 'lfm3-1.7b',
+    name: 'LFM3 1.7B',
+    ollamaTag: 'lfm3:1.7b',
+    ggufFilename: 'LFM3-1.7B-Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q4_K_M.gguf',
+    downloadGb: 1.0,
+    ramOrVramGb: 2.0,
+    supportsVision: false,
+    ctxSize: 4096,
+    estimatedTokPerSec: '20–45 tok/s',
+    notes: 'Hybrid Liquid architecture tuned for snappy speed on older CPUs and thin laptops.',
+    pros: ['Smallest 1.0 GB footprint and fastest CPU token speed', 'Very low latency for quick companion banter'],
+    cons: ['Text-only (no Screen Look vision)', 'Best for short chat rather than complex reasoning'],
+  },
+  {
+    id: 'llama3.2-3b',
+    name: 'Llama 3.2 3B',
+    ollamaTag: 'llama3.2:3b',
+    ggufFilename: 'Llama-3.2-3B-Instruct-Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf',
+    downloadGb: 2.0,
+    ramOrVramGb: 3.4,
+    supportsVision: false,
+    ctxSize: 4096,
+    estimatedTokPerSec: '10–25 tok/s',
+    notes: 'Warm, natural conversational tone for CPU-only PCs and thin laptops.',
+    pros: ['Friendly, natural dialogue style for casual companionship', 'Compact 2.0 GB download with steady CPU speed'],
+    cons: ['Text-only (no Screen Look vision)', 'Weaker on structured tasks and coding'],
+  },
+  {
+    id: 'phi4-mini',
+    name: 'Phi-4-mini',
+    ollamaTag: 'phi4-mini',
+    ggufFilename: 'microsoft_Phi-4-mini-instruct-Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/main/microsoft_Phi-4-mini-instruct-Q4_K_M.gguf',
+    downloadGb: 2.3,
+    ramOrVramGb: 3.6,
+    supportsVision: false,
+    ctxSize: 4096,
+    estimatedTokPerSec: '8–22 tok/s',
+    notes: 'Compact Microsoft model with strong instruction following and reasoning.',
+    pros: ['Punches above its size on logic, study help, and modules', 'Strong instruction adherence in 2.3 GB'],
+    cons: ['Text-only (no Screen Look vision)', 'Slightly more formal tone than Llama or Gemma'],
+  },
+];
+
+const WEAK_GPU_MODELS: readonly HardwareModelOption[] = [
+  {
+    id: 'qwen3.5-4b',
+    name: 'Qwen3.5 4B',
+    ollamaTag: 'qwen3.5:4b',
+    ggufFilename: 'Qwen3.5-4B-Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/main/Qwen_Qwen3.5-4B-Q4_K_M.gguf',
+    mmprojFilename: 'mmproj-Qwen_Qwen3.5-4B-f16.gguf',
+    mmprojUrl: 'https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/main/mmproj-Qwen_Qwen3.5-4B-f16.gguf',
+    downloadGb: 2.8,
+    ramOrVramGb: 4.0,
+    supportsVision: true,
+    ctxSize: 8192,
+    estimatedTokPerSec: '30–60 tok/s',
+    notes: 'Fits comfortably inside 4–6 GB VRAM alongside the avatar stage, with Screen Look vision.',
+    pros: ['Built-in Screen Look vision in a 4–6 GB GPU footprint', 'Balanced everyday chat, coding, and module accuracy'],
+    cons: ['Slightly more formal tone than Gemma 4', 'Needs ~4.5 GB VRAM with vision projector loaded'],
+  },
+  {
+    id: 'gemma4-e2b',
+    name: 'Gemma 4 E2B',
+    ollamaTag: 'gemma4:e2b',
+    ggufFilename: 'gemma-4-e2b-it-Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/bartowski/google_gemma-4-E2B-it-GGUF/resolve/main/google_gemma-4-E2B-it-Q4_K_M.gguf',
+    mmprojFilename: 'mmproj-google_gemma-4-E2B-it-f16.gguf',
+    mmprojUrl: 'https://huggingface.co/bartowski/google_gemma-4-E2B-it-GGUF/resolve/main/mmproj-google_gemma-4-E2B-it-f16.gguf',
+    downloadGb: 3.2,
+    ramOrVramGb: 4.4,
+    supportsVision: true,
+    ctxSize: 8192,
+    estimatedTokPerSec: '25–55 tok/s',
+    notes: 'Expressive multimodal companion model with native Screen Look vision.',
+    pros: ['Warm, expressive character voice and strong vision', 'Runs cleanly on 4–6 GB GPUs and 8 GB Apple Silicon'],
+    cons: ['Slightly larger download than Qwen3.5 4B', 'Less coding depth than 8B–12B models'],
+  },
+  {
+    id: 'gemma3-4b',
+    name: 'Gemma 3 4B',
+    ollamaTag: 'gemma3:4b',
+    ggufFilename: 'google_gemma-3-4b-it-Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/bartowski/google_gemma-3-4b-it-GGUF/resolve/main/google_gemma-3-4b-it-Q4_K_M.gguf',
+    mmprojFilename: 'mmproj-google_gemma-3-4b-it-f16.gguf',
+    mmprojUrl: 'https://huggingface.co/bartowski/google_gemma-3-4b-it-GGUF/resolve/main/mmproj-google_gemma-3-4b-it-f16.gguf',
+    downloadGb: 2.5,
+    ramOrVramGb: 3.8,
+    supportsVision: true,
+    ctxSize: 8192,
+    estimatedTokPerSec: '35–65 tok/s',
+    notes: 'Extra-light vision model that leaves extra VRAM headroom while gaming.',
+    pros: ['Smallest vision-capable download (2.5 GB)', 'Very fast and leaves more VRAM free for games'],
+    cons: ['Older generation than Gemma 4 E2B', 'Less nuanced personality on long chats'],
+  },
+  {
+    id: 'qwen3-4b',
+    name: 'Qwen3 4B',
+    ollamaTag: 'qwen3:4b',
+    ggufFilename: 'Qwen_Qwen3-4B-Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/bartowski/Qwen_Qwen3-4B-GGUF/resolve/main/Qwen_Qwen3-4B-Q4_K_M.gguf',
+    downloadGb: 2.5,
+    ramOrVramGb: 3.5,
+    supportsVision: false,
+    ctxSize: 8192,
+    estimatedTokPerSec: '35–70 tok/s',
+    notes: 'Fast text-only model with strong instruction following and low VRAM overhead.',
+    pros: ['No vision projector overhead — great for 4 GB cards', 'Sharp reasoning and module callouts at high speed'],
+    cons: ['Text-only (no Screen Look vision)', 'Less playful tone than Gemma models'],
+  },
+];
+
+const MODERATE_GPU_MODELS: readonly HardwareModelOption[] = [
+  {
+    id: 'gemma4-e4b',
+    name: 'Gemma 4 E4B',
+    ollamaTag: 'gemma4:e4b',
+    ggufFilename: 'gemma-4-e4b-it-Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/bartowski/google_gemma-4-E4B-it-GGUF/resolve/main/google_gemma-4-E4B-it-Q4_K_M.gguf',
+    mmprojFilename: 'mmproj-google_gemma-4-E4B-it-f16.gguf',
+    mmprojUrl: 'https://huggingface.co/bartowski/google_gemma-4-E4B-it-GGUF/resolve/main/mmproj-google_gemma-4-E4B-it-f16.gguf',
+    downloadGb: 5.0,
+    ramOrVramGb: 6.0,
+    supportsVision: true,
+    ctxSize: 8192,
+    estimatedTokPerSec: '55–105 tok/s',
+    notes: 'Best 8 GB daily driver: expressive character voice, native Screen Look vision, fast replies.',
+    pros: ['Natural roleplay personality + built-in Screen Look vision', 'Fits comfortably in 8 GB VRAM with room to spare'],
+    cons: ['Smaller knowledge base than 9B–12B models', 'Slightly lighter on complex coding tasks'],
+  },
+  {
+    id: 'qwen3.5-9b',
+    name: 'Qwen3.5 9B',
+    ollamaTag: 'qwen3.5:9b',
+    ggufFilename: 'Qwen3.5-9B-Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/main/Qwen_Qwen3.5-9B-Q4_K_M.gguf',
+    mmprojFilename: 'mmproj-Qwen_Qwen3.5-9B-f16.gguf',
+    mmprojUrl: 'https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/main/mmproj-Qwen_Qwen3.5-9B-f16.gguf',
+    downloadGb: 6.0,
+    ramOrVramGb: 7.5,
+    supportsVision: true,
+    ctxSize: 8192,
+    estimatedTokPerSec: '35–80 tok/s',
+    notes: 'Top community pick for 8–12 GB GPUs: stronger reasoning, coding, and Screen Look vision.',
+    pros: ['Major step up in intelligence, coding, and module advice', 'Includes native Screen Look vision'],
+    cons: ['Tight fit on 8 GB cards while running heavy 3D games', 'Slightly slower than Gemma 4 E4B'],
+  },
+  {
+    id: 'gemma4-12b',
+    name: 'Gemma 4 12B',
+    ollamaTag: 'gemma4:12b',
+    ggufFilename: 'gemma-4-12b-it-Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/main/gemma-4-12b-it-Q4_K_M.gguf',
+    mmprojFilename: 'mmproj-gemma-4-12b-it-f16.gguf',
+    mmprojUrl: 'https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/main/mmproj-F16.gguf',
+    downloadGb: 6.6,
+    ramOrVramGb: 9.0,
+    supportsVision: true,
+    ctxSize: 8192,
+    estimatedTokPerSec: '30–65 tok/s',
+    notes: 'Rich multimodal quality tailored for 12 GB GPUs (RTX 3060 12GB / 4070) and 16 GB Macs.',
+    pros: ['Noticeable jump in writing quality + tiny 160 MB vision projector', 'Excellent context efficiency and character consistency'],
+    cons: ['Too tight for 8 GB VRAM cards (best on 12 GB+)', 'Slower than E4B on mid-range GPUs'],
+  },
+  {
+    id: 'llama3.1-8b',
+    name: 'Llama 3.1 8B',
+    ollamaTag: 'llama3.1:8b',
+    ggufFilename: 'Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/main/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf',
+    downloadGb: 4.6,
+    ramOrVramGb: 5.8,
+    supportsVision: false,
+    ctxSize: 8192,
+    estimatedTokPerSec: '55–110 tok/s',
+    notes: 'Classic conversational companion favorite with low VRAM usage and relaxed tone.',
+    pros: ['Fast, natural chat style with fewer rigid refusals', 'Small 4.6 GB footprint leaves extra VRAM while gaming'],
+    cons: ['Text-only (no Screen Look vision)', 'Older architecture than Qwen3.5 and Gemma 4'],
+  },
+];
+
+const STRONG_GPU_MODELS: readonly HardwareModelOption[] = [
+  {
+    id: 'gemma4-26b-moe',
+    name: 'Gemma 4 26B MoE',
+    ollamaTag: 'gemma4:26b',
+    ggufFilename: 'gemma-4-26b-a4b-it-Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/bartowski/google_gemma-4-26B-A4B-it-GGUF/resolve/main/google_gemma-4-26B-A4B-it-Q4_K_M.gguf',
+    mmprojFilename: 'mmproj-google_gemma-4-26B-A4B-it-f16.gguf',
+    mmprojUrl: 'https://huggingface.co/bartowski/google_gemma-4-26B-A4B-it-GGUF/resolve/main/mmproj-google_gemma-4-26B-A4B-it-f16.gguf',
+    downloadGb: 15.0,
+    ramOrVramGb: 16.5,
+    supportsVision: true,
+    isMoE: true,
+    ctxSize: 16384,
+    estimatedTokPerSec: '90–170 tok/s',
+    notes: 'Mixture-of-Experts (3.8B active): near-cloud roleplay quality at blazing speed + vision.',
+    pros: ['Very fast MoE generation with rich personality and vision', 'Fits 16–24 GB GPUs and 32 GB Apple Silicon'],
+    cons: ['15 GB download (+1.2 GB vision projector)', 'Tight on 16 GB cards if running heavy games simultaneously'],
+  },
+  {
+    id: 'gpt-oss-20b',
+    name: 'gpt-oss-20b',
+    ollamaTag: 'gpt-oss:20b',
+    ggufFilename: 'gpt-oss-20b-MXFP4.gguf',
+    ggufUrl: 'https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/resolve/main/gpt-oss-20b-MXFP4.gguf',
+    downloadGb: 11.3,
+    ramOrVramGb: 13.5,
+    supportsVision: false,
+    isMoE: true,
+    ctxSize: 16384,
+    estimatedTokPerSec: '100–180 tok/s',
+    notes: 'OpenAI’s open MXFP4 MoE built to fit 16 GB VRAM cleanly with strong reasoning & tools.',
+    pros: ['Comfortably fits 16 GB cards with fast MoE throughput', 'Excels at reasoning, structured modules, and coding help'],
+    cons: ['Text-only (no Screen Look vision)', 'More analytical tone than Gemma 4'],
+  },
+  {
+    id: 'qwen3.8-27b',
+    name: 'Qwen3.8 27B',
+    ollamaTag: 'qwen3.8:27b',
+    ggufFilename: 'Qwen3.8-27B-UD-Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/Qwen3.8-27B-UD-Q4_K_M.gguf',
+    mmprojFilename: 'mmproj-Qwen3.8-27B-f16.gguf',
+    mmprojUrl: 'https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/mmproj-F16.gguf',
+    downloadGb: 15.4,
+    ramOrVramGb: 19.0,
+    supportsVision: true,
+    ctxSize: 16384,
+    estimatedTokPerSec: '40–75 tok/s',
+    notes: 'Workhorse 24 GB dense model — top all-rounder for chat, coding, agents, and vision.',
+    pros: ['Outstanding dense quality across chat, coding, and Screen Look', 'Community gold standard for RTX 3090 / 4090 (24 GB)'],
+    cons: ['Dense 27B generates slower than MoE options', 'Wants 20–24 GB VRAM'],
+  },
+  {
+    id: 'qwen3.6-35b-a3b',
+    name: 'Qwen3.6 35B-A3B',
+    ollamaTag: 'qwen3.6:35b-a3b',
+    ggufFilename: 'Qwen3.6-35B-A3B-UD-Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf',
+    mmprojFilename: 'mmproj-Qwen3.6-35B-A3B-f16.gguf',
+    mmprojUrl: 'https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/main/mmproj-F16.gguf',
+    downloadGb: 20.6,
+    ramOrVramGb: 23.0,
+    supportsVision: true,
+    isMoE: true,
+    ctxSize: 16384,
+    estimatedTokPerSec: '95–175 tok/s',
+    notes: 'High-speed 3B-active MoE with vision — feels instant on 24 GB+ GPUs.',
+    pros: ['Much faster than dense 27B models with only 3B active params', 'Strong general quality + Screen Look vision in a single file'],
+    cons: ['Large 20.6 GB download', 'Requires 24 GB+ VRAM or 32 GB+ unified memory'],
+  },
+  {
+    id: 'qwen4-35b-a3b',
+    name: 'Qwen4 35B-A3B',
+    ollamaTag: 'qwen4:35b-a3b',
+    ggufFilename: 'Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf',
+    ggufUrl: 'https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf',
+    extraShards: [
+      {
+        filename: 'Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf',
+        url: 'https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf',
+      },
+    ],
+    mmprojFilename: 'mmproj-Qwen4-35B-A3B-f16.gguf',
+    mmprojUrl: 'https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/mmproj-F16.gguf',
+    downloadGb: 32.8,
+    ramOrVramGb: 28.0,
+    supportsVision: true,
+    isMoE: true,
+    ctxSize: 16384,
+    estimatedTokPerSec: '85–165 tok/s',
+    notes: 'Flagship next-gen 3B-active MoE for 32 GB+ GPUs (RTX 5090) and high-RAM Macs.',
+    pros: ['Highest local intelligence for chat, agents, coding, and vision', 'Fast 3B-active MoE; 10.7 GB engram shard can offload to RAM'],
+    cons: ['Very large 32.8 GB two-part download', 'Best on 32 GB+ VRAM or 48 GB+ Apple Silicon'],
+  },
+];
+
 export const HARDWARE_TIERS: readonly HardwareTierSpec[] = [
   {
     id: 'no_gpu',
     label: 'No GPU (CPU)',
     badge: 'Lite',
-    hardwareHint: 'CPU-only, integrated graphics, or under 4 GB VRAM (8 GB+ RAM)',
-    primary: {
-      id: 'qwen3.5-2b',
-      name: 'Qwen3.5 2B',
-      ollamaTag: 'qwen3.5:2b',
-      ggufFilename: 'Qwen3.5-2B-Q4_K_M.gguf',
-      ggufUrl: 'https://huggingface.co/bartowski/Qwen_Qwen3.5-2B-GGUF/resolve/main/Qwen_Qwen3.5-2B-Q4_K_M.gguf',
-      downloadGb: 1.4,
-      ramOrVramGb: 2.5,
-      supportsVision: false,
-      ctxSize: 4096,
-      notes: 'Ultra-lightweight and fast on modern CPUs with minimal RAM impact.',
-    },
-    alternative: {
-      id: 'llama3.2-3b',
-      name: 'Llama 3.2 3B',
-      ollamaTag: 'llama3.2:3b',
-      ggufFilename: 'Llama-3.2-3B-Instruct-Q4_K_M.gguf',
-      ggufUrl: 'https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf',
-      downloadGb: 2.0,
-      ramOrVramGb: 3.4,
-      supportsVision: false,
-      ctxSize: 4096,
-      notes: 'Natural conversational tone for CPU-only PCs and thin laptops.',
-    },
-    estimatedTokPerSec: '12–30 tok/s',
+    hardwareHint: 'CPU-only, integrated graphics, or under 4 GB VRAM (8–16 GB RAM)',
+    primary: NO_GPU_MODELS[0]!,
+    alternative: NO_GPU_MODELS[2]!,
+    models: NO_GPU_MODELS,
+    estimatedTokPerSec: '10–35 tok/s',
     recommendedForGames: true,
   },
   {
     id: 'weak_gpu',
-    label: 'Old / Weak GPU',
+    label: 'Weak GPU',
     badge: 'Compact',
     hardwareHint: '4–6 GB VRAM (GTX 1650/1660, RTX 2060/3050) or 8 GB Apple Silicon',
-    primary: {
-      id: 'qwen3.5-4b',
-      name: 'Qwen3.5 4B',
-      ollamaTag: 'qwen3.5:4b',
-      ggufFilename: 'Qwen3.5-4B-Q4_K_M.gguf',
-      ggufUrl: 'https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/main/Qwen_Qwen3.5-4B-Q4_K_M.gguf',
-      mmprojFilename: 'mmproj-Qwen_Qwen3.5-4B-f16.gguf',
-      mmprojUrl: 'https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/main/mmproj-Qwen_Qwen3.5-4B-f16.gguf',
-      downloadGb: 2.8,
-      ramOrVramGb: 4.0,
-      supportsVision: true,
-      ctxSize: 8192,
-      notes: 'Fits comfortably inside 4–6 GB VRAM alongside the avatar stage.',
-    },
-    alternative: {
-      id: 'gemma4-e2b',
-      name: 'Gemma 4 E2B',
-      ollamaTag: 'gemma4:e2b',
-      ggufFilename: 'gemma-4-e2b-it-Q4_K_M.gguf',
-      ggufUrl: 'https://huggingface.co/bartowski/google_gemma-4-E2B-it-GGUF/resolve/main/google_gemma-4-E2B-it-Q4_K_M.gguf',
-      mmprojFilename: 'mmproj-google_gemma-4-E2B-it-f16.gguf',
-      mmprojUrl: 'https://huggingface.co/bartowski/google_gemma-4-E2B-it-GGUF/resolve/main/mmproj-google_gemma-4-E2B-it-f16.gguf',
-      downloadGb: 3.2,
-      ramOrVramGb: 4.4,
-      supportsVision: true,
-      ctxSize: 8192,
-      notes: 'Native vision support for offline Screen Look in a compact footprint.',
-    },
-    estimatedTokPerSec: '25–55 tok/s',
+    primary: WEAK_GPU_MODELS[0]!,
+    alternative: WEAK_GPU_MODELS[1]!,
+    models: WEAK_GPU_MODELS,
+    estimatedTokPerSec: '25–65 tok/s',
     recommendedForGames: true,
   },
   {
@@ -231,69 +495,21 @@ export const HARDWARE_TIERS: readonly HardwareTierSpec[] = [
     label: 'Moderate GPU',
     badge: 'Balanced',
     hardwareHint: '8–12 GB VRAM (RTX 3060/4060/4070, RX 6600/7600) or 16 GB Apple Silicon',
-    primary: {
-      id: 'gemma4-e4b',
-      name: 'Gemma 4 E4B',
-      ollamaTag: 'gemma4:e4b',
-      ggufFilename: 'gemma-4-e4b-it-Q4_K_M.gguf',
-      ggufUrl: 'https://huggingface.co/bartowski/google_gemma-4-E4B-it-GGUF/resolve/main/google_gemma-4-E4B-it-Q4_K_M.gguf',
-      mmprojFilename: 'mmproj-google_gemma-4-E4B-it-f16.gguf',
-      mmprojUrl: 'https://huggingface.co/bartowski/google_gemma-4-E4B-it-GGUF/resolve/main/mmproj-google_gemma-4-E4B-it-f16.gguf',
-      downloadGb: 5.0,
-      ramOrVramGb: 6.0,
-      supportsVision: true,
-      ctxSize: 8192,
-      notes: 'Best daily driver: expressive character voice, native screen vision, fast responses.',
-    },
-    alternative: {
-      id: 'qwen3-8b',
-      name: 'Qwen3 8B',
-      ollamaTag: 'qwen3:8b',
-      ggufFilename: 'Qwen3-8B-Q4_K_M.gguf',
-      ggufUrl: 'https://huggingface.co/bartowski/Qwen_Qwen3-8B-GGUF/resolve/main/Qwen_Qwen3-8B-Q4_K_M.gguf',
-      downloadGb: 5.0,
-      ramOrVramGb: 6.2,
-      supportsVision: false,
-      ctxSize: 8192,
-      notes: 'Strong reasoning and instruction following for modules and coding help.',
-    },
-    estimatedTokPerSec: '45–95 tok/s',
+    primary: MODERATE_GPU_MODELS[0]!,
+    alternative: MODERATE_GPU_MODELS[1]!,
+    models: MODERATE_GPU_MODELS,
+    estimatedTokPerSec: '35–105 tok/s',
     recommendedForGames: false,
   },
   {
     id: 'strong_gpu',
     label: 'Strong GPU',
     badge: 'Pro',
-    hardwareHint: '16–24+ GB VRAM (RTX 4080/4090/5070 Ti/5090) or 32+ GB Apple Silicon',
-    primary: {
-      id: 'gemma4-26b-moe',
-      name: 'Gemma 4 26B MoE',
-      ollamaTag: 'gemma4:26b',
-      ggufFilename: 'gemma-4-26b-a4b-it-Q4_K_M.gguf',
-      ggufUrl: 'https://huggingface.co/bartowski/google_gemma-4-26B-A4B-it-GGUF/resolve/main/google_gemma-4-26B-A4B-it-Q4_K_M.gguf',
-      mmprojFilename: 'mmproj-google_gemma-4-26B-A4B-it-f16.gguf',
-      mmprojUrl: 'https://huggingface.co/bartowski/google_gemma-4-26B-A4B-it-GGUF/resolve/main/mmproj-google_gemma-4-26B-A4B-it-f16.gguf',
-      downloadGb: 15.0,
-      ramOrVramGb: 16.5,
-      supportsVision: true,
-      ctxSize: 16384,
-      notes: 'Mixture-of-Experts (3.8B active): near-cloud roleplay quality at blazing speed + vision.',
-    },
-    alternative: {
-      id: 'qwen3.5-9b',
-      name: 'Qwen3.5 9B',
-      ollamaTag: 'qwen3.5:9b',
-      ggufFilename: 'Qwen3.5-9B-Q4_K_M.gguf',
-      ggufUrl: 'https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/main/Qwen_Qwen3.5-9B-Q4_K_M.gguf',
-      mmprojFilename: 'mmproj-Qwen_Qwen3.5-9B-f16.gguf',
-      mmprojUrl: 'https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/main/mmproj-Qwen_Qwen3.5-9B-f16.gguf',
-      downloadGb: 6.0,
-      ramOrVramGb: 7.5,
-      supportsVision: true,
-      ctxSize: 16384,
-      notes: 'Smaller download with generous VRAM headroom while gaming.',
-    },
-    estimatedTokPerSec: '90–180 tok/s',
+    hardwareHint: '16–32+ GB VRAM (RTX 4080/4090/5070 Ti/5090) or 32+ GB Apple Silicon',
+    primary: STRONG_GPU_MODELS[0]!,
+    alternative: STRONG_GPU_MODELS[1]!,
+    models: STRONG_GPU_MODELS,
+    estimatedTokPerSec: '75–180 tok/s',
     recommendedForGames: false,
   },
 ];
@@ -302,16 +518,42 @@ export function tierSpec(id: HardwareTierId): HardwareTierSpec {
   return HARDWARE_TIERS.find((t) => t.id === id) ?? HARDWARE_TIERS[0]!;
 }
 
+/** Returns every curated model option across all hardware tiers. */
+export function allModelOptions(): HardwareModelOption[] {
+  return HARDWARE_TIERS.flatMap((tier) => tier.models);
+}
+
+/** Looks up a curated model option by its stable catalog ID. */
+export function findModelOptionById(modelId: string): HardwareModelOption | undefined {
+  const clean = modelId.trim().toLowerCase();
+  if (!clean) return undefined;
+  return allModelOptions().find((opt) => opt.id.toLowerCase() === clean);
+}
+
+/** Resolves the selected model inside a tier from an optional `modelId` or legacy `useAlternative` flag. */
+export function resolveTierModel(
+  tier: HardwareTierSpec,
+  modelId?: string,
+  useAlternative?: boolean,
+): HardwareModelOption {
+  if (modelId) {
+    const clean = modelId.trim().toLowerCase();
+    const inTier = tier.models.find((m) => m.id.toLowerCase() === clean);
+    if (inTier) return inTier;
+    const anyTier = findModelOptionById(clean);
+    if (anyTier) return anyTier;
+  }
+  return useAlternative ? tier.alternative : tier.primary;
+}
+
 /** Finds a catalog model entry matching an installed GGUF filename (either local or upstream Hugging Face basename). */
 export function findModelOptionByGguf(ggufFilename: string): HardwareModelOption | undefined {
   const base = ggufFilename.split(/[\\/]/).pop()?.trim().toLowerCase() ?? '';
   if (!base) return undefined;
-  for (const tier of HARDWARE_TIERS) {
-    for (const opt of [tier.primary, tier.alternative]) {
-      const localName = opt.ggufFilename.toLowerCase();
-      const urlName = opt.ggufUrl.split('/').pop()?.toLowerCase() ?? '';
-      if (base === localName || (urlName && base === urlName)) return opt;
-    }
+  for (const opt of allModelOptions()) {
+    const localName = opt.ggufFilename.toLowerCase();
+    const urlName = opt.ggufUrl.split('/').pop()?.toLowerCase() ?? '';
+    if (base === localName || (urlName && base === urlName)) return opt;
   }
   return undefined;
 }
