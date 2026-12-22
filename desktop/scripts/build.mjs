@@ -72,6 +72,16 @@ await build({
 });
 console.log('Built dist/src/main/hearingWorker.js');
 
+// So does the light voices' thread, with its own engine.
+await build({
+  ...node,
+  entryPoints: [source('src/main/lightVoiceWorker.ts')],
+  outfile: path.join(dist, 'src/main/lightVoiceWorker.js'),
+  external: [...node.external, 'phonon-tts'],
+  sourcemap: 'linked',
+});
+console.log('Built dist/src/main/lightVoiceWorker.js');
+
 // A sandboxed preload can require only 'electron': whatever else one imports
 // is bundled into it, and a Node module it could not load stops the build.
 const preloads = readdirSync(source('src/preload'))

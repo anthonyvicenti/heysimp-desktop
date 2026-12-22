@@ -18,6 +18,7 @@ Options, from `desktop/`:
 - `npm run bench -- --models gemma,qwen` tests only the models whose name matches.
 - `npm run bench -- --repeats 1` is a quick look (about a minute a model). The default of 3 is steadier.
 - `npm run bench -- --download qwen3.5-4b` first downloads a model from the app's list (`id` in `src/lib/hardware.ts`), then tests everything.
+- `npm run bench -- --voice phonon` uses another local voice than the character's own. A light voice (`src/main/lightVoices.ts`) is downloaded first if it is missing.
 - `npm run bench -- --cpu` keeps the models off the graphics card, like a PC without one.
 - `npm run bench -- --data <folder>` uses another profile folder.
 

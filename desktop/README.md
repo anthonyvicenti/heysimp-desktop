@@ -430,6 +430,21 @@ files total about 71 MB and come from heysimp.ai (on systems other than Windows,
 the k2-fsa release is the fallback). The voice-print model (`titanet-small`) is
 one 40 MB file, from heysimp.ai. The Kroko model is CC-BY-SA 4.0 (Banafo).
 
+## Light voices
+
+**Settings → Voice** also lists two light local voices beside Pocket TTS. They
+use only the processor and start speaking sooner, but cannot copy a voice clip.
+Each model is downloaded and SHA-256-verified the first time one of its voices
+is picked or previewed. Until then the closest Pocket TTS voice speaks.
+
+| Voice | Download | From |
+| --- | --- | --- |
+| Phonon | 65 MB | [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en) by Gradium, Apache 2.0 |
+| Pocket 18M (five voices) | 116 MB | [Pocket TTS 18M](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning) by Kyutai, CC BY 4.0 |
+
+Both run in Gradium's [`phonon-tts`](https://www.npmjs.com/package/phonon-tts)
+WebAssembly engine, in a thread of its own (`src/main/lightVoiceWorker.ts`).
+
 ## Packaging
 
 Install dependencies in `engine/`, `companion/`, and `desktop/` first. From

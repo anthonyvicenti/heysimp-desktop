@@ -16,6 +16,7 @@ import { parseArgs } from 'node:util';
 
 import { findModelOptionByGguf, findModelOptionById, type HardwareModelOption } from '../src/lib/hardware';
 import { LocalCompanion } from '../src/main/localCompanion';
+import { lightVoice, LightVoices } from '../src/main/lightVoices';
 import { LocalLlm } from '../src/main/localLlm';
 import { LocalSpeech } from '../src/main/localSpeech';
 import { parseWavMono, PocketTts } from '../src/main/pocketTts';
@@ -71,6 +72,8 @@ export interface BenchResult {
   cpuOnly?: boolean;
   /** Ran at the speed Windows gives an app with a window. Missing in runs from before this was handled. */
   fullSpeed?: boolean;
+  /** Missing in runs from before a voice could be chosen: the character's own. */
+  voiceId?: string;
   comparedWith: string | null;
   models: ModelResult[];
   voice: VoiceResult | null;
@@ -85,6 +88,7 @@ const { values: args } = parseArgs({
     models: { type: 'string' },
     repeats: { type: 'string', default: '3' },
     download: { type: 'string' },
+    voice: { type: 'string' },
     cpu: { type: 'boolean', default: false },
     list: { type: 'boolean', default: false },
   },
@@ -143,7 +147,7 @@ async function serverNumbers(): Promise<Pick<Turn, 'promptTokens' | 'cachedToken
 }
 
 /** A fresh conversation with the first starter character, exactly as Local Mode holds one. */
-function conversation(llm: LocalLlm, voice: PocketTts | null) {
+function conversation(llm: LocalLlm, voice: PocketTts | null, chosenVoice?: string) {
   const folder = mkdtempSync(path.join(os.tmpdir(), 'heysimp-bench-'));
   let started = 0;
   let firstText: number | null = null;
@@ -158,7 +162,7 @@ function conversation(llm: LocalLlm, voice: PocketTts | null) {
       done = seconds(started);
       return reply;
     },
-    ...(voice ? { speak: (sentence: string, voiceId: string, signal: AbortSignal) => voice.speak(sentence, { voiceId, signal }) } : {}),
+    ...(voice ? { speak: (sentence: string, voiceId: string, signal: AbortSignal) => voice.speak(sentence, { voiceId: chosenVoice ?? voiceId, signal }) } : {}),
     voiceOn: () => voice !== null,
     onWriting: (text) => { if (text) firstText ??= seconds(started); },
     onSaidChunk: (chunk) => {
@@ -193,7 +197,7 @@ function conversation(llm: LocalLlm, voice: PocketTts | null) {
   };
 }
 
-async function testModel(llm: LocalLlm, voice: PocketTts | null, file: string, repeats: number): Promise<ModelResult> {
+async function testModel(llm: LocalLlm, voice: PocketTts | null, file: string, repeats: number, voiceId: string): Promise<ModelResult> {
   const option = findModelOptionByGguf(file);
   const vision = llm.installedMmprojFor(file) !== null;
   const before = gpu();
@@ -206,7 +210,7 @@ async function testModel(llm: LocalLlm, voice: PocketTts | null, file: string, r
     result.loadSeconds = seconds(started);
 
     for (let round = 0; round < repeats; round += 1) {
-      const talk = conversation(llm, voice);
+      const talk = conversation(llm, voice, voiceId);
       try {
         for (const [i, text] of SPEED_TURNS.entries()) {
           turns.push({ id: round === 0 && i === 0 ? 'first-reply' : `turn-${i + 1}`, kind: 'speed', ...await talk.say(text), correct: null, style: [] });
@@ -399,8 +403,9 @@ async function main(): Promise<void> {
   const pocket = new PocketTts(models, path.join(folder, 'local', 'voices'), undefined, { request, downloadPresets: false });
   const voice = pocket.isInstalled() ? pocket : null;
   const seed = conversation(llm, null);
-  const voiceId = seed.voiceId();
+  const voiceId = args.voice ?? seed.voiceId();
   seed.close();
+  if (voice && lightVoice(args.voice)) await new LightVoices(models).install(voiceId);
   if (voice) await voice.warmup(voiceId);
 
   const card = gpu();
@@ -410,6 +415,7 @@ async function main(): Promise<void> {
     machine: { cpu: os.cpus()[0]?.model.trim() ?? '', ramGb: Math.round(os.totalmem() / 1024 ** 3), gpu: card?.name ?? 'unknown', vramBusyGb: card?.usedGb ?? null },
     repeats,
     cpuOnly: args.cpu,
+    voiceId,
     fullSpeed,
     comparedWith: null,
     models: [],
@@ -427,8 +433,8 @@ async function main(): Promise<void> {
   }
   for (const file of files) {
     console.log(`Testing ${findModelOptionByGguf(file)?.name ?? file}...`);
-    const tested = await testModel(llm, voice, file, repeats);
-    const old = earlier.find((run) => run.repeats === repeats && !!run.cpuOnly === args.cpu && !!run.fullSpeed === fullSpeed && run.models.some((m) => m.file === file && !m.error));
+    const tested = await testModel(llm, voice, file, repeats, voiceId);
+    const old = earlier.find((run) => run.repeats === repeats && !!run.cpuOnly === args.cpu && !!run.fullSpeed === fullSpeed && (run.voiceId ?? seed.voiceId()) === voiceId && run.models.some((m) => m.file === file && !m.error));
     if (old) {
       result.comparedWith ??= old.at;
       tested.regressions = regressions(old.models.find((m) => m.file === file)?.metrics ?? [], tested.metrics);

@@ -761,7 +761,7 @@ function warmLocalLlm(): void {
 }
 
 function warmLocalVoice(voiceId?: string): void {
-  if (appMode !== 'local' || !settings.voice || !pocketTts?.isInstalled()) return;
+  if (appMode !== 'local' || !settings.voice || !pocketTts) return;
   const profileView = connections?.profile.view(false);
   const voiceMode = profileView ? (profileView.voice === 'heysimp' ? 'pocket' : profileView.voice) : 'pocket';
   if (voiceMode !== 'pocket') return;
@@ -903,6 +903,7 @@ async function localSpeak(sentence: string, voiceId: string, signal: AbortSignal
   const profileView = connections.profile.view(false);
   const voiceMode = profileView.voice === 'heysimp' ? 'pocket' : profileView.voice;
   if (voiceMode === 'pocket') {
+    if (pocketTts.usesLight(voiceId)) return pocketTts.speak(sentence, { voiceId, signal });
     if (!pocketTts.ready && pocketTts.isInstalled()) {
       await pocketTts.prepare(() => pushSettingsSnapshot(), signal);
     }

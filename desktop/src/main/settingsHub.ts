@@ -91,6 +91,7 @@ import type { Connections } from './connections';
 import type { LocalCompanion } from './localCompanion';
 import type { LocalLlm } from './localLlm';
 import type { ModelCleanup } from './modelCleanup';
+import { lightVoice } from './lightVoices';
 import { DEFAULT_POCKET_VOICE_ID, type PocketTts } from './pocketTts';
 
 export interface ModulesBridgePort {
@@ -1833,7 +1834,7 @@ export class SettingsHub {
             audioBase64 = toBase64(clip.audio);
           } else if (voiceMode === 'pocket') {
             const pocket = this.deps.pocketTts();
-            if (!pocket.ready) {
+            if (!pocket.ready && !lightVoice(action.voiceId)) {
               await pocket.prepare((f) => {
                 this.emit();
                 void f;

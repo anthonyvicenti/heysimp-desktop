@@ -26,6 +26,8 @@ import {
 import { availableParallelism } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 
+import { LIGHT_VOICES, lightVoice, LightVoices, trimQuiet } from './lightVoices';
+
 export interface PocketVoiceInfo {
   id: string;
   name: string;
@@ -88,6 +90,8 @@ export interface PocketTtsPorts {
   presetVoicesBaseUrl?: string;
   /** Explicitly enable/disable auto-downloading official Kyutai preset WAVs on demand. */
   downloadPresets?: boolean;
+  /** The light voices' engine (tests give a stand-in). */
+  light?: LightVoices;
   /** Override ONNX Runtime CPU thread count (defaults to `optimalPocketThreads()`). */
   numThreads?: number;
 }
@@ -127,6 +131,11 @@ export const MAX_SYNTHESIS_REF_SECONDS = 10.0;
  * gains come losslessly from pre-warming, CPU threading, and sentence streaming.
  */
 export const DEFAULT_POCKET_NUM_STEPS = 5;
+/**
+ * sherpa-onnx shortens every pause to a fifth unless told otherwise, which
+ * makes the voice sound chopped. `trimQuiet` takes out only the overlong ones.
+ */
+const NATURAL_PAUSES = 1;
 const REF_SILENCE_THRESHOLD = 0.008;
 const REF_LEAD_IN_SECONDS = 0.05;
 const REF_FADE_OUT_SECONDS = 0.01;
@@ -298,14 +307,17 @@ const PRESET_VOICE_SPECS: readonly PresetVoiceSpec[] = Object.freeze([
   }),
 ]);
 
-export const DEFAULT_POCKET_VOICES: readonly PocketVoiceInfo[] = Object.freeze(
-  PRESET_VOICE_SPECS.map(({ id, name, kind, gender, description }) =>
+export const DEFAULT_POCKET_VOICES: readonly PocketVoiceInfo[] = Object.freeze([
+  ...PRESET_VOICE_SPECS.map(({ id, name, kind, gender, description }) =>
     Object.freeze<PocketVoiceInfo>({ id, name, kind, gender, description }),
   ),
-);
+  ...LIGHT_VOICES.map(({ id, name, gender, description }) =>
+    Object.freeze<PocketVoiceInfo>({ id, name, kind: 'preset', gender, description }),
+  ),
+]);
 
 const PRESET_VOICE_BY_ID = new Map<string, PresetVoiceSpec>(PRESET_VOICE_SPECS.map((v) => [v.id, v]));
-const PRESET_VOICE_IDS = new Set<string>([...PRESET_VOICE_BY_ID.keys(), 'default']);
+const PRESET_VOICE_IDS = new Set<string>([...DEFAULT_POCKET_VOICES.map((v) => v.id), 'default']);
 
 interface ResolvedModelFiles {
   lmFlow: string;
@@ -807,6 +819,7 @@ export class PocketTts {
   private readonly presetDownloads = new Map<string, Promise<string | undefined>>();
   private readonly presetBaseUrl: string;
   private readonly shouldDownloadPresets: boolean;
+  private readonly light: LightVoices;
 
   constructor(modelsRoot: string, voicesDir: string, bundledDir?: string, ports: PocketTtsPorts = {}) {
     this.modelsRoot = modelsRoot;
@@ -817,6 +830,7 @@ export class PocketTts {
     this.customMetaPath = join(this.customVoicesDir, 'voices.json');
     this.bundledDir = bundledDir;
     this.ports = ports;
+    this.light = ports.light ?? new LightVoices(modelsRoot);
     const base = (ports.presetVoicesBaseUrl ?? DEFAULT_POCKET_VOICES_BASE_URL).trim();
     this.presetBaseUrl = base ? (base.endsWith('/') ? base : `${base}/`) : '';
     // Auto-download official Kyutai reference WAVs in production and whenever a
@@ -933,6 +947,12 @@ export class PocketTts {
     active.throwIfAborted();
   }
 
+  /** Whether this voice speaks by itself, without the full Pocket TTS model. */
+  usesLight(voiceId?: string): boolean {
+    const id = voiceId?.trim();
+    return id !== undefined && this.light.isInstalled(id);
+  }
+
   /**
    * Background pre-warm when the Pocket TTS model is already installed on disk:
    * loads the ONNX engine and pre-caches the requested voice reference WAV in
@@ -940,6 +960,11 @@ export class PocketTts {
    * Never triggers an unsolicited download when the model is not yet installed.
    */
   async warmup(voiceId?: string, signal?: AbortSignal): Promise<void> {
+    const lightId = voiceId?.trim();
+    if (lightId && this.light.isInstalled(lightId)) {
+      await this.light.warmup(lightId);
+      return;
+    }
     if (!this.isInstalled()) return;
     const active = this.combineSignal(signal);
     active.throwIfAborted();
@@ -1101,13 +1126,28 @@ export class PocketTts {
       ? Math.max(1, Math.min(10, Math.round(rawNumSteps)))
       : DEFAULT_POCKET_NUM_STEPS;
 
-    const requestedVoiceId = options.voiceId?.trim();
+    let requestedVoiceId = options.voiceId?.trim();
     if (requestedVoiceId !== undefined && requestedVoiceId !== '' && !SAFE_ID_PATTERN.test(requestedVoiceId)) {
       throw new Error('Invalid voice ID.');
     }
 
     const active = this.combineSignal(options.signal);
     active.throwIfAborted();
+
+    const light = lightVoice(requestedVoiceId);
+    if (light) {
+      if (!this.light.isInstalled(light.id)) {
+        const download = this.installLight(light.id);
+        // A preview waits to hear the real voice. A reply is spoken in the closest voice meanwhile.
+        if (options.requirePresetSample) await raceAbort(download, active);
+        else download.catch(() => {});
+      }
+      if (this.light.isInstalled(light.id)) {
+        const { samples, sampleRate } = await this.light.speak(cleaned, light.id, active);
+        return encodeWavPcm16(samples, sampleRate).toString('base64');
+      }
+      requestedVoiceId = light.standIn;
+    }
 
     // Reserve a FIFO slot in the serial queue so native ONNX synthesis calls never overlap.
     const previous = this.speakTail;
@@ -1166,6 +1206,7 @@ export class PocketTts {
           referenceSampleRate: reference.wave.sampleRate,
           speed,
           numSteps,
+          silenceScale: NATURAL_PAUSES,
           extra: {
             max_reference_audio_len: MAX_SYNTHESIS_REF_SECONDS,
             // The default of 500 frames is 40 s of sound. A line that misses its own end
@@ -1225,7 +1266,7 @@ export class PocketTts {
         Number.isFinite(generated.sampleRate) && generated.sampleRate > 0
           ? generated.sampleRate
           : chunkSampleRate;
-      return encodeWavPcm16(generated.samples, outputRate).toString('base64');
+      return encodeWavPcm16(trimQuiet(generated.samples, outputRate), outputRate).toString('base64');
     } finally {
       if (!nativeStarted) {
         releaseSlot();
@@ -1240,6 +1281,7 @@ export class PocketTts {
     this.prepareController?.abort(reason);
     this.session = new AbortController();
     this.tts = undefined;
+    this.light.close();
     this.waveCache.clear();
     this.statusState = 'not_installed';
     this.statusProgress = 0;
@@ -1250,6 +1292,11 @@ export class PocketTts {
 
   private combineSignal(signal?: AbortSignal): AbortSignal {
     return signal ? AbortSignal.any([this.session.signal, signal]) : this.session.signal;
+  }
+
+  private async installLight(id: string): Promise<void> {
+    if (!this.shouldDownloadPresets) throw new Error('Voice downloads are off.');
+    await this.light.install(id);
   }
 
   private emitProgress(fraction: number, note?: string): void {
@@ -1325,7 +1372,7 @@ export class PocketTts {
           debug: false,
         },
         maxNumSentences: 1,
-        silenceScale: 0.2,
+        silenceScale: NATURAL_PAUSES,
       };
 
       const loader = this.ports.loadTts ?? loadNativePocketTts;
@@ -1492,6 +1539,11 @@ export class PocketTts {
   async ensurePresetVoice(presetId: string, signal?: AbortSignal): Promise<string | undefined> {
     const normalized = presetId.trim().toLowerCase();
     const id = !normalized || normalized === 'default' ? DEFAULT_POCKET_VOICE_ID : normalized;
+    if (lightVoice(id)) {
+      await this.installLight(id);
+      await this.light.warmup(id);
+      return undefined;
+    }
     const spec = PRESET_VOICE_BY_ID.get(id);
     if (!spec) return undefined;
 
