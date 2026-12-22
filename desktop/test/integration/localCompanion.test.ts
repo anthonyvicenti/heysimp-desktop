@@ -553,3 +553,21 @@ test('say() and speakFocusReply() pipeline streaming sentence TTS via onSaidChun
   assert.equal(silentSaid[0]?.text, 'Silent caption fallback works cleanly.');
   assert.equal(silentSaid[0]?.audio, '');
 });
+
+test('say() shows why a reply failed, and the next message clears it', async (t) => {
+  const { open } = setup(t);
+  let broken = true;
+  const companion = open({
+    replyStream: async (_messages, onDelta) => {
+      if (broken) throw new Error('Ollama did not reply.');
+      onDelta('Hi!');
+      return 'Hi!';
+    },
+  });
+  await companion.say('Are you there?');
+  assert.equal(companion.view().error, 'Ollama did not reply.');
+  assert.equal(companion.view().busy, false);
+  broken = false;
+  await companion.say('And now?');
+  assert.equal(companion.view().error, '');
+});

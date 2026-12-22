@@ -1251,8 +1251,10 @@ export class LocalCompanion {
         this.deps.onSaid?.({ id: herRecord.id, text: replyText, emotion, audio });
       }
     } catch (failure) {
+      // Read before this turn's own abort: that one only stops the voice, and the failure still has to be shown.
+      const stopped = signal.aborted;
       controller.abort();
-      if (signal.aborted || this.hushed || generation !== this.generation) {
+      if (stopped || this.hushed || generation !== this.generation) {
         if (generation === this.generation && !this.closed) this.deps.onWriting?.('');
       } else {
         this.deps.onWriting?.('');
