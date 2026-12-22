@@ -59,6 +59,7 @@ import { ListenAudioRouter } from './listenRouter';
 import { LocalCompanion } from './localCompanion';
 import { LocalLlm } from './localLlm';
 import { LocalSpeech } from './localSpeech';
+import { LocalTalk } from './localTalk';
 import type { ListenView } from './mind/callSense';
 import { Mind } from './mind/mind';
 import { type AiSettings, type Task } from './mind/providers';
@@ -163,6 +164,9 @@ let userFirstName = '';
 let talkView: TalkView = { phase: 'idle', caption: '', heard: '', muted: false, ears: 'all', herName: '', note: '' };
 let localTalkActive = false;
 let localTalkMuted = false;
+let localTalk: LocalTalk | null = null;
+/** Her words in the latest Local Mode answer, to tell her voice from theirs. */
+let localAnswer = '';
 let listenView: ListenView = { on: false, hearing: '', lines: 0, heardCall: false, heardYou: false, notes: 'none', notesPath: '' };
 let talkMic = false;
 const playing = new Map<string, number>();
@@ -606,10 +610,22 @@ function stopLocalTalk(): void {
   if (!localTalkActive) return;
   localTalkActive = false;
   localTalkMuted = false;
+  localTalk?.close();
+  localTalk = null;
   liveHearing.setListener(null);
   applyMic();
   pushLocalTalkView('idle');
   restHearingLater();
+}
+
+/** Stops her answer, and her voice with it. */
+function hushLocal(): void {
+  focusAbort?.abort();
+  focusAbort = null;
+  pendingVoice = null;
+  localCompanion.hush();
+  playing.clear();
+  send({ type: 'stop-voice' });
 }
 
 function startLocalTalk(): void {
@@ -625,18 +641,20 @@ function startLocalTalk(): void {
   }).then(() => {
     if (!localTalkActive) return;
     pushLocalTalkView('listening');
+    const talking = new LocalTalk({
+      answering: () => localCompanion.busy || moduleAskRouting || herVoice() || !!(pendingVoice && pendingVoice.until > Date.now()),
+      herWords: () => localAnswer,
+      stop: hushLocal,
+      say: (text) => {
+        localAnswer = '';
+        return handleSay(text);
+      },
+      view: (phase, heard) => pushLocalTalkView(phase, heard),
+    });
+    localTalk?.close();
+    localTalk = talking;
     liveHearing.setListener((words, isFinal) => {
-      if (!localTalkActive || localTalkMuted) return;
-      if (!isFinal) {
-        pushLocalTalkView('listening', words);
-        return;
-      }
-      const clean = words.trim();
-      if (!clean) return;
-      pushLocalTalkView('thinking', '');
-      void handleSay(clean).finally(() => {
-        if (localTalkActive) pushLocalTalkView('listening');
-      });
+      if (localTalkActive && !localTalkMuted) talking.hear(words, isFinal);
     });
   }).catch(() => {
     stopLocalTalk();
@@ -2015,11 +2033,13 @@ async function start(): Promise<void> {
     onWriting: (writing) => { if (appMode === 'local') send({ type: 'writing', text: writing }); },
     onSaid: (said) => {
       if (appMode !== 'local') return;
+      localAnswer = said.text;
       pendingVoice = said.audio ? { id: said.id, until: Date.now() + 9000 } : null;
       send({ type: 'said', ...said });
     },
     onSaidChunk: (chunk) => {
       if (appMode !== 'local') return;
+      localAnswer = chunk.first ? chunk.text : `${localAnswer} ${chunk.text}`;
       pendingVoice = chunk.audio
         ? { id: chunk.id, until: Date.now() + (chunk.first ? 9000 : 30_000) }
         : null;

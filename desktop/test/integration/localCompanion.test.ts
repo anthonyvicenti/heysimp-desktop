@@ -571,3 +571,26 @@ test('say() shows why a reply failed, and the next message clears it', async (t)
   await companion.say('And now?');
   assert.equal(companion.view().error, '');
 });
+
+test('say() after hush() waits for the stopped reply to let go, and is not lost', async (t) => {
+  const { open } = setup(t);
+  const asked: string[] = [];
+  const companion = open({
+    replyStream: async (messages, onDelta, signal) => {
+      asked.push(messages.at(-1)?.content ?? '');
+      if (asked.length === 1) {
+        await new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true }));
+      }
+      onDelta('Sure.');
+      return 'Sure.';
+    },
+  });
+  const first = companion.say('Tell me a story');
+  await companion.say('Ignored while she answers');
+  companion.hush();
+  await companion.say('Something else');
+  await first;
+  assert.deepEqual(asked, ['Tell me a story', 'Something else']);
+  assert.equal(companion.view().busy, false);
+  assert.equal(companion.view().error, '');
+});

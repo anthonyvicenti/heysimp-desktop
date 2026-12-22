@@ -87,19 +87,29 @@ test('a second question remembers the first', { skip: noSpeech }, async () => {
   });
 });
 
-// Not in the app yet: Local Mode drops whatever is said while she is still answering (LocalCompanion.say).
-// Reported as "todo", so it doesn't fail the run. Remove `todo` with the fix.
-test('talking over her stops her, and she answers the new question', { skip: noSpeech, todo: 'Local Mode ignores anything said while she is answering' }, async () => {
+test('talking over her stops her, and she answers the new question', { skip: noSpeech }, async () => {
   const from = model.asked.length;
   await withApp('interrupt', { model, speech: true, microphone: [SETTLE, 'story', 5, 'stop', 60] }, async (app) => {
     await talkOn(app);
     await until('the story to be asked for', () => /story/i.test(model.asked[from]?.text ?? ''), 30_000);
     const second = await until('her to hear the interruption', () => model.asked[from + 1], 15_000);
     right(COLOUR, second.text);
+    assert.ok((await app.seen('stop-voice')).length > 0, 'her voice was cut off');
     const answer = await until('the new answer to be spoken', async () => (await app.seen('said')).find((clip) => /violet/.test(clip.text)), 15_000);
     await until('the new answer to play', async () => (await app.played()).some((clip) => clip.id === answer.id && clip.status === 'ended'), 15_000);
     const late = (await app.seen('said')).filter((clip) => clip.seenAt > answer.seenAt && !/violet/.test(clip.text));
     assert.deepEqual(late.map((clip) => clip.text), [], 'the old story does not carry on');
+  });
+});
+
+test('her own voice coming back through the microphone does not stop her', { skip: noSpeech }, async () => {
+  const from = model.asked.length;
+  await withApp('echo', { model, speech: true, microphone: [SETTLE, 'story', 7, 'echo', 60] }, async (app) => {
+    await talkOn(app);
+    const end = await until('the end of the story', async () => (await app.seen('said')).find((clip) => /went down again/.test(clip.text)), 60_000);
+    await until('the story to finish playing', async () => (await app.played()).some((clip) => clip.id === end.id && clip.status === 'ended'), 60_000);
+    assert.equal(asks(from).length, 1);
+    assert.deepEqual(await app.seen('stop-voice'), []);
   });
 });
 

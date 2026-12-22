@@ -5,12 +5,12 @@ npm run build
 npm run test:app
 ```
 
-Opens the real app, clicks through its windows, and talks to it through a fake microphone. **The app opens on your screen while this runs** (about two minutes), so leave the mouse alone. HeySimp itself can stay open.
+Opens the real app, clicks through its windows, and talks to it through a fake microphone. **The app opens on your screen while this runs** (two to three minutes), so leave the mouse alone. HeySimp itself can stay open.
 
 | Tested | How |
 | --- | --- |
 | Windows (`windows.test.ts`) | Typing, chat history, a stopped model, every Settings tab, a new character across a restart, voice and size buttons |
-| Microphone (`microphone.test.ts`) | Recordings in `fixtures/` go in as the microphone. Whisper hears them, a scripted model answers, Pocket TTS speaks, and Whisper checks what was spoken |
+| Microphone (`microphone.test.ts`) | Recordings in `fixtures/` go in as the microphone. Whisper hears them, a scripted model answers, Pocket TTS speaks, and Whisper checks what was spoken. Also talking over her, her own voice coming back, and a quiet room |
 
 Each test uses a temporary profile, so your characters, chats and settings are not touched. The chat model is a script on this computer, no sound is played out loud, and the app's own services are pointed at an address where nothing answers.
 

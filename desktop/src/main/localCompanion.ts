@@ -361,6 +361,8 @@ export class LocalCompanion {
   private wornKey = '';
 
   private replying = false;
+  /** Settles when the current say() has let go. */
+  private turn: Promise<void> = Promise.resolve();
   private hushed = false;
   private error = '';
   private closed = false;
@@ -1093,7 +1095,15 @@ export class LocalCompanion {
 
   async say(text: string): Promise<void> {
     const clean = text.trim();
-    if (!clean || this.closed || this.replying) return;
+    if (!clean || this.closed) return;
+    if (this.replying) {
+      // One answer at a time, unless they stopped this one: then the next waits for it to let go.
+      if (!this.hushed) return;
+      await this.turn;
+      if (this.closed || this.replying) return;
+    }
+    let settle = (): void => undefined;
+    this.turn = new Promise((resolve) => { settle = resolve; });
 
     const character = this.activeCharacter;
     const generation = this.generation;
@@ -1266,6 +1276,7 @@ export class LocalCompanion {
         this.replying = false;
         this.push();
       }
+      settle();
     }
   }
 
