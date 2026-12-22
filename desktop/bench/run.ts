@@ -69,6 +69,8 @@ export interface BenchResult {
   repeats: number;
   /** The graphics card was switched off for the model. */
   cpuOnly?: boolean;
+  /** Ran at the speed Windows gives an app with a window. Missing in runs from before this was handled. */
+  fullSpeed?: boolean;
   comparedWith: string | null;
   models: ModelResult[];
   voice: VoiceResult | null;
@@ -339,7 +341,28 @@ function previous(folder: string): BenchResult[] {
     .map((f) => JSON.parse(readFileSync(path.join(folder, f), 'utf8')) as BenchResult);
 }
 
+/**
+ * Windows moves a busy process with no window onto the slow, power-saving
+ * cores. The app has a window, so this opts the test out to match it. Without
+ * this, the voice measures almost twice as slow as it is in the app.
+ */
+function runAtFullSpeed(): boolean {
+  if (process.platform !== 'win32') return true;
+  const script = `
+$ErrorActionPreference = 'Stop'
+Add-Type -Namespace Bench -Name Power -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool SetProcessInformation(IntPtr process, int kind, uint[] state, int size);'
+# ProcessPowerThrottling: version 1, control execution speed, throttling off.
+[Bench.Power]::SetProcessInformation((Get-Process -Id ${process.pid}).Handle, 4, [uint32[]](1, 1, 0), 12)`;
+  try {
+    return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 20_000 }).trim() === 'True';
+  } catch {
+    return false;
+  }
+}
+
 async function main(): Promise<void> {
+  const fullSpeed = runAtFullSpeed();
+  if (!fullSpeed) console.log('Windows may run this test in power saving mode, so the voice can look slower than it is.');
   if (args.cpu) {
     // Read by llama-server itself, so no part of the model or its vision touches the card.
     process.env.LLAMA_ARG_DEVICE = 'none';
@@ -387,6 +410,7 @@ async function main(): Promise<void> {
     machine: { cpu: os.cpus()[0]?.model.trim() ?? '', ramGb: Math.round(os.totalmem() / 1024 ** 3), gpu: card?.name ?? 'unknown', vramBusyGb: card?.usedGb ?? null },
     repeats,
     cpuOnly: args.cpu,
+    fullSpeed,
     comparedWith: null,
     models: [],
     voice: null,
@@ -404,7 +428,7 @@ async function main(): Promise<void> {
   for (const file of files) {
     console.log(`Testing ${findModelOptionByGguf(file)?.name ?? file}...`);
     const tested = await testModel(llm, voice, file, repeats);
-    const old = earlier.find((run) => run.repeats === repeats && !!run.cpuOnly === args.cpu && run.models.some((m) => m.file === file && !m.error));
+    const old = earlier.find((run) => run.repeats === repeats && !!run.cpuOnly === args.cpu && !!run.fullSpeed === fullSpeed && run.models.some((m) => m.file === file && !m.error));
     if (old) {
       result.comparedWith ??= old.at;
       tested.regressions = regressions(old.models.find((m) => m.file === file)?.metrics ?? [], tested.metrics);

@@ -23,6 +23,8 @@ Options, from `desktop/`:
 
 Each run is saved in `results/`, which Git ignores, and is compared with the last run of the same model with the same number of repeats. A change bigger than normal wobble is printed as `WORSE`.
 
+On Windows the test opts out of power saving first. Windows moves a busy process with no window onto the slow cores, but the app has a window, so without this the voice measures almost twice as slow as it is in the app. Runs from before this change are not compared with newer ones.
+
 Tone is not scored, because no rule can. The report lists every reply so you can read them. Close games and the HeySimp app first: they share the graphics card and change the numbers.
 
 To add a test, add a line to `scenarios.ts`. To add a picture, add an HTML page to `fixtures/` and run `fixtures/render.ps1`.
