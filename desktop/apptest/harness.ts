@@ -6,6 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -147,6 +148,39 @@ export interface OpenOptions {
   profile?: string;
 }
 
+/** Playwright lost track of a window that the app itself shows correctly. */
+class LostTrack extends Error {}
+
+/** The name on the overlay, asked of the app itself and not through Playwright's view of the page. */
+function nameShown(electron: ElectronApplication): Promise<string> {
+  return electron.evaluate(async ({ webContents }) => {
+    const overlay = webContents.getAllWebContents().find((contents) => contents.getURL().endsWith('/overlay.html'));
+    if (!overlay || overlay.isLoading()) return '';
+    return await overlay.executeJavaScript(`(() => {
+      const name = document.querySelector('#character-name');
+      return name?.getClientRects().length ? name.textContent.trim() : '';
+    })()`) as string;
+  });
+}
+
+/**
+ * Waits for the character's name. About 1 start in 70 on Windows, Playwright misses that her frame
+ * finished loading and then waits forever, though the app is fine. Only then is it LostTrack: an
+ * app that doesn't show the name gets the full time, and fails.
+ */
+async function ready(electron: ElectronApplication, overlay: Page): Promise<void> {
+  const name = overlay.locator('#character-name').filter({ hasText: /\S/ });
+  try {
+    await name.waitFor({ timeout: 10_000 });
+  } catch {
+    const shown = await nameShown(electron);
+    // Shown, so Playwright sees it at once unless it is stuck.
+    await name.waitFor({ timeout: shown ? 2_000 : 20_000 }).catch((error: unknown) => {
+      throw shown ? new LostTrack('Playwright lost track of the overlay, which the app shows correctly', { cause: error }) : error;
+    });
+  }
+}
+
 export class TestApp {
   private closed = false;
   private constructor(
@@ -157,6 +191,16 @@ export class TestApp {
   ) {}
 
   static async open(options: OpenOptions): Promise<TestApp> {
+    try {
+      return await TestApp.launch(options);
+    } catch (error) {
+      if (!(error instanceof LostTrack)) throw error;
+      console.log(`${error.message}: opening the app once more`);
+      return TestApp.launch(options);
+    }
+  }
+
+  private static async launch(options: OpenOptions): Promise<TestApp> {
     const profile = options.profile ?? mkdtempSync(path.join(os.tmpdir(), 'heysimp-test-'));
     if (!options.profile) {
       writeFileSync(path.join(profile, 'settings.json'), JSON.stringify({
@@ -200,7 +244,7 @@ export class TestApp {
     electron.on('window', watch);
     try {
       const overlay = await until('the overlay window', () => electron.windows().find((page) => page.url().endsWith('/overlay.html')), 30_000);
-      await overlay.locator('#character-name').filter({ hasText: /\S/ }).waitFor({ timeout: 30_000 });
+      await ready(electron, overlay);
       // Everything the app tells the overlay, and everything the overlay says it played.
       await overlay.evaluate(() => {
         const page = window as unknown as { seen: unknown[]; desk: { onEvent(handler: (event: object) => void): void } };
@@ -215,6 +259,7 @@ export class TestApp {
       return new TestApp(profile, electron, overlay, problems);
     } catch (error) {
       await electron.close().catch(() => undefined);
+      if (!options.profile) await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => undefined);
       throw error;
     }
   }
