@@ -19,8 +19,9 @@ import { LocalCompanion } from '../src/main/localCompanion';
 import { LocalLlm } from '../src/main/localLlm';
 import { LocalSpeech } from '../src/main/localSpeech';
 import { parseWavMono, PocketTts } from '../src/main/pocketTts';
+import { LOOK_MAX_TOKENS, lookMessages, lookReply } from '../src/main/screenLook';
 import { renderReport } from './report';
-import { CHAT, LOOK_ASK, LOOK_RULE, PICTURES, SPEED_TURNS, VOICE_LINES } from './scenarios';
+import { CHAT, PICTURES, SPEED_TURNS, VOICE_LINES } from './scenarios';
 import { type Check, formatMetric, median, type Metric, regressions, styleChecks, wordErrorRate } from './score';
 
 export interface Turn {
@@ -31,6 +32,8 @@ export interface Turn {
   /** Seconds from asking to the first words on screen, the first sound, and the end of the text. */
   firstText: number | null;
   firstAudio: number | null;
+  /** The longest silence between two spoken pieces of one reply. */
+  pause: number | null;
   done: number;
   promptTokens: number | null;
   cachedTokens: number | null;
@@ -64,6 +67,8 @@ export interface BenchResult {
   commit: string;
   machine: { cpu: string; ramGb: number; gpu: string; vramBusyGb: number | null };
   repeats: number;
+  /** The graphics card was switched off for the model. */
+  cpuOnly?: boolean;
   comparedWith: string | null;
   models: ModelResult[];
   voice: VoiceResult | null;
@@ -78,6 +83,7 @@ const { values: args } = parseArgs({
     models: { type: 'string' },
     repeats: { type: 'string', default: '3' },
     download: { type: 'string' },
+    cpu: { type: 'boolean', default: false },
     list: { type: 'boolean', default: false },
   },
 });
@@ -141,6 +147,8 @@ function conversation(llm: LocalLlm, voice: PocketTts | null) {
   let firstText: number | null = null;
   let firstAudio: number | null = null;
   let done = 0;
+  let pause: number | null = null;
+  let quietFrom = 0;
   const companion = new LocalCompanion({
     folder,
     replyStream: async (messages, onDelta, signal) => {
@@ -151,19 +159,28 @@ function conversation(llm: LocalLlm, voice: PocketTts | null) {
     ...(voice ? { speak: (sentence: string, voiceId: string, signal: AbortSignal) => voice.speak(sentence, { voiceId, signal }) } : {}),
     voiceOn: () => voice !== null,
     onWriting: (text) => { if (text) firstText ??= seconds(started); },
-    onSaidChunk: () => { firstAudio ??= seconds(started); },
+    onSaidChunk: (chunk) => {
+      const now = seconds(started);
+      const wav = Buffer.from(chunk.audio, 'base64');
+      const length = (wav.length - 44) / wav.readUInt32LE(28);
+      if (firstAudio === null) firstAudio = now;
+      else pause = Math.max(pause ?? 0, now - quietFrom);
+      quietFrom = Math.max(now, quietFrom) + length;
+    },
   });
   return {
     async say(text: string): Promise<Omit<Turn, 'id' | 'kind' | 'correct' | 'style'>> {
       firstText = null;
       firstAudio = null;
+      pause = null;
+      quietFrom = 0;
       timings = Promise.resolve({});
       started = performance.now();
       await companion.say(text);
       const error = companion.view().error;
       if (error) throw new Error(error);
       const last = companion.history().at(-1);
-      return { asked: text, reply: last?.who === 'her' ? last.text : '', firstText, firstAudio, done, ...await serverNumbers() };
+      return { asked: text, reply: last?.who === 'her' ? last.text : '', firstText, firstAudio, pause, done, ...await serverNumbers() };
     },
     close(): void {
       companion.close();
@@ -183,7 +200,7 @@ async function testModel(llm: LocalLlm, voice: PocketTts | null, file: string, r
 
   try {
     const started = performance.now();
-    await llm.startLlamaServer(file, { ctxSize: option?.ctxSize ?? 8192, gpuLayers: 99 });
+    await llm.startLlamaServer(file, { ctxSize: Math.min(option?.ctxSize ?? 8192, args.cpu ? 4096 : Infinity), gpuLayers: args.cpu ? 0 : 99 });
     result.loadSeconds = seconds(started);
 
     for (let round = 0; round < repeats; round += 1) {
@@ -214,23 +231,27 @@ async function testModel(llm: LocalLlm, voice: PocketTts | null, file: string, r
       const talk = conversation(llm, null);
       const persona = talk.persona();
       talk.close();
-      const look = async (picture: string, system: string, asked: string) => {
-        const images = [readFileSync(path.join(root, 'bench/fixtures', `${picture}.jpg`)).toString('base64')];
+      const look = async (picture: string, question?: string) => {
+        const image = readFileSync(path.join(root, 'bench/fixtures', `${picture}.jpg`)).toString('base64');
+        const messages = question === undefined ? lookMessages(persona, image) : [
+          { role: 'system' as const, content: `You are ${persona.name}. ${persona.personality}\nAnswer in one short spoken sentence, from what is on the user's screen.` },
+          { role: 'user' as const, content: question, images: [image] },
+        ];
         const began = performance.now();
         let firstText: number | null = null;
-        const reply = await llm.chatStreamLlamaServer(
-          [{ role: 'system', content: system }, { role: 'user', content: asked, images }],
-          { onDelta: () => { firstText ??= seconds(began); } },
-        );
-        return { asked: `${picture}: ${asked}`, reply, firstText, firstAudio: null, done: seconds(began), ...await serverNumbers() };
+        const raw = await llm.chatStreamLlamaServer(messages, {
+          onDelta: () => { firstText ??= seconds(began); },
+          ...(question === undefined ? { maxTokens: LOOK_MAX_TOKENS } : {}),
+        });
+        const reply = question === undefined ? lookReply(raw) : raw;
+        return { asked: `${picture}: ${question ?? 'Screen Look'}`, reply, firstText, firstAudio: null, pause: null, done: seconds(began), ...await serverNumbers() };
       };
-      const who = `You are ${persona.name}. ${persona.personality}`;
       for (let round = 0; round < repeats; round += 1) {
         for (const picture of PICTURES) {
-          const seen = await look(picture.id, `${who}\n${LOOK_RULE}`, LOOK_ASK);
+          const seen = await look(picture.id);
           turns.push({ id: picture.id, kind: 'look', ...seen, correct: picture.look.test(seen.reply), style: styleChecks(seen.reply, 2) });
           for (const { ask, expect } of picture.questions) {
-            const answer = await look(picture.id, `${who}\nAnswer in one short spoken sentence, from what is on the user's screen.`, ask);
+            const answer = await look(picture.id, ask);
             turns.push({ id: picture.id, kind: 'question', ...answer, correct: expect.test(answer.reply), style: [] });
           }
         }
@@ -258,6 +279,7 @@ function summarise({ turns, loadSeconds, vramGb, vision, error }: ModelResult): 
     seconds('First words', median(present(later.map((t) => t.firstText)))),
     seconds('First sound', median(present(later.map((t) => t.firstAudio)))),
     seconds('Slowest first sound', later.length ? Math.max(...present(later.map((t) => t.firstAudio)), 0) || null : null),
+    seconds('Longest pause mid-reply', speed.some((t) => t.pause !== null) ? Math.max(...present(speed.map((t) => t.pause))) : null),
     seconds('First reply after loading', speed[0]?.firstAudio ?? speed[0]?.firstText ?? null),
     seconds('Model load', error && !turns.length ? null : loadSeconds),
     { label: 'Writing speed', value: median(present(of('speed', 'chat').map((t) => t.tokensPerSecond))), unit: 'tok/s', better: 'higher' },
@@ -318,6 +340,11 @@ function previous(folder: string): BenchResult[] {
 }
 
 async function main(): Promise<void> {
+  if (args.cpu) {
+    // Read by llama-server itself, so no part of the model or its vision touches the card.
+    process.env.LLAMA_ARG_DEVICE = 'none';
+    process.env.LLAMA_ARG_MMPROJ_OFFLOAD = '0';
+  }
   const folder = appFolder();
   const models = path.join(folder, 'models');
   const llm = new LocalLlm(models, { request, idleMs: 60 * 60_000 });
@@ -359,6 +386,7 @@ async function main(): Promise<void> {
     commit: execFileSync('git', ['describe', '--always', '--dirty'], { cwd: root, encoding: 'utf8' }).trim(),
     machine: { cpu: os.cpus()[0]?.model.trim() ?? '', ramGb: Math.round(os.totalmem() / 1024 ** 3), gpu: card?.name ?? 'unknown', vramBusyGb: card?.usedGb ?? null },
     repeats,
+    cpuOnly: args.cpu,
     comparedWith: null,
     models: [],
     voice: null,
@@ -376,7 +404,7 @@ async function main(): Promise<void> {
   for (const file of files) {
     console.log(`Testing ${findModelOptionByGguf(file)?.name ?? file}...`);
     const tested = await testModel(llm, voice, file, repeats);
-    const old = earlier.find((run) => run.repeats === repeats && run.models.some((m) => m.file === file && !m.error));
+    const old = earlier.find((run) => run.repeats === repeats && !!run.cpuOnly === args.cpu && run.models.some((m) => m.file === file && !m.error));
     if (old) {
       result.comparedWith ??= old.at;
       tested.regressions = regressions(old.models.find((m) => m.file === file)?.metrics ?? [], tested.metrics);

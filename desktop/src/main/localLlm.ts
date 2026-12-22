@@ -1260,6 +1260,20 @@ export class LocalLlm {
     return out;
   }
 
+  /**
+   * One word nobody sees, right after a download. The graphics driver prepares
+   * itself the first time it runs a model, which took up to 10 s in front of
+   * the first real reply. Later loads reuse that work.
+   */
+  async practice(model: string, opts: { ctxSize: number; gpuLayers: number; signal?: AbortSignal }): Promise<void> {
+    try {
+      await this.startLlamaServer(model, opts);
+      await this.chatStreamLlamaServer([{ role: 'user', content: 'Say hi.' }], { signal: opts.signal, maxTokens: 4 });
+    } catch {
+      // The model still works; its first reply is only slower.
+    }
+  }
+
   /** Unloads the sidecar cleanly to free GPU VRAM (e.g. idle or when gaming). */
   sleepNow(): void {
     if (this.idleTimer) {

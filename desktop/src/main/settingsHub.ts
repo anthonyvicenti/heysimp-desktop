@@ -2091,6 +2091,7 @@ export class SettingsHub {
             const cur = this.deps.connections().profile.view(false);
             this.deps.connections().profile.save({ ...cur, chat: 'llama_server' });
             this.notice = `${opt.name} is ready to run locally.`;
+            void llm.practice(opt.ggufFilename, { ctxSize: opt.ctxSize, gpuLayers: action.tier === 'no_gpu' ? 0 : 99, signal: this.abort.signal });
           }
           this.emit();
           return { snapshot: this.buildSnapshot() };
@@ -2286,6 +2287,7 @@ export class SettingsHub {
                   this.deps.saveLocalLlmConfig({ model: opt.ggufFilename });
                   const cur = this.deps.connections().profile.view(false);
                   this.deps.connections().profile.save({ ...cur, chat: 'llama_server' });
+                  void llm.practice(opt.ggufFilename, { ctxSize: opt.ctxSize, gpuLayers: action.tier === 'no_gpu' ? 0 : 99, signal: this.abort.signal });
                 }
                 this.bundleProgress.llm = { status: 'ready', progress: 1, note: `${opt.name} ready` };
                 finished.push(opt.name);

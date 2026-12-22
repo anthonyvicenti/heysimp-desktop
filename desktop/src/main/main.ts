@@ -67,6 +67,7 @@ import { ModelCleanup } from './modelCleanup';
 import { type ModuleAskResult, moduleContextSection } from './moduleContext';
 import { PocketTts } from './pocketTts';
 import { captureForWatch, captureScreen as captureScreenForOverlay } from './screenCapture';
+import { LOOK_MAX_TOKENS, lookMessages, lookReply } from './screenLook';
 import { SettingsHub, type ModulesBridgePort } from './settingsHub';
 import { createMainLogger, type Settings, SettingsStore } from './settingsStore';
 import { StarterCache } from './starterCache';
@@ -840,21 +841,15 @@ async function triggerLookOnce(): Promise<void> {
   }
   try {
     const persona = localCompanion.characterPersona;
-    const visionMessages = [
-      {
-        role: 'system' as const,
-        content: `You are ${persona.name}. ${persona.personality}\nBriefly comment in 1-2 natural spoken sentences on what you see on the user's screen.`,
-      },
-      { role: 'user' as const, content: 'Take a look at my screen and tell me what you notice.', images: [image] },
-    ];
+    const visionMessages = lookMessages(persona, image);
     let reply: string;
     if (isOllama) {
-      reply = await localLlm.chatStreamOllama(cfg.ollamaUrl, cfg.model, visionMessages);
+      reply = await localLlm.chatStreamOllama(cfg.ollamaUrl, cfg.model, visionMessages, { maxTokens: LOOK_MAX_TOKENS });
     } else {
       await ensureLocalLlamaReady(llamaModel);
-      reply = await localLlm.chatStreamLlamaServer(visionMessages);
+      reply = await localLlm.chatStreamLlamaServer(visionMessages, { maxTokens: LOOK_MAX_TOKENS });
     }
-    await localCompanion.speakFocusReply(reply, 'curious', { aloud: settings.voice });
+    await localCompanion.speakFocusReply(lookReply(reply), 'curious', { aloud: settings.voice });
   } catch (err) {
     log('localLlm: vision look failed', err);
     notice('Your current local model could not read images. Try Gemma 4 E2B/E4B or Qwen3.5 4B in Settings → AI Engine.');

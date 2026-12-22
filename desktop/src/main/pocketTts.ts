@@ -1168,6 +1168,9 @@ export class PocketTts {
           numSteps,
           extra: {
             max_reference_audio_len: MAX_SYNTHESIS_REF_SECONDS,
+            // The default of 500 frames is 40 s of sound. A line that misses its own end
+            // would hold up the voice for about 15 s. Speech needs up to 1.5 a character.
+            max_frames: Math.min(500, 40 + Math.ceil(cleaned.length * 2.5)),
           },
         },
         onProgress: (info) => {

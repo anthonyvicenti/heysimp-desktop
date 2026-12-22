@@ -19,7 +19,7 @@ import {
   type Emotion,
 } from '../../../engine/core/voice/emotion.ts';
 import type { HistoryLine, ModelView, OverlayView } from '../lib/ipc';
-import { splitSpeakableSentences } from '../lib/hardware';
+import { SpeechPieces, speechPieces } from '../lib/speechPieces';
 import {
   checkLocalModelFile,
   DEFAULT_LOCAL_CHARACTER_ID,
@@ -336,7 +336,7 @@ function buildSystemPrompt(character: LocalCharacterRecord): string {
   if (character.speakingStyle.trim()) parts.push(`How you speak: ${character.speakingStyle.trim()}`);
   const tags = EMOTIONS.map((e) => `[${e}]`).join(', ');
   parts.push(
-    'Reply conversationally in the user\'s language. Keep replies natural and concise for speech (1-3 short sentences), with no markdown or stage directions.',
+    'Reply conversationally in the user\'s language. Keep replies natural and concise for speech (1-3 short sentences, starting with a very short one), with no markdown or stage directions.',
     `Optionally begin your reply with one emotion tag chosen from: ${tags}.`,
   );
   return parts.join('\n\n');
@@ -1114,7 +1114,7 @@ export class LocalCompanion {
     const streamTts = Boolean(
       this.deps.onSaidChunk && this.deps.speak && (this.deps.voiceOn ? this.deps.voiceOn() : true),
     );
-    let sentenceBuf = '';
+    const pieces = new SpeechPieces();
     let ttsTail: Promise<void> = Promise.resolve();
     let chunkSeq = 0;
     let emittedChunks = 0;
@@ -1163,10 +1163,7 @@ export class LocalCompanion {
             visible += chunk;
             if (emittedChunks === 0) this.deps.onWriting?.(visible);
             if (streamTts) {
-              sentenceBuf += chunk;
-              const split = splitSpeakableSentences(sentenceBuf, false);
-              sentenceBuf = split.remainder;
-              for (const sentence of split.sentences) queueSentence(sentence);
+              for (const piece of pieces.feed(chunk)) queueSentence(piece);
             }
           }
         },
@@ -1182,13 +1179,13 @@ export class LocalCompanion {
         const tail = filter.flush();
         if (tail) {
           visible += tail;
-          if (streamTts) sentenceBuf += tail;
+          if (streamTts) for (const piece of pieces.feed(tail)) queueSentence(piece);
           const preview = visible.trim();
           if (preview && emittedChunks === 0) this.deps.onWriting?.(preview);
         }
       } else if (typeof returned === 'string' && returned) {
         visible = filter.feed(returned) + filter.flush();
-        if (streamTts) sentenceBuf = visible;
+        if (streamTts) for (const piece of pieces.feed(visible)) queueSentence(piece);
         const preview = visible.trim();
         if (preview && emittedChunks === 0) this.deps.onWriting?.(preview);
       }
@@ -1224,9 +1221,7 @@ export class LocalCompanion {
       this.writeHistoryRecords(character.id, [...existing, userRecord, herRecord]);
 
       if (streamTts) {
-        const finalSplit = splitSpeakableSentences(sentenceBuf, true);
-        sentenceBuf = '';
-        for (const sentence of finalSplit.sentences) queueSentence(sentence);
+        for (const piece of pieces.flush()) queueSentence(piece);
         await ttsTail;
 
         if (signal.aborted || this.hushed || generation !== this.generation) {
@@ -1294,7 +1289,7 @@ export class LocalCompanion {
     const turnId = `focus-${randomUUID().slice(0, 8)}`;
     try {
       if (wantAudio && this.deps.speak && this.deps.onSaidChunk) {
-        const sentences = splitSpeakableSentences(clean, true).sentences;
+        const sentences = speechPieces(clean);
         if (sentences.length > 1) {
           let emitted = 0;
           for (let seq = 0; seq < sentences.length; seq += 1) {

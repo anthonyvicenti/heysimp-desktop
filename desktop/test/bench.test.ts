@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { CHAT, LOOK_ASK, LOOK_RULE, PICTURES } from '../bench/scenarios';
+import { CHAT, PICTURES } from '../bench/scenarios';
 import { countSentences, median, type Metric, regressions, styleChecks, wordErrorRate } from '../bench/score';
 
 const desktop = path.resolve(__dirname, '../..');
@@ -60,9 +60,6 @@ test('only a change bigger than noise counts as worse', () => {
   assert.equal(median([]), null);
 });
 
-test('the pictures exist, and Screen Look is asked in the words the app uses', () => {
+test('every picture asked about exists', () => {
   for (const { id } of PICTURES) assert.ok(existsSync(path.join(desktop, 'bench/fixtures', `${id}.jpg`)), id);
-  const main = readFileSync(path.join(desktop, 'src/main/main.ts'), 'utf8');
-  assert.ok(main.includes(LOOK_RULE));
-  assert.ok(main.includes(LOOK_ASK));
 });

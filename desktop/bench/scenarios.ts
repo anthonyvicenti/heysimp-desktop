@@ -104,7 +104,3 @@ export const PICTURES: readonly PictureScenario[] = [
     ],
   },
 ];
-
-/** The words of Screen Look in Local Mode (triggerLookOnce in src/main/main.ts); bench.test.ts fails if they drift apart. */
-export const LOOK_RULE = "Briefly comment in 1-2 natural spoken sentences on what you see on the user's screen.";
-export const LOOK_ASK = 'Take a look at my screen and tell me what you notice.';
