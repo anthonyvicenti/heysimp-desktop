@@ -5,7 +5,7 @@ import { after, before, test } from 'node:test';
 import { wordErrorRate } from '../bench/score';
 import { LocalSpeech } from '../src/main/localSpeech';
 import { parseWavMono } from '../src/main/pocketTts';
-import { lengthOf, noSpeech, pause, ScriptedModel, speechProfile, type TestApp, until, withApp } from './harness';
+import { lengthOf, noLight, noSpeech, pause, ScriptedModel, speechProfile, type TestApp, until, withApp } from './harness';
 
 const CAPITAL = 'What is the capital of Australia?';
 const COLOUR = 'Wait, what is your favorite color?';
@@ -87,9 +87,10 @@ test('a second question remembers the first', { skip: noSpeech }, async () => {
   });
 });
 
-test('talking over her stops her, and she answers the new question', { skip: noSpeech }, async () => {
+async function interrupt(voice?: string): Promise<void> {
   const from = model.asked.length;
-  await withApp('interrupt', { model, speech: true, microphone: [SETTLE, 'story', 5, 'stop', 60] }, async (app) => {
+  await withApp(`interrupt-${voice ?? 'usual'}`, { model, speech: true, microphone: [SETTLE, 'story', 5, 'stop', 60] }, async (app) => {
+    if (voice) await pickVoice(app, voice);
     await talkOn(app);
     await until('the story to be asked for', () => /story/i.test(model.asked[from]?.text ?? ''), 30_000);
     const second = await until('her to hear the interruption', () => model.asked[from + 1], 15_000);
@@ -100,7 +101,21 @@ test('talking over her stops her, and she answers the new question', { skip: noS
     const late = (await app.seen('said')).filter((clip) => clip.seenAt > answer.seenAt && !/violet/.test(clip.text));
     assert.deepEqual(late.map((clip) => clip.text), [], 'the old story does not carry on');
   });
-});
+}
+
+/** Picks a voice in Settings, as a person would. */
+async function pickVoice(app: TestApp, voice: string): Promise<void> {
+  const settings = await app.settings();
+  await settings.locator('#tab-voice').click();
+  const card = settings.locator(`.voice-card[data-voice-id="${voice}"]`);
+  await card.locator('.voice-use').click();
+  await card.locator('.voice-use', { hasText: /in use|selected|active/i }).waitFor();
+}
+
+test('talking over her stops her, and she answers the new question', { skip: noSpeech }, () => interrupt());
+for (const voice of ['phonon', 'pocket18m-fantine']) {
+  test(`the ${voice} voice can be picked, and talked over`, { skip: noLight(voice) }, () => interrupt(voice));
+}
 
 test('her own voice coming back through the microphone does not stop her', { skip: noSpeech }, async () => {
   const from = model.asked.length;

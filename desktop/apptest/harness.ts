@@ -38,6 +38,14 @@ export const speechProfile = installedProfile();
 /** For node:test's `skip`: false when the speech models are here. */
 export const noSpeech = speechProfile ? false : 'Whisper and Pocket TTS are not installed (set HEYSIMP_TEST_PROFILE)';
 
+/** The downloaded files of a light voice: its model and its sample. */
+const LIGHT: Record<string, string[]> = {
+  phonon: ['models/phonon-31m-en', 'models/phonon-31m-en-default-voice'],
+  'pocket18m-fantine': ['models/pocket-tts-18m', 'models/pocket-tts-18m-fantine'],
+};
+export const noLight = (voice: string): string | false =>
+  noSpeech || (LIGHT[voice]!.every((folder) => existsSync(path.join(speechProfile!, folder))) ? false : `the ${voice} voice is not downloaded`);
+
 export async function until<T>(what: string, check: () => T | Promise<T>, timeout = 15_000): Promise<Exclude<T, false | '' | 0 | null | undefined>> {
   const deadline = Date.now() + timeout;
   for (;;) {
@@ -209,7 +217,7 @@ export class TestApp {
         localLlm: { backend: 'ollama', tier: 'no_gpu', model: 'scripted', ollamaUrl: options.model.url, gameFriendlySleep: true },
       }));
       if (options.speech && speechProfile) {
-        for (const folder of [WHISPER, POCKET, 'local/voices/presets', 'local/starters']) {
+        for (const folder of [WHISPER, POCKET, ...Object.values(LIGHT).flat(), 'local/voices/presets', 'local/starters']) {
           const from = path.join(speechProfile, folder);
           if (existsSync(from)) cpSync(from, path.join(profile, folder), { recursive: true });
         }
