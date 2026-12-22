@@ -37,8 +37,10 @@
       "app/**",
       "dist/src/main/main.js",
       "dist/src/main/hearingWorker.js",
+      "dist/src/main/lightVoiceWorker.js",
       "dist/src/preload/*.js",
-      "dist/renderer/*.js"
+      "dist/renderer/*.js",
+      "!node_modules/phonon-tts/{gpu,wasm}/**"
     ],
     "asar": true,
     "linux": {
@@ -95,7 +97,9 @@
     },
     "asarUnpack": [
       "**/node_modules/sherpa-onnx-*/**",
-      "dist/src/main/hearingWorker.js"
+      "**/node_modules/phonon-tts/**",
+      "dist/src/main/hearingWorker.js",
+      "dist/src/main/lightVoiceWorker.js"
     ]
   },
   "devDependencies": {
@@ -110,6 +114,7 @@
   "dependencies": {
     "heysimp-desktop-workspace": "file:..",
     "loopback-capture": "5.0.0",
+    "phonon-tts": "0.10.0",
     "sherpa-onnx-node": "^2.0.4"
   },
   "homepage": "https://heysimp.ai"

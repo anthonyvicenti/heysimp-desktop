@@ -6,15 +6,18 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const outfile = path.join(root, 'dist/bench/run.js');
+const outdir = path.join(root, 'dist/bench');
+const outfile = path.join(outdir, 'run.js');
 await build({
-  entryPoints: [path.join(root, 'bench/run.ts')],
-  outfile,
+  // The light voices start their thread from a file beside this one.
+  entryPoints: [path.join(root, 'bench/run.ts'), path.join(root, 'src/main/lightVoiceWorker.ts')],
+  entryNames: '[name]',
+  outdir,
   bundle: true,
   platform: 'node',
   format: 'cjs',
   target: 'node22',
-  external: ['electron', 'sherpa-onnx-node'],
+  external: ['electron', 'sherpa-onnx-node', 'phonon-tts'],
   nodePaths: [path.join(root, 'node_modules'), path.resolve(root, '..', 'engine', 'node_modules')],
   logLevel: 'warning',
 });
