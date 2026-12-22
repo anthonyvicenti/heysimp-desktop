@@ -156,9 +156,6 @@ export interface OpenOptions {
   profile?: string;
 }
 
-/** Playwright lost track of a window that the app itself shows correctly. */
-class LostTrack extends Error {}
-
 /** The name on the overlay, asked of the app itself and not through Playwright's view of the page. */
 function nameShown(electron: ElectronApplication): Promise<string> {
   return electron.evaluate(async ({ webContents }) => {
@@ -172,21 +169,25 @@ function nameShown(electron: ElectronApplication): Promise<string> {
 }
 
 /**
- * Waits for the character's name. About 1 start in 70 on Windows, Playwright misses that her frame
- * finished loading and then waits forever, though the app is fine. Only then is it LostTrack: an
- * app that doesn't show the name gets the full time, and fails.
+ * Waits for the character's name. On about 1 start in 15 on Windows, Playwright misses that her
+ * frame finished loading and then waits forever, though the app is fine. Loading the page again
+ * frees it. An app that doesn't show the name gets the full time and no reload, and fails.
  */
 async function ready(electron: ElectronApplication, overlay: Page): Promise<void> {
   const name = overlay.locator('#character-name').filter({ hasText: /\S/ });
   try {
     await name.waitFor({ timeout: 10_000 });
+    return;
   } catch {
-    const shown = await nameShown(electron);
-    // Shown, so Playwright sees it at once unless it is stuck.
-    await name.waitFor({ timeout: shown ? 2_000 : 20_000 }).catch((error: unknown) => {
-      throw shown ? new LostTrack('Playwright lost track of the overlay, which the app shows correctly', { cause: error }) : error;
-    });
+    if (!await nameShown(electron)) return name.waitFor({ timeout: 20_000 });
   }
+  // Shown, so Playwright sees it at once unless it is stuck.
+  if (await name.waitFor({ timeout: 2_000 }).then(() => true, () => false)) return;
+  console.log('Playwright lost track of the overlay, which the app shows correctly: loading it again');
+  await electron.evaluate(({ webContents }) => {
+    webContents.getAllWebContents().find((contents) => contents.getURL().endsWith('/overlay.html'))?.reload();
+  });
+  await name.waitFor({ timeout: 20_000 });
 }
 
 export class TestApp {
@@ -199,16 +200,6 @@ export class TestApp {
   ) {}
 
   static async open(options: OpenOptions): Promise<TestApp> {
-    try {
-      return await TestApp.launch(options);
-    } catch (error) {
-      if (!(error instanceof LostTrack)) throw error;
-      console.log(`${error.message}: opening the app once more`);
-      return TestApp.launch(options);
-    }
-  }
-
-  private static async launch(options: OpenOptions): Promise<TestApp> {
     const profile = options.profile ?? mkdtempSync(path.join(os.tmpdir(), 'heysimp-test-'));
     if (!options.profile) {
       writeFileSync(path.join(profile, 'settings.json'), JSON.stringify({
@@ -319,6 +310,13 @@ export async function picture(app: TestApp, name: string): Promise<void> {
     const file = `${name}-${path.basename(page.url(), '.html')}.png`.replace(/[^\w.-]+/g, '-');
     await page.screenshot({ path: path.join(folder, file), timeout: 5_000 }).catch(() => undefined);
   }
+}
+
+/** Keeps what she said, so a sentence Whisper got wrong can be listened to. */
+export function keepSpeech(name: string, clips: readonly { audio: string }[]): void {
+  const folder = path.join(ROOT, 'apptest/results');
+  mkdirSync(folder, { recursive: true });
+  clips.forEach((clip, index) => writeFileSync(path.join(folder, `${name}-${index + 1}.wav`), Buffer.from(clip.audio, 'base64')));
 }
 
 /** Runs one test against an open app: pictures if it fails, and always quits the app. */

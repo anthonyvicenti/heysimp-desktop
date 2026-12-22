@@ -34,5 +34,6 @@ await build({
   logLevel: 'warning',
 });
 // One app at a time: two would share the processor and the timings would mean nothing.
-const { status } = spawnSync(process.execPath, ['--test', '--test-concurrency=1', '--test-timeout=180000', ...names.map((name) => path.join(outdir, `${name}.js`))], { stdio: 'inherit', cwd: root });
+// The time limit is for a whole file, not one test: the microphone half takes about 3.5 minutes.
+const { status } = spawnSync(process.execPath, ['--test', '--test-concurrency=1', '--test-timeout=600000', ...names.map((name) => path.join(outdir, `${name}.js`))], { stdio: 'inherit', cwd: root });
 process.exit(status ?? 1);

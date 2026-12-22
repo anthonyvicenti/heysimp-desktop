@@ -5,7 +5,7 @@ import { after, before, test } from 'node:test';
 import { wordErrorRate } from '../bench/score';
 import { LocalSpeech } from '../src/main/localSpeech';
 import { parseWavMono } from '../src/main/pocketTts';
-import { lengthOf, noLight, noSpeech, pause, ScriptedModel, speechProfile, type TestApp, until, withApp } from './harness';
+import { lengthOf, keepSpeech, noLight, noSpeech, pause, ScriptedModel, speechProfile, type TestApp, until, withApp } from './harness';
 
 const CAPITAL = 'What is the capital of Australia?';
 const COLOUR = 'Wait, what is your favorite color?';
@@ -38,8 +38,17 @@ after(() => {
 /** What a person would hear in one clip of her voice. */
 async function listenTo(audio: string): Promise<string> {
   const { samples, sampleRate } = parseWavMono(Buffer.from(audio, 'base64'));
-  const at16k = new Float32Array(Math.floor(samples.length * 16_000 / sampleRate));
-  for (let i = 0; i < at16k.length; i += 1) at16k[i] = samples[Math.floor(i * sampleRate / 16_000)]!;
+  const step = sampleRate / 16_000;
+  const at16k = new Float32Array(Math.floor(samples.length / step));
+  // Each new sample is the average of the stretch it covers. Dropping samples instead adds a harsh
+  // noise that Whisper can take for other words.
+  for (let i = 0; i < at16k.length; i += 1) {
+    const from = i * step;
+    const to = from + step;
+    let sum = 0;
+    for (let j = Math.floor(from); j < to; j += 1) sum += (samples[j] ?? 0) * (Math.min(j + 1, to) - Math.max(j, from));
+    at16k[i] = sum / step;
+  }
   return ears.transcribe(at16k, new AbortController().signal);
 }
 
@@ -62,7 +71,12 @@ test('a spoken question is heard, answered, and spoken back', { skip: noSpeech }
     }, 30_000);
     const heard: string[] = [];
     for (const clip of clips) heard.push(await listenTo(clip.audio));
-    right(reply(asked.text), heard.join(' '));
+    try {
+      right(reply(asked.text), heard.join(' '));
+    } catch (error) {
+      keepSpeech('spoken-answer', clips);
+      throw error;
+    }
 
     const last = clips.at(-1)!.id;
     const played = await until('her voice to finish playing', async () => {

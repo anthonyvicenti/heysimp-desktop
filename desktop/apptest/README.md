@@ -5,7 +5,7 @@ npm run build
 npm run test:app
 ```
 
-Opens the real app, clicks through its windows, and talks to it through a fake microphone. **The app opens on your screen while this runs** (two to three minutes), so leave the mouse alone. HeySimp itself can stay open.
+Opens the real app, clicks through its windows, and talks to it through a fake microphone. **The app opens on your screen while this runs** (about five minutes), so leave the mouse alone. HeySimp itself can stay open.
 
 | Tested | How |
 | --- | --- |
@@ -16,7 +16,7 @@ Each test uses a temporary profile, so your characters, chats and settings are n
 
 - `npm run test:app -- windows` or `-- microphone` runs one half.
 - The microphone tests copy Whisper and Pocket TTS from the installed app, and are skipped if they aren't there. The Phonon and Pocket 18M voices are tested too, once they have been downloaded in the app. `HEYSIMP_TEST_PROFILE=<folder>` uses another profile folder.
-- A failed test saves a picture of each window in `results/`, which Git ignores.
+- A failed test saves a picture of each window in `results/`, and what she said if it was heard wrong, which Git ignores.
 - A test marked `todo` describes something the app doesn't do yet. It is listed but doesn't fail the run.
 - On Linux without a screen: `xvfb-run -a npm run test:app`.
 
