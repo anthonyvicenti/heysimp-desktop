@@ -23,6 +23,7 @@
     "pretest": "npm run build",
     "test": "node --test \"dist/test/*.test.js\"",
     "bench": "node scripts/bench.mjs",
+    "test:app": "node scripts/apptest.mjs",
     "package": "node scripts/package.mjs"
   },
   "build": {
@@ -103,6 +104,7 @@
     "electron": "43.7.6",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.25.12",
+    "playwright-core": "^1.66.1",
     "typescript": "~5.9.2"
   },
   "dependencies": {

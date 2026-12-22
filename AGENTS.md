@@ -13,6 +13,7 @@ Run from repo root (or directly inside each package):
 - `npm run setup` — install dependencies in `engine/`, `companion/`, and `desktop/`
 - `npm run typecheck` — strict TypeScript check (`--noEmit`) across all three packages
 - `npm run build` — build `companion/`, build `desktop/app/stage/` from `engine/avatar/stage.ts`, and bundle `desktop/`
+- `npm run test:app` — click through and talk to the real app in a temporary profile (`desktop/apptest/README.md`). It opens windows on the user's desktop, so ask first unless the machine has no user.
 - `npm test` — run unit and integration tests across `engine/`, `companion/`, and `desktop/` (Node 24 recommended for `companion/`)
 
 ## Rules & Things That Bite

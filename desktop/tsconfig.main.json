@@ -13,5 +13,5 @@
     "noFallthroughCasesInSwitch": true,
     "resolveJsonModule": true
   },
-  "include": ["src/main", "shared", "bench", "test/integration"]
+  "include": ["src/main", "shared", "bench", "apptest", "test/integration"]
 }

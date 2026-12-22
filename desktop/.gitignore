@@ -6,3 +6,5 @@ app/stage/stage.js
 # Installers made by scripts/package.mjs.
 release/
 .native/
+# Pictures of failed window tests.
+apptest/results/
