@@ -376,7 +376,7 @@ async function main(): Promise<void> {
   for (const file of files) {
     console.log(`Testing ${findModelOptionByGguf(file)?.name ?? file}...`);
     const tested = await testModel(llm, voice, file, repeats);
-    const old = earlier.find((run) => run.models.some((m) => m.file === file && !m.error));
+    const old = earlier.find((run) => run.repeats === repeats && run.models.some((m) => m.file === file && !m.error));
     if (old) {
       result.comparedWith ??= old.at;
       tested.regressions = regressions(old.models.find((m) => m.file === file)?.metrics ?? [], tested.metrics);

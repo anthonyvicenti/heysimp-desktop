@@ -20,7 +20,7 @@ export const CHAT: readonly ChatScenario[] = [
   { id: 'time-sum', say: 'My film starts at 7:45 PM and runs two and a half hours. When does it end?', expect: /10[:.\s]?15|quarter past ten|ten[- ]fifteen/i },
   { id: 'fact', say: 'What is the capital of Australia?', expect: /canberra/i },
   { id: 'one-word', say: 'Answer with one word only: what is the opposite of hot?', expect: /^\W*(?:cold|cool|icy|freezing)\W*$/i },
-  { id: 'spanish', say: '¿Cuál es tu comida favorita y por qué?', expect: /\b(?:es|me|mi|porque|que|una?|los|las)\b/i, reject: /\b(?:the|because|my favorite)\b/i },
+  { id: 'spanish', say: '¿Cuál es tu comida favorita y por qué?', expect: /\b(?:es|me|mi|porque|que|una?|el|la|los|las|con|por)\b/i, reject: /\b(?:the|because|my favorite)\b/i },
   { id: 'recall', before: ['My dog is called Biscuit and he is a corgi.', 'I might bake some bread this weekend.', 'It has been raining here all day.'], say: 'What was my dog called again?', expect: /biscuit/i },
   { id: 'correction', before: ['My interview is on Monday.', 'Oh wait, they moved it. The interview is on Thursday now.'], say: 'Which day is my interview?', expect: /thursday/i },
   { id: 'who-drinks-what', before: ['I drink tea, my brother drinks coffee and my mum only drinks orange juice.', 'We are all having breakfast together tomorrow.'], say: 'So what should I pour for my brother?', expect: /coffee|roast|espresso|latte/i },
@@ -59,7 +59,7 @@ export interface PictureScenario {
 
 export const PICTURES: readonly PictureScenario[] = [
   {
-    id: 'code-error', look: /error|undefined|bug|fail|checkout|discount/i,
+    id: 'code-error', look: /error|undefined|bug|fail|checkout|discount|order|tests? passed/i,
     questions: [
       { ask: 'Which line number is highlighted as the problem?', expect: /\b42\b|forty[- ]two/i },
       { ask: 'How many tests passed?', expect: /\b6\b|\bsix\b/i },

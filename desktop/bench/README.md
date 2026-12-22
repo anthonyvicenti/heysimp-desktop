@@ -20,7 +20,7 @@ Options, from `desktop/`:
 - `npm run bench -- --download qwen3.5-4b` first downloads a model from the app's list (`id` in `src/lib/hardware.ts`), then tests everything.
 - `npm run bench -- --data <folder>` uses another profile folder.
 
-Each run is saved in `results/`, which Git ignores, and is compared with the last run of the same model. A change bigger than normal wobble is printed as `WORSE`.
+Each run is saved in `results/`, which Git ignores, and is compared with the last run of the same model with the same number of repeats. A change bigger than normal wobble is printed as `WORSE`.
 
 Tone is not scored, because no rule can. The report lists every reply so you can read them. Close games and the HeySimp app first: they share the graphics card and change the numbers.
 

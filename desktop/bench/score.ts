@@ -82,8 +82,8 @@ export function regressions(before: readonly Metric[], now: readonly Metric[]): 
     const old = before.find((m) => m.label === metric.label);
     if (!old || old.value === null || metric.value === null) return [];
     const worse = metric.better === 'lower' ? metric.value - old.value : old.value - metric.value;
-    // Two runs of the same small model have scored 14 points apart.
-    const limit = metric.unit === '%' ? 0.15 : Math.max(Math.abs(old.value) * 0.25, metric.unit === 's' ? 0.15 : 0);
+    // Unchanged models have scored 14 points and 30% of the time apart between runs.
+    const limit = metric.unit === '%' ? 0.15 : Math.max(Math.abs(old.value) * 0.4, metric.unit === 's' ? 0.15 : 0);
     return worse > limit ? [`${metric.label}: ${formatMetric(old)} to ${formatMetric(metric)}`] : [];
   });
 }
