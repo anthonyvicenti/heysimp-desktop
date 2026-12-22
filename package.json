@@ -21,6 +21,7 @@
     "test:desktop": "npm --prefix desktop test",
     "test": "npm run test:engine && npm run test:companion && npm run test:desktop",
     "start": "npm --prefix companion run build && npm --prefix desktop start",
+    "bench": "npm --prefix desktop run bench --",
     "package": "npm --prefix desktop run package"
   }
 }

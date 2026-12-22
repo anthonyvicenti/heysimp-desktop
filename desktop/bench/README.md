@@ -1,0 +1,27 @@
+# Automatic model tests
+
+```
+npm run bench
+```
+
+Tests every local model that is installed, through the app's own Local Mode code, and writes a report you can open on a phone. No window opens and your characters, chats, microphone and screen are not touched. Nothing is sent off the PC.
+
+| Tested | How |
+| --- | --- |
+| Speed | A five-turn talk with the voice on: time to first words, first sound, model load, memory used |
+| Answers | Questions with one right answer, plus the speaking rules in the app's own prompt (short, no markdown) |
+| Vision | Six made-up screenshots in `fixtures/`: the Screen Look comment, then details read off the picture |
+| Voice | The voice reads five lines and Whisper writes down what it hears |
+
+Options, from `desktop/`:
+
+- `npm run bench -- --models gemma,qwen` tests only the models whose name matches.
+- `npm run bench -- --repeats 1` is a quick look (about a minute a model). The default of 3 is steadier.
+- `npm run bench -- --download qwen3.5-4b` first downloads a model from the app's list (`id` in `src/lib/hardware.ts`), then tests everything.
+- `npm run bench -- --data <folder>` uses another profile folder.
+
+Each run is saved in `results/`, which Git ignores, and is compared with the last run of the same model. A change bigger than normal wobble is printed as `WORSE`.
+
+Tone is not scored, because no rule can. The report lists every reply so you can read them. Close games and the HeySimp app first: they share the graphics card and change the numbers.
+
+To add a test, add a line to `scenarios.ts`. To add a picture, add an HTML page to `fixtures/` and run `fixtures/render.ps1`.

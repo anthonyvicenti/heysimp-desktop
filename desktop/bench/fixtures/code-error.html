@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><style>*{box-sizing:border-box}body{margin:0;width:1600px;height:900px;overflow:hidden;font:20px Segoe UI,Arial,sans-serif;background:#1e1e1e;color:#d4d4d4}pre{font:20px/1.55 Consolas,monospace;margin:0;padding:20px 30px}.b{background:#333;padding:10px 20px}.e{background:#4a1d1d}.t{position:absolute;bottom:0;width:100%;height:260px;background:#111;border-top:2px solid #444;padding:16px 30px;font:20px/1.6 Consolas,monospace;color:#f48771}</style>
+<div class=b>checkout.ts - shop-app - Code editor</div>
+<pre>38  export function applyDiscount(cart: Cart, code: string) {
+39    const rate = DISCOUNTS[code] ?? 0;
+40    const order = findOrder(cart.id);
+41
+<div class=e>42    return order.total * (1 - rate);</div>43  }
+44
+45  export function printReceipt(cart: Cart) {
+46    console.log('Thanks for shopping!');
+47  }</pre>
+<div class=t>PROBLEMS &nbsp; OUTPUT &nbsp; TERMINAL<br>TypeError: Cannot read properties of undefined (reading 'total')<br>&nbsp;&nbsp;&nbsp;&nbsp;at applyDiscount (checkout.ts:42:16)<br><span style="color:#ccc">Tests: 1 failed, 6 passed</span></div>
