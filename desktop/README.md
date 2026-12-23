@@ -21,6 +21,36 @@ again also replaces its pairing. In connected mode, sign out to choose again.
 Open **Modules** from local Settings or the connected tray. The library opens
 in a separate window with its own profile.
 
+## Skydive companion on Windows (experimental)
+
+1. In **Settings → Look & Models**, select a Pro2D model and choose **Use this look**.
+   Turn on **Skydive companion**. HeySimp uses the current avatar and gives up
+   **Ctrl+Shift+Space** so ChatGPT can use it.
+2. Open [Skydive in the ChatGPT desktop app](https://learn.chatgpt.com/docs/features/skydive).
+   Try typing first. When HeySimp detects the toolbar, the avatar shrinks and
+   follows it without taking focus or intercepting clicks. The tray shows the
+   detection status. Closing or minimizing the toolbar restores the previous
+   overlay position and visibility. HeySimp stops voice talk, call listening and
+   screen watching while following. Restart them yourself if needed afterward.
+3. Optionally choose a working voice under **Voice**, turn on **Voice replies**,
+   then enable **Speak replies** in **Look & Models**. Try asking for a short
+   answer. If the voice is silent, choose **Copy instruction** and paste it into
+   Skydive's **Custom instructions**. This asks for a single on-screen note
+   starting with `HeySimp says:`. The avatar omits the prefix when speaking.
+
+The Windows helper uses window metadata and Windows UI Automation. It looks
+for assistant-labelled static text or a marked note on a recognized Skydive
+surface. Window titles and accessibility labels can change. Drawings and
+inaccessible text may be missed. As a fallback, copy the answer and choose
+**Read copied reply** in the HeySimp tray. That action reads the current
+clipboard text once, even if the toolbar wasn't detected.
+
+Speech uses up to 600 characters per reply. The selected voice provider receives
+the text, so choose Pocket TTS or a Windows system voice to keep synthesis
+local. HeySimp doesn't take screenshots for this feature, submit these replies
+to a chat model, or add them to chat history. **Ctrl+Shift+M** mutes speech.
+Turning off **Skydive companion** stops the helper and clears **Speak replies**.
+
 ## Character studio
 
 In Local Only, open **Character studio** during setup or from Settings.
@@ -385,7 +415,7 @@ Shortcuts (`main.ts`; Cmd on macOS):
 
 | Shortcut | Does |
 |---|---|
-| Ctrl+Shift+Space | Type to her, or put the typing bar away. Esc does the same. |
+| Ctrl+Shift+Space | Type to her, or put the typing bar away. Reserved for ChatGPT while Skydive companion is enabled. |
 | Ctrl+Shift+V | Live talk on or off. |
 | Ctrl+Shift+L | Listen in on calls on or off. |
 | Ctrl+Shift+K | Look at my screen (one picture, described and said). |

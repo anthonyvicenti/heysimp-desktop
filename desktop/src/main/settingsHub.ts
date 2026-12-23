@@ -81,6 +81,7 @@ import type {
   SettingsSnapshot,
   SettingsTab,
   SignInState,
+  SkydiveSettings,
   VoiceOption,
 } from '../lib/settingsModal';
 import { blankDraft, LIMITS, LOCAL_BUDGET, readDraft, renderPersona, shareable, type StudioDraft } from '../lib/studio';
@@ -116,6 +117,9 @@ export interface SettingsHubDeps {
   signOut(): Promise<void>;
   getAppearance(): Appearance;
   setAppearance(next: Appearance): void;
+  getSkydive?(): SkydiveSettings | undefined;
+  setSkydive?(enabled: boolean, speak: boolean): void;
+  copySetup?(text: string): boolean;
   getVoiceEnabled(): boolean;
   setVoiceEnabled(enabled: boolean): void;
   // Cloud account hooks (null when not signed in)
@@ -223,7 +227,7 @@ export class SettingsHub {
   readonly previewAssets: AvatarAssets;
   readonly thumbnailAssets: ThumbnailAssets;
   private readonly portraitCache: Map<string, string>;
-  private tab: SettingsTab = 'engine';
+  private tab: SettingsTab = 'overview';
   private notice = '';
   private error = '';
   private formats: AvatarFormat[] = [...AVATAR_FORMATS];
@@ -777,7 +781,10 @@ export class SettingsHub {
     const pocket = this.deps.pocketTts();
     const local = this.deps.localCompanion();
     const spec = tierSpec(localCfg.tier);
-    const activeOpt = spec.models.find((m) =>
+    const matchedByGguf = localCfg.backend !== 'ollama' && localCfg.model
+      ? findModelOptionByGguf(localCfg.model)
+      : undefined;
+    const activeOpt = matchedByGguf ?? spec.models.find((m) =>
       localCfg.backend === 'ollama'
         ? m.ollamaTag.toLowerCase() === localCfg.model.toLowerCase()
         : m.ggufFilename.toLowerCase() === localCfg.model.toLowerCase(),
@@ -938,6 +945,7 @@ export class SettingsHub {
 
   buildSnapshot(): SettingsSnapshot {
     const mode = this.deps.getMode();
+    const skydive = this.deps.getSkydive?.();
     return {
       mode,
       tab: this.tab,
@@ -947,6 +955,7 @@ export class SettingsHub {
       activeCharacterId: mode === 'heysimp' ? this.deps.accountCharacterId() : this.deps.localCompanion().characterId,
       personality: this.buildPersonality(),
       look: this.buildLook(),
+      ...(skydive ? { skydive } : {}),
       voice: this.buildVoice(),
       modules: this.buildModules(),
       engine: this.buildEngine(),
@@ -1220,7 +1229,7 @@ export class SettingsHub {
         case 'setTab': {
           this.tab = action.tab;
           if (action.tab === 'voice') this.warmPocketIfInstalled();
-          if (action.tab === 'engine' || action.tab === 'voice' || action.tab === 'look') {
+          if (action.tab === 'overview' || action.tab === 'engine' || action.tab === 'voice' || action.tab === 'look') {
             await this.refreshAll();
           }
           this.emit();
@@ -1761,6 +1770,24 @@ export class SettingsHub {
         }
         case 'setAppearance': {
           this.deps.setAppearance(action.appearance);
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'setSkydive': {
+          if (!this.deps.getSkydive?.() || !this.deps.setSkydive) throw new Error('Skydive companion requires Windows.');
+          if (typeof action.enabled !== 'boolean' || typeof action.speak !== 'boolean') {
+            throw new Error('Invalid Skydive settings.');
+          }
+          this.deps.setSkydive(action.enabled, action.enabled && action.speak);
+          this.emit();
+          return { snapshot: this.buildSnapshot() };
+        }
+        case 'copySkydiveInstruction': {
+          const skydive = this.deps.getSkydive?.();
+          if (!skydive?.enabled || !skydive.speak) throw new Error('Turn on Speak replies first.');
+          const instruction = 'Show each final reply as one short, plain text note on screen starting with "HeySimp says:" followed by your answer.';
+          if (!this.deps.copySetup?.(instruction)) throw new Error('Could not copy the Skydive instruction.');
+          this.notice = 'Copied. Paste into Custom instructions in Skydive settings.';
           this.emit();
           return { snapshot: this.buildSnapshot() };
         }

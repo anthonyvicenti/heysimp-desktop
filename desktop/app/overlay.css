@@ -106,6 +106,17 @@ body {
   mask-image: linear-gradient(to bottom, #000 90%, transparent);
 }
 
+/* Skydive shares the loaded stage. Keep the normal controls and bubbles
+   mounted so the desktop layout can return without reloading the avatar. */
+body.skydive #root > :not(#character),
+body.skydive #character > :not(#dancer),
+body.skydive #grab {
+  display: none;
+}
+
+body.skydive #character { height: 100%; }
+body.skydive #dancer { width: 100%; }
+
 /* --- what she shows ---------------------------------------------------- */
 
 #bubbles {

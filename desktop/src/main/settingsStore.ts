@@ -15,6 +15,8 @@ export interface Settings {
   appearance: Appearance;
   /** Her voice on (false: words only). */
   voice: boolean;
+  /** Windows only. Reading replies is a separate opt-in from following the window. */
+  skydive?: { enabled: boolean; speak: boolean };
   /** Meeting notes when listen-in stops. */
   notes: boolean;
   /** Where each of her model calls runs (mind/providers.ts). */
@@ -95,6 +97,7 @@ export class SettingsStore {
       return {
         appearance: readAppearance(raw.appearance),
         voice: raw.voice !== false,
+        ...(raw.skydive?.enabled === true ? { skydive: { enabled: true, speak: raw.skydive.speak === true } } : {}),
         notes: raw.notes !== false,
         // 0.3.2 kept the tool that watched last as "eyes".
         ai: readAiSettings(raw.ai ?? ((raw as { eyes?: unknown }).eyes ? { vision: (raw as { eyes?: unknown }).eyes } : undefined)),

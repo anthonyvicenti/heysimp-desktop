@@ -821,6 +821,16 @@ details[open] > .details-summary .chev { transform: rotate(180deg); }
 #p-archive { margin-left: auto; }
 
 /* ─── Tab 2: Look & Models ──────────────────────────────────── */
+.panel-look:has(#skydive-settings:not([hidden])) {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 10px;
+}
+.panel-look:has(#skydive-settings:not([hidden])) .look-right {
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
 .look-split {
   height: 100%;
   display: grid;
@@ -1324,6 +1334,45 @@ details[open] > .details-summary .chev { transform: rotate(180deg); }
   flex: none;
 }
 
+/* ─── Tab 0: Overview ───────────────────────────────────────── */
+.overview-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.overview-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  text-align: left;
+  min-width: 0;
+}
+.overview-tile:hover {
+  border-color: var(--accent);
+  background: var(--panel-solid);
+}
+.overview-tile-label {
+  font-size: 10.5px;
+  font-weight: 660;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--muted);
+}
+.overview-tile strong {
+  font-size: 13px;
+  font-weight: 670;
+  color: var(--ink);
+  max-width: 100%;
+}
+.overview-tile .muted-xs {
+  max-width: 100%;
+}
+
 /* ─── Tab 5: AI Engine ──────────────────────────────────────── */
 .engine-grid {
   display: grid;
@@ -1638,13 +1687,12 @@ details[open] > .details-summary .chev { transform: rotate(180deg); }
   color: var(--accent);
 }
 
-.tier-summary {
+.model-filter-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 2px 2px 0;
 }
 
 .llm-card-grid {
@@ -1663,21 +1711,16 @@ details[open] > .details-summary .chev { transform: rotate(180deg); }
   align-items: stretch;
   justify-content: flex-start;
   text-align: left;
-  gap: 5px;
-  padding: 10px 11px;
+  gap: 6px;
+  padding: 11px 12px;
   border-radius: 12px;
   background: var(--surface);
   border: 1.5px solid var(--border);
   min-width: 0;
 }
-.llm-card:hover {
-  border-color: var(--accent);
-  background: var(--panel-solid);
-}
-.llm-card[aria-pressed="true"] {
+.llm-card.active {
   background: var(--light);
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
 }
 .llm-card-head {
   display: flex;
@@ -1687,7 +1730,7 @@ details[open] > .details-summary .chev { transform: rotate(180deg); }
   min-width: 0;
 }
 .llm-card-name {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 680;
   color: var(--ink);
   overflow: hidden;
@@ -1710,48 +1753,21 @@ details[open] > .details-summary .chev { transform: rotate(180deg); }
 }
 .llm-card-desc {
   font-size: 11.5px;
-  line-height: 1.36;
-  color: var(--muted);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  line-height: 1.38;
+  color: var(--ink);
+  opacity: 0.9;
 }
-
-.model-detail-card {
-  padding: 13px 14px;
-}
-.detail-pros-cons {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  padding: 9px 11px;
-  border-radius: 11px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-}
-.detail-pc-col {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-.detail-pc-label {
-  font-size: 10.5px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
-  color: var(--muted);
-}
-.detail-pc-list {
+.llm-pros-cons {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
 }
 .llm-pro,
 .llm-con {
-  font-size: 11.5px;
-  line-height: 1.34;
+  font-size: 11px;
+  line-height: 1.32;
   display: flex;
   align-items: flex-start;
   gap: 5px;
@@ -1767,6 +1783,25 @@ details[open] > .details-summary .chev { transform: rotate(180deg); }
   color: var(--warn);
   font-weight: 700;
   flex: none;
+}
+.llm-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 6px;
+}
+.llm-card-note {
+  font-size: 11px;
+  color: var(--muted);
+}
+.llm-card-note.error {
+  color: var(--danger);
+}
+.pill.uncensored {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn);
 }
 
 .bundle-list {
@@ -1862,7 +1897,7 @@ details[open] > .details-summary .chev { transform: rotate(180deg); }
   .look-groups { overflow: visible; max-height: 280px; }
   .stage-box { min-height: 240px; }
   .tier-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .source-tabs, .cli-steps, .detail-pros-cons, .llm-card-grid, .switch-grid, .grid-2 { grid-template-columns: 1fr; }
+  .overview-summary, .source-tabs, .cli-steps, .llm-card-grid, .switch-grid, .grid-2 { grid-template-columns: 1fr; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -16,7 +16,7 @@ export type Pro2dJobStatus = 'queued' | 'running' | 'needs_input' | 'ready' | 'f
 export type Pro2dJobType = 'create' | 'edit' | 'expression' | 'expression_remove' | 'copy';
 
 export type AppMode = 'heysimp' | 'local';
-export type SettingsTab = 'personality' | 'look' | 'voice' | 'modules' | 'engine';
+export type SettingsTab = 'overview' | 'engine' | 'personality' | 'look' | 'voice' | 'modules';
 
 export interface SignInState {
   signedIn: boolean;
@@ -205,6 +205,12 @@ export interface EngineState {
   local: LocalEngineState;
 }
 
+export interface SkydiveSettings {
+  enabled: boolean;
+  speak: boolean;
+  status: string;
+}
+
 export interface SettingsSnapshot {
   mode: AppMode;
   tab: SettingsTab;
@@ -214,6 +220,7 @@ export interface SettingsSnapshot {
   activeCharacterId: string | null;
   personality: PersonalityState | null;
   look: LookState;
+  skydive?: SkydiveSettings;
   voice: VoiceState;
   modules: ModulesState;
   engine: EngineState;
@@ -257,6 +264,8 @@ export type SettingsAction =
   | { type: 'replyPro2dJob'; jobId: string; answer: string }
   | { type: 'refreshPro2dJobs' }
   | { type: 'setAppearance'; appearance: Appearance }
+  | { type: 'setSkydive'; enabled: boolean; speak: boolean }
+  | { type: 'copySkydiveInstruction' }
   // Voice
   | { type: 'setMuted'; muted: boolean }
   | { type: 'selectVoice'; voiceId: string; provider?: VoiceState['provider'] }

@@ -374,4 +374,21 @@ test('simpleTrayMenu offers concise Show/Hide, Voice talk, Voice replies, Settin
   ]);
   click(cloudHidden, 'Show');
   assert.deepEqual(done, ['hide', 'talk', 'voice', 'settings', 'quit', 'show']);
+
+  const follow = { active: true, speak: false, status: 'Following Skydive.' };
+  const state = { visible: true, mode: 'local' as const, voice: true, liveTalk: false, character: 'Ayaka', skydive: follow };
+  const silent = read(simpleTrayMenu(state, handlers));
+  assert.ok(silent.includes('Voice talk (off)'));
+  assert.ok(!silent.includes('Read copied reply'));
+  const enabled = { ...state, skydive: { ...follow, speak: true } };
+  const spoken = simpleTrayMenu(enabled, {
+    ...handlers,
+    readCopied: () => void done.push('read'),
+    openSkydive: () => void done.push('skydive'),
+  });
+  assert.ok(read(spoken).includes('Read copied reply'));
+  assert.ok(read(simpleTrayMenu({ ...enabled, voice: false }, handlers)).includes('Read copied reply (off)'));
+  click(spoken, 'Read copied reply');
+  click(spoken, 'Skydive settings…');
+  assert.deepEqual(done.slice(-2), ['read', 'skydive']);
 });

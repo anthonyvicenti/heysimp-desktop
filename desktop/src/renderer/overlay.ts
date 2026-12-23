@@ -96,6 +96,7 @@ const historyOlder = element<HTMLButtonElement>('history-older');
 const historyEmpty = element<HTMLParagraphElement>('history-empty');
 
 let signedIn = false;
+let skydive = false;
 let watchesHover = false;
 let hovering = false;
 let pose: StageState = 'idle';
@@ -168,6 +169,7 @@ function setPose(next: StageState): void {
 /** Her pose from everything known: live talk first, then a reply being written or said. */
 function refreshPose(): void {
   if (voiceId || voiceQueue.length > 0) return setPose('speaking');
+  if (skydive) return setPose('idle');
   switch (live.phase) {
     case 'listening':
       return setPose('listening');
@@ -304,11 +306,22 @@ function guardVoice(id: string, delay: number, status: 'failed' | 'ended'): void
   }, delay);
 }
 
+function stopVoice(): void {
+  window.clearTimeout(voiceGuard);
+  voiceQueue.length = 0;
+  voiceId = '';
+  cues.clear();
+  captions.clear('voice');
+  toStage({ type: 'stop' });
+  refreshPose();
+}
+
 function playSaidNow(event: SaidPayload): void {
   const { text, id, audio } = event;
-  cues.expect(event);
+  // Skydive owns its text. Only drive the face and the stage's audio player.
+  cues.expect(skydive ? { id, emotion: event.emotion } : event);
   if (audio && id) {
-    captions.show('voice', text);
+    if (!skydive) captions.show('voice', text);
     voiceId = id;
     guardVoice(id, 8000, 'failed');
     if (!stageLink.send({ type: 'play', id, audio })) heardFromStage({ type: 'playback', id, status: 'failed' });
@@ -411,12 +424,8 @@ function showView(view: OverlayView): void {
   busy = view.busy;
   switching = view.switching;
   if (view.characterId !== characterId) {
-    cues.clear();
     characterId = view.characterId;
-    window.clearTimeout(voiceGuard);
-    voiceQueue.length = 0;
-    voiceId = '';
-    toStage({ type: 'stop' });
+    stopVoice();
     toStage({ type: 'emotion', emotion: 'neutral', withVoice: false });
     captions.clear();
     input.value = '';
@@ -840,8 +849,28 @@ grab.addEventListener('pointercancel', (event) => release(event, false));
 
 // --- told by the main process ------------------------------------------------------------------------------
 
+function setSkydive(active: boolean): void {
+  if (skydive === active) return;
+  skydive = active;
+  document.body.classList.toggle('skydive', active);
+  stopVoice();
+  captions.clear();
+  toStage({ type: 'emotion', emotion: 'neutral', withVoice: false });
+  if (active) {
+    stopMic();
+    stopAppSound();
+    noteHover(false);
+    if (press && grab.hasPointerCapture(press.pointer)) grab.releasePointerCapture(press.pointer);
+    press = null;
+    setHistoryOpen(false);
+  }
+}
+
 desk.onEvent((event) => {
   switch (event.type) {
+    case 'skydive':
+      setSkydive(event.active);
+      break;
     case 'status':
       signedIn = event.signedIn;
       if (event.frame !== frame) {
@@ -851,6 +880,7 @@ desk.onEvent((event) => {
         hotChanged();
       }
       watchesHover = event.watchesHover;
+      dockType.title = event.shortcut ? `Chat (${event.shortcut})` : 'Chat';
       dockMute.textContent = event.voice ? '🔊' : '🔇';
       input.placeholder = signedIn ? 'Say something…' : 'Sign in first';
       historyToggle.disabled = !signedIn || !characterId;
@@ -863,7 +893,7 @@ desk.onEvent((event) => {
       showView(event);
       break;
     case 'live':
-      showLive(event);
+      if (!skydive || event.phase === 'idle') showLive(event);
       break;
     case 'writing':
       // Keep captions cleanly line-by-line when each spoken/cued line arrives
@@ -871,26 +901,23 @@ desk.onEvent((event) => {
       if (!event.text) captions.clear('writing');
       break;
     case 'said':
+      // Ignore delayed clips crossing either edge of a Skydive session.
+      if (skydive !== event.id.startsWith('skydive-')) break;
       said(event);
-      refreshHistorySoon(400);
+      if (!skydive) refreshHistorySoon(400);
       break;
     case 'play':
+      if (skydive) break;
       window.clearTimeout(voiceGuard);
       voiceQueue.length = 0;
       if (event.face) cues.expect(event.face);
       toStage({ type: 'play', id: event.id, audio: event.audio });
       break;
     case 'stop-voice':
-      window.clearTimeout(voiceGuard);
-      voiceQueue.length = 0;
-      cues.clear();
-      voiceId = '';
-      captions.clear('voice');
-      toStage({ type: 'stop' });
-      refreshPose();
+      stopVoice();
       break;
     case 'mic':
-      if (event.on) void startMic();
+      if (event.on && !skydive) void startMic();
       else stopMic();
       break;
     case 'voices':
@@ -918,12 +945,12 @@ desk.onEvent((event) => {
     }
     case 'mood':
       // Her face while she listens; her own lines set their own while she speaks.
-      if (event.emotion && !cues.active && !voiceId && voiceQueue.length === 0 && live.phase !== 'speaking') {
+      if (!skydive && event.emotion && !cues.active && !voiceId && voiceQueue.length === 0 && live.phase !== 'speaking') {
         toStage({ type: 'emotion', emotion: event.emotion, withVoice: false });
       }
       break;
     case 'app-sound':
-      if (event.on) void startAppSound();
+      if (event.on && !skydive) void startAppSound();
       else stopAppSound();
       break;
     case 'notice':

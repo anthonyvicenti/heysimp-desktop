@@ -163,8 +163,14 @@ export function appearanceMenu(current: Appearance, acts: TrayActs, includeConne
 }
 
 export function simpleTrayMenu(
-  state: { visible: boolean; mode: 'heysimp' | 'local'; voice: boolean; liveTalk: boolean; character: string },
-  acts: { showHer(): void; hideHer(): void; openSettings(): void; toggleLiveTalk(): void; toggleVoice(): void; quit(): void },
+  state: {
+    visible: boolean; mode: 'heysimp' | 'local'; voice: boolean; liveTalk: boolean; character: string;
+    skydive?: { active: boolean; speak: boolean; status: string };
+  },
+  acts: {
+    showHer(): void; hideHer(): void; openSettings(): void; toggleLiveTalk(): void; toggleVoice(): void; quit(): void;
+    readCopied?(): void; openSkydive?(): void;
+  },
 ): MenuItemConstructorOptions[] {
   const modeLabel = state.mode === 'heysimp' ? 'HeySimp' : 'Local';
   const name = (state.character || 'HeySimp').replace(/&/g, '&&');
@@ -172,8 +178,16 @@ export function simpleTrayMenu(
     { label: `${name} · ${modeLabel}`, enabled: false },
     { type: 'separator' },
     { label: state.visible ? 'Hide' : 'Show', click: () => (state.visible ? acts.hideHer() : acts.showHer()) },
-    { label: state.liveTalk ? 'End voice talk' : 'Voice talk', click: () => acts.toggleLiveTalk() },
+    { label: state.liveTalk ? 'End voice talk' : 'Voice talk', enabled: !state.skydive?.active, click: () => acts.toggleLiveTalk() },
     { label: 'Voice replies', type: 'checkbox', checked: state.voice, click: () => acts.toggleVoice() },
+    ...(state.skydive ? [
+      { type: 'separator' as const },
+      { label: state.skydive.status, enabled: false },
+      ...(state.skydive.speak ? [{
+        label: 'Read copied reply', enabled: state.voice && !state.liveTalk, click: () => acts.readCopied?.(),
+      }] : []),
+      { label: 'Skydive settings…', click: () => acts.openSkydive?.() },
+    ] : []),
     { type: 'separator' },
     { label: 'Settings…', click: () => acts.openSettings() },
     { label: 'Quit', click: () => acts.quit() },

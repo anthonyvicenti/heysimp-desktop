@@ -71,13 +71,15 @@ import { captureForWatch, captureScreen as captureScreenForOverlay } from './scr
 import { LOOK_MAX_TOKENS, lookMessages, lookReply } from './screenLook';
 import { SettingsHub, type ModulesBridgePort } from './settingsHub';
 import { createMainLogger, type Settings, SettingsStore } from './settingsStore';
+import { skydiveBounds, SkydiveCompanion } from './skydive';
+import { watchSkydive } from './skydiveProbe';
 import { StarterCache } from './starterCache';
 import { LiveTalk, type TalkView } from './talk';
 import { characterMenu, lookMenu, simpleTrayMenu } from './tray';
 import { MAX_NAME_CHARS, SpeakerModel, VoiceBook, VoiceStore } from './voices';
 import { Welcome } from './welcome';
 import { WhisperTalk } from './whisperTalk';
-import { DEFAULT_CHAT_MODEL, LISTENED_CALL_LABEL, modelFor } from '../../shared/index.ts';
+import { DEFAULT_CHAT_MODEL, DEFAULT_EMOTION, LISTENED_CALL_LABEL, modelFor, speakLine, toBase64 } from '../../shared/index.ts';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 const APP_DIR = path.join(ROOT, 'app');
@@ -155,6 +157,8 @@ let ignoring: boolean | null = null;
 let drag: { pointer: Point; window: Point; width: number; height: number } | null = null;
 let hoverWatch: NodeJS.Timeout | null = null;
 let shortcutWorks = false;
+let skydiveReady = false;
+let beforeSkydive: { visible: boolean; bounds: Rect } | null = null;
 
 let signInBusy = false;
 let signInNote = '';
@@ -346,7 +350,7 @@ function pushActiveView(): void {
 
 function applyMouse(): void {
   if (!overlay || overlay.isDestroyed()) return;
-  const catching = drag !== null || hover || talkOpen;
+  const catching = !skydive.active && (drag !== null || hover || talkOpen);
   const ignore = !catching;
   if (ignore === ignoring) return;
   ignoring = ignore;
@@ -385,13 +389,14 @@ function workAreas(): Rect[] {
 function shown(visible: boolean): void {
   if (!overlay || overlay.isDestroyed()) return;
   if (!visible) {
+    skydive.cancel();
     setHover(false);
     if (talkOpen) setTalk(false);
   }
   watchHover(visible);
   send({ type: 'visible', visible });
   refreshTray();
-  if (visible && appMode === 'heysimp' && companion?.signedIn) {
+  if (visible && !skydive.active && appMode === 'heysimp' && companion?.signedIn) {
     companion.tick();
     void companion.refreshModel();
   }
@@ -410,7 +415,7 @@ function hideOverlay(): void {
 }
 
 function fitOverlay(): void {
-  if (!overlay || overlay.isDestroyed()) return;
+  if (!overlay || overlay.isDestroyed() || skydive.active) return;
   const old = overlay.getBounds();
   const bounds = overlayBounds(settings.appearance.size, workAreas(), old);
   if (bounds.width !== old.width || bounds.height !== old.height || bounds.x !== old.x || bounds.y !== old.y) {
@@ -480,7 +485,7 @@ function createOverlay(): BrowserWindow {
 }
 
 function setTalk(open: boolean): void {
-  if (!overlay || overlay.isDestroyed()) return;
+  if (!overlay || overlay.isDestroyed() || (open && skydive.active)) return;
   if (open && !isReadyToChat()) {
     openSettings('engine');
     return;
@@ -502,6 +507,7 @@ function setTalk(open: boolean): void {
 function setVoice(on: boolean): void {
   settings.voice = on;
   saveSettings();
+  configureSkydive();
   if (!on) {
     pendingVoice = null;
     send({ type: 'stop-voice' });
@@ -510,6 +516,95 @@ function setVoice(on: boolean): void {
   }
   pushStatus();
   pushSettingsSnapshot();
+}
+
+// --- Windows Skydive companion ---------------------------------------------------------------
+
+function skydiveEnabled(): boolean {
+  return process.platform === 'win32' && settings.skydive?.enabled === true;
+}
+
+const skydive = new SkydiveCompanion({
+  watch: watchSkydive,
+  dock: dockSkydive,
+  visible: () => Boolean(overlay?.isVisible()),
+  synthesize: async (text, signal) => {
+    if (appMode === 'local') return localSpeak(text, localCompanion.characterVoice, signal);
+    const owner = companion?.core;
+    if (!owner || !companion?.voice) return '';
+    const clip = await speakLine(owner.worker, companion.voice, text, { feature: 'voice', emotion: DEFAULT_EMOTION, signal });
+    return owner === companion?.core ? toBase64(clip.audio) : '';
+  },
+  play: (id, audio) => {
+    pendingVoice = { id, until: Date.now() + 9000 };
+    send({ type: 'said', id, text: '', emotion: DEFAULT_EMOTION, audio });
+  },
+  stop: () => {
+    pendingVoice = null;
+    send({ type: 'stop-voice' });
+  },
+  changed: () => {
+    pushSettingsSnapshot();
+    refreshTray();
+  },
+});
+
+function configureSkydive(): void {
+  const enabled = skydiveEnabled();
+  // Skydive must be able to register its shortcut even before its first window appears.
+  if (enabled && shortcutWorks) {
+    globalShortcut.unregister(TYPE_SHORTCUT);
+    shortcutWorks = false;
+  } else if (!enabled && !shortcutWorks) {
+    shortcutWorks = globalShortcut.register(TYPE_SHORTCUT, () => setTalk(!talkOpen));
+  }
+  // Boot starts in Local while the saved profile is still being resolved.
+  // Never send a reply through that provisional voice configuration.
+  if (skydiveReady) skydive.configure(enabled, settings.voice && settings.skydive?.speak === true);
+}
+
+function dockSkydive(physical: Rect | null): void {
+  if (!overlay || overlay.isDestroyed()) return;
+  if (!physical) {
+    const prior = beforeSkydive;
+    beforeSkydive = null;
+    if (!prior) return;
+    if (!prior.visible) hideOverlay();
+    overlay.setBounds(overlayBounds(settings.appearance.size, workAreas(), prior.bounds));
+    overlay.setFocusable(true);
+    send({ type: 'skydive', active: false });
+    applyMouse();
+    if (prior.visible) showOverlay();
+    return;
+  }
+
+  const entering = !beforeSkydive;
+  if (entering) {
+    beforeSkydive = { visible: overlay.isVisible(), bounds: overlay.getBounds() };
+    drag = null;
+    hover = false;
+    setTalk(false);
+    applyMouse();
+    overlay.setFocusable(false);
+    // Stop competing input sources. Never turn a microphone back on automatically.
+    stopLocalTalk();
+    talk?.end();
+    if (mind?.call.active) void stopListening();
+    else listenAudio?.stop(); // cancel a pending listen-in download
+    mind?.stopWatching();
+    focusAbort?.abort();
+    companion?.hush();
+    localCompanion.hush();
+    pendingVoice = null;
+    send({ type: 'skydive', active: true });
+  }
+  const bar = screen.screenToDipRect(null, physical);
+  const next = skydiveBounds(bar, screen.getDisplayMatching(bar).workArea);
+  const old = overlay.getBounds();
+  if (old.x !== next.x || old.y !== next.y || old.width !== next.width || old.height !== next.height) {
+    overlay.setBounds(next);
+  }
+  if (entering) showOverlay();
 }
 
 // --- Tray -----------------------------------------------------------------------------------
@@ -540,6 +635,9 @@ function refreshTray(): void {
     voice: settings.voice,
     liveTalk: appMode === 'heysimp' ? (talk?.active ?? false) : localTalkActive,
     character: activeCharacterName(),
+    ...(skydiveEnabled() ? {
+      skydive: { active: skydive.active, speak: Boolean(settings.skydive?.speak), status: skydive.status },
+    } : {}),
   };
   const sig = JSON.stringify(state);
   if (sig === traySignature) return;
@@ -549,6 +647,12 @@ function refreshTray(): void {
     showHer: () => showOverlay(),
     hideHer: () => hideOverlay(),
     openSettings: () => openSettings(),
+    openSkydive: () => openSettings('look'),
+    readCopied: () => {
+      if (!skydiveEnabled() || !settings.voice || !settings.skydive?.speak || localTalkActive || talk?.active) return;
+      if (!overlay?.isVisible()) showOverlay();
+      skydive.readCopied(() => clipboard.readText());
+    },
     toggleLiveTalk: () => toggleLiveTalk(),
     toggleVoice: () => setVoice(!settings.voice),
     quit: () => app.quit(),
@@ -567,7 +671,7 @@ function ensureDesktopShell(): void {
   } catch {
     tray = null;
   }
-  shortcutWorks = globalShortcut.register(TYPE_SHORTCUT, () => setTalk(!talkOpen));
+  configureSkydive();
   globalShortcut.register(LIVE_SHORTCUT, () => toggleLiveTalk());
   globalShortcut.register(HIDE_SHORTCUT, () => (overlay?.isVisible() ? hideOverlay() : showOverlay()));
   globalShortcut.register(MUTE_SHORTCUT, () => setVoice(!settings.voice));
@@ -583,7 +687,7 @@ function ensureDesktopShell(): void {
 // --- Live talk & audio (both Local and HeySimp) ---------------------------------------------
 
 function applyMic(): void {
-  send({ type: 'mic', on: talkMic || localTalkActive || (mind?.call.active ?? false) });
+  send({ type: 'mic', on: !skydive.active && (talkMic || localTalkActive || (mind?.call.active ?? false)) });
 }
 
 function herVoice(): boolean {
@@ -663,6 +767,7 @@ function startLocalTalk(): void {
 }
 
 function toggleLiveTalk(): void {
+  if (skydive.active) return;
   if (appMode === 'local') {
     if (localTalkActive) stopLocalTalk();
     else startLocalTalk();
@@ -697,6 +802,7 @@ function restHearingLater(): void {
 }
 
 async function toggleListen(): Promise<void> {
+  if (skydive.active) return;
   if (appMode !== 'heysimp' || !companion?.core || !mind || !listenAudio || !hearing) {
     notice('Call listen-in is available in HeySimp mode.');
     return;
@@ -744,12 +850,14 @@ function stopWatching(): void {
 }
 
 async function startWatchingFromMenu(): Promise<void> {
+  if (skydive.active) return;
   if (appMode !== 'heysimp' || !companion?.signedIn || !mind) {
     notice('Continuous watch is available in HeySimp mode.');
     return;
   }
   if (companion.switching || !companion.characterId) return notice('Wait for your character to load first.');
   await mind.providers.resolve('vision');
+  if (skydive.active) return;
   const hasLocal = Boolean(mind.providers.where('vision', false));
   const tool = hasLocal ? null : 'server';
   const where = await mind.watch(
@@ -811,6 +919,7 @@ async function ensureLocalLlamaReady(model: string, signal?: AbortSignal): Promi
 }
 
 async function triggerLookOnce(): Promise<void> {
+  if (skydive.active) return;
   if (appMode === 'heysimp' && companion?.signedIn) {
     await companion.lookNow();
     return;
@@ -851,8 +960,10 @@ async function triggerLookOnce(): Promise<void> {
       }
     }
   }
+  if (skydive.active) return;
   notice('👀 Looking at your screen…');
   const image = await captureScreen().catch(() => null);
+  if (skydive.active) return;
   if (!image) {
     notice("Couldn't capture your screen.");
     return;
@@ -967,6 +1078,7 @@ async function handleFocusSay(message: string): Promise<void> {
 }
 
 async function handleSay(message: string): Promise<void> {
+  if (skydive.active) return;
   if (focus?.active) {
     await handleFocusSay(message);
     return;
@@ -1081,7 +1193,7 @@ function ensureEmbeddedModules(): EmbeddedModulesHost | null {
           return;
         }
         const rawCaption = state.caption.trim();
-        if (!rawCaption || moduleAskRouting) return;
+        if (!rawCaption || moduleAskRouting || skydive.active) return;
         const key = `${state.runId}:${rawCaption}`;
         if (key === moduleSpokenKey) return;
         moduleSpokenKey = key;
@@ -1152,6 +1264,7 @@ function ensureFocusSession(): void {
 // --- Account / HeySimp Mode lifecycle -------------------------------------------------------
 
 function changeProfile(userId: string | null): void {
+  skydive.cancel();
   connections?.close();
   let wasPaired = false;
   connections = new Connections(app.getPath('userData'), userId, keychain, {
@@ -1200,6 +1313,7 @@ async function startCompanionSession(userId: string): Promise<void> {
 }
 
 function teardownHeySimpSession(): void {
+  skydive.cancel();
   unsubscribeAccount?.();
   unsubscribeAccount = undefined;
   void stopListening();
@@ -1249,6 +1363,7 @@ async function startHeySimpSession(userId: string, userName: string, email: stri
     inCall: () => Boolean(talk?.active || mind?.call.active),
     speaking: () => herVoice() || !!(pendingVoice && pendingVoice.until > Date.now()),
     onCharacterChanged: () => {
+      skydive.cancel();
       listenAudio?.stop();
       mind?.resetCharacter();
       pushSettingsSnapshot();
@@ -1261,13 +1376,13 @@ async function startHeySimpSession(userId: string, userName: string, email: stri
     },
     onWriting: (writing) => { if (appMode === 'heysimp') send({ type: 'writing', text: writing }); },
     onSaid: (said) => {
-      if (appMode !== 'heysimp') return;
+      if (appMode !== 'heysimp' || skydive.active) return;
       pendingVoice = said.audio ? { id: said.id, until: Date.now() + 9000 } : null;
       send({ type: 'said', ...said });
     },
-    voiceOn: () => settings.voice,
+    voiceOn: () => settings.voice && !skydive.active,
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
-    visible: () => overlay?.isVisible() ?? false,
+    visible: () => !skydive.active && Boolean(overlay?.isVisible()),
     sayInTalk: (note, outcome) => (talk?.active ? (note ? talk.sayUpdate(note, outcome) : false) : null),
     notify: (title, body) => {
       if (Notification.isSupported()) new Notification({ title, body, silent: true }).show();
@@ -1415,6 +1530,7 @@ async function startHeySimpSession(userId: string, userName: string, email: stri
     if (signedIn && activeUserId === nextUserId && companion?.signedIn) return;
     if (signedIn && activeUserId === nextUserId && !newSignIn) return;
     if (!signedIn || activeUserId !== nextUserId || newSignIn) {
+      skydive.cancel();
       void stopListening();
       talk?.end();
       send({ type: 'stop-voice' });
@@ -1475,6 +1591,7 @@ async function runSignIn(action: () => Promise<void>): Promise<void> {
 async function switchAppMode(next: AppMode): Promise<void> {
   firstRun = false;
   if (appMode === next && (next === 'local' || companion?.signedIn)) return;
+  skydive.cancel();
   stopLocalTalk();
   send({ type: 'stop-voice' });
   appMode = next;
@@ -1565,9 +1682,21 @@ function openSettings(tab?: SettingsTab): void {
     getAppearance: () => settings.appearance,
     setAppearance: (next) => {
       settings.appearance = next;
-      fitOverlay();
+      if (skydive.active) saveSettings();
+      else fitOverlay();
       pushStatus();
     },
+    getSkydive: () => process.platform === 'win32'
+      ? { enabled: skydiveEnabled(), speak: Boolean(settings.skydive?.speak), status: skydive.status }
+      : undefined,
+    setSkydive: (enabled, speak) => {
+      if (process.platform !== 'win32') return;
+      settings.skydive = { enabled, speak: enabled && speak };
+      saveSettings();
+      configureSkydive();
+      pushStatus();
+    },
+    copySetup,
     getVoiceEnabled: () => settings.voice,
     setVoiceEnabled: (enabled) => setVoice(enabled),
     accountCore: () => companion?.core ?? null,
@@ -1762,6 +1891,7 @@ function listen(): void {
   });
   ipcMain.on('desk:ready', (event) => {
     if (!fromOverlay(event)) return;
+    send({ type: 'skydive', active: skydive.active });
     pushStatus();
     pushActiveView();
     send({ type: 'live', ...talkView });
@@ -1774,7 +1904,7 @@ function listen(): void {
     if (fromOverlay(event)) setHover(inside === true);
   });
   ipcMain.on('desk:drag', (event, phase: unknown) => {
-    if (!fromOverlay(event) || !overlay) return;
+    if (!fromOverlay(event) || !overlay || skydive.active) return;
     const pointer = screen.getCursorScreenPoint();
     if (phase === 'start') {
       const bounds = overlay.getBounds();
@@ -1811,6 +1941,7 @@ function listen(): void {
   });
   ipcMain.on('desk:hush', (event) => {
     if (!fromOverlay(event)) return;
+    skydive.cancel();
     focusAbort?.abort();
     focusAbort = null;
     pendingVoice = null;
@@ -1882,6 +2013,7 @@ function listen(): void {
   ipcMain.on('desk:playback', (event, id: unknown, status: unknown, duration: unknown) => {
     if (!fromOverlay(event) || typeof id !== 'string') return;
     if (status !== 'started' && status !== 'ended' && status !== 'failed') return;
+    skydive.playback(id, status);
     if (pendingVoice?.id === id) pendingVoice = null;
     if (status === 'started') playing.set(id, Date.now());
     else if (playing.delete(id)) voiceTailUntil = Date.now() + VOICE_TAIL_MS;
@@ -2023,7 +2155,7 @@ async function start(): Promise<void> {
     startersDir: starterDirs,
     replyStream: localReplyStream,
     speak: localSpeak,
-    voiceOn: () => settings.voice,
+    voiceOn: () => settings.voice && !skydive.active,
     speaking: () => herVoice() || !!(pendingVoice && pendingVoice.until > Date.now()),
     onView: (view) => {
       if (appMode === 'local') {
@@ -2033,13 +2165,13 @@ async function start(): Promise<void> {
     },
     onWriting: (writing) => { if (appMode === 'local') send({ type: 'writing', text: writing }); },
     onSaid: (said) => {
-      if (appMode !== 'local') return;
+      if (appMode !== 'local' || skydive.active) return;
       localAnswer = said.text;
       pendingVoice = said.audio ? { id: said.id, until: Date.now() + 9000 } : null;
       send({ type: 'said', ...said });
     },
     onSaidChunk: (chunk) => {
-      if (appMode !== 'local') return;
+      if (appMode !== 'local' || skydive.active) return;
       localAnswer = chunk.first ? chunk.text : `${localAnswer} ${chunk.text}`;
       pendingVoice = chunk.audio
         ? { id: chunk.id, until: Date.now() + (chunk.first ? 9000 : 30_000) }
@@ -2054,6 +2186,7 @@ async function start(): Promise<void> {
       });
     },
     onCharacterChanged: (character) => {
+      skydive.cancel();
       pushSettingsSnapshot();
       refreshTray();
       warmLocalVoice(character.voice);
@@ -2150,8 +2283,10 @@ async function start(): Promise<void> {
         ? Boolean(cfg.model)
         : true;
     const localSoftwareReady = speech.isInstalled() && (pocketTts.isInstalled() || pocketTts.ready) && llmReady;
-    if (firstRun || !localSoftwareReady) openSettings('engine');
+    if ((firstRun || !localSoftwareReady) && !skydiveEnabled()) openSettings('engine');
   }
+  skydiveReady = true;
+  configureSkydive();
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -2182,6 +2317,7 @@ if (!app.requestSingleInstanceLock()) {
     void Promise.race([Promise.all(tasks), new Promise((resolve) => setTimeout(resolve, QUIT_SAVE_MS))]).finally(() => app.quit());
   });
   app.on('will-quit', () => {
+    skydive.close();
     screen.off('display-metrics-changed', fitAllWindows);
     screen.off('display-removed', fitAllWindows);
     watchHover(false);

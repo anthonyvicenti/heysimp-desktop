@@ -106,11 +106,38 @@ const contentEl = el('settings-content');
 
 const panelSignIn = el('panel-signin');
 const panelLocalSetup = el('panel-local-setup');
+const panelOverview = el('panel-overview');
 const panelPersonality = el('panel-personality');
 const panelLook = el('panel-look');
 const panelVoice = el('panel-voice');
 const panelModules = el('panel-modules');
 const panelEngine = el('panel-engine');
+
+// Overview
+const ovTileEngine = el<HTMLButtonElement>('ov-tile-engine');
+const ovEngineValue = el('ov-engine-value');
+const ovEngineSub = el('ov-engine-sub');
+const ovTileChar = el<HTMLButtonElement>('ov-tile-character');
+const ovCharValue = el('ov-char-value');
+const ovCharSub = el('ov-char-sub');
+const ovTileVoice = el<HTMLButtonElement>('ov-tile-voice');
+const ovVoiceValue = el('ov-voice-value');
+const ovVoiceSub = el('ov-voice-sub');
+const overviewLocal = el('overview-local');
+const overviewBundleSub = el('overview-bundle-sub');
+const overviewCancelBtn = el<HTMLButtonElement>('overview-cancel-btn');
+const overviewDownloadBtn = el<HTMLButtonElement>('overview-download-btn');
+const overviewBundleList = el('overview-bundle-list');
+const overviewHwText = el('overview-hw-text');
+const overviewOpenEngineBtn = el<HTMLButtonElement>('overview-open-engine');
+const overviewHeySimp = el('overview-heysimp');
+const ovHsEmail = el('ov-hs-email');
+const ovHsSpending = el('ov-hs-spending');
+const ovHsSpendingText = el('ov-hs-spending-text');
+const ovHsSpendingBar = el<HTMLProgressElement>('ov-hs-spending-bar');
+const ovHsSignOutBtn = el<HTMLButtonElement>('ov-hs-signout');
+const ovHsEngineNote = el('ov-hs-engine-note');
+const ovHsOpenEngineBtn = el<HTMLButtonElement>('ov-hs-open-engine');
 
 const localQuickSub = el('local-quick-sub');
 const localQuickList = el('local-quick-list');
@@ -206,6 +233,15 @@ const lookCopyBar = el('look-copy-bar');
 const lookCopyBtn = el<HTMLButtonElement>('look-copy-btn');
 const framePills = el('frame-pills');
 const sizePills = el('size-pills');
+const skydiveSettings = el('skydive-settings');
+const skydiveEnabled = el<HTMLInputElement>('skydive-enabled');
+const skydiveStatus = el('skydive-status');
+const skydiveSpeech = el('skydive-speech');
+const skydiveSpeak = el<HTMLInputElement>('skydive-speak');
+const skydivePrivacy = el('skydive-privacy');
+const skydiveMuted = el('skydive-muted');
+const skydiveHelp = el('skydive-help');
+const skydiveCopy = el<HTMLButtonElement>('skydive-copy');
 
 // Voice
 const voiceEnabled = el<HTMLInputElement>('voice-enabled');
@@ -293,26 +329,9 @@ const localOllamaPill = el('local-ollama-pill');
 const localRuntimeBadge = el('local-runtime-badge');
 const localRuntimeHint = el('local-runtime-hint');
 const localTiers = el('local-tiers');
-const localTierHint = el('local-tier-hint');
-const localTierSpeed = el('local-tier-speed');
+const localModelFilters = el('local-model-filters');
+const localFilterCount = el('local-filter-count');
 const localModelCards = el('local-model-cards');
-const localModelDetail = el('local-model-detail');
-const localDetailName = el('local-detail-name');
-const localDetailStatus = el('local-detail-status');
-const localDetailMeta = el('local-detail-meta');
-const localDetailCancelBtn = el<HTMLButtonElement>('local-detail-cancel');
-const localDetailActionBtn = el<HTMLButtonElement>('local-detail-action');
-const localDetailProgress = el<HTMLProgressElement>('local-detail-progress');
-const localDetailNote = el('local-detail-note');
-const localDetailPc = el('local-detail-pc');
-const localDetailPros = el('local-detail-pros');
-const localDetailCons = el('local-detail-cons');
-const localAddons = el<HTMLDetailsElement>('local-addons');
-const localAddonsPill = el('local-addons-pill');
-const localSelectedModelTitle = el('local-selected-model-title');
-const localBundleList = el('local-bundle-list');
-const localCancelBtn = el<HTMLButtonElement>('local-cancel-btn');
-const localSetupBtn = el<HTMLButtonElement>('local-setup-btn');
 const localOllamaPicker = el('local-ollama-picker');
 const localOllamaSelect = el<HTMLSelectElement>('local-ollama-select');
 const localGameSleep = el<HTMLInputElement>('local-game-sleep');
@@ -339,7 +358,7 @@ const tplVoiceCard = el<HTMLTemplateElement>('tpl-voice-card');
 
 // ─── Local UI State ───────────────────────────────────────────
 let snap: SettingsSnapshot | null = null;
-let activeTab: SettingsTab = 'engine';
+let activeTab: SettingsTab = 'overview';
 let closed = false;
 let busy = false;
 
@@ -382,21 +401,20 @@ let voiceAdvSyncedKey = '';
 // Engine advanced form dirty guards & source tabs
 type HsSourceTab = 'cloud' | 'agent' | 'custom';
 type LocalSourceTab = 'agent' | 'local' | 'custom';
+type LocalModelFilter = 'all' | 'vision' | 'uncensored';
 let hsSourceTab: HsSourceTab | null = null;
 let lastHsOverride: string | null = null;
 let localSourceTab: LocalSourceTab | null = null;
 let lastLocalBackend: string | null = null;
+let localModelFilter: LocalModelFilter = 'all';
+let downloadingModelId: string | null = null;
 let hsAdvDirty = false;
 let hsAdvSyncedKey = '';
 let localAdvDirty = false;
 let localAdvSyncedKey = '';
-let selectedLocalModelId = '';
-let lastTierId: HardwareTierId | null = null;
 let localSetupDismissed = false;
 const CORE_LOCAL_ITEMS: readonly LocalDownloadItemId[] = ['whisper', 'llm', 'pocket_tts'];
-const ADDON_LOCAL_ITEMS: readonly LocalDownloadItemId[] = ['whisper', 'pocket_tts', 'starters'];
 const checkedBundleItems = new Set<LocalDownloadItemId>(['whisper', 'llm', 'pocket_tts', 'starters']);
-const checkedAddonItems = new Set<LocalDownloadItemId>(['whisper', 'pocket_tts', 'starters']);
 
 // Inline 2-click delete/archive confirmation
 let pendingConfirmKey: string | null = null;
@@ -561,6 +579,8 @@ function isLocalSetupRequired(s: SettingsSnapshot | null): boolean {
   if (!s || s.mode !== 'local' || localSetupDismissed) return false;
   const bundle = s.engine.local.setupBundle;
   if (bundle.running) return true;
+  // The avatar can follow Skydive without Whisper or a local chat model.
+  if (s.skydive?.enabled) return false;
   if (s.engine.local.backend === 'compatible' || s.engine.local.backend === 'agent') return false;
   return CORE_LOCAL_ITEMS.some((id) => !bundle.items.find((item) => item.id === id)?.installed);
 }
@@ -883,6 +903,7 @@ function applySnapshot(next: SettingsSnapshot): void {
     lastHsOverride = null;
     localSourceTab = null;
     lastLocalBackend = null;
+    localModelFilter = 'all';
     localSetupDismissed = false;
     autoPreviewedKey = '';
     lookFilter = 'all';
@@ -924,6 +945,7 @@ function applySnapshot(next: SettingsSnapshot): void {
   } else if (isLocalSetupRequired(next)) {
     renderLocalQuickSetup(next);
   } else {
+    renderOverview(next);
     renderPersonality(next);
     renderLook(next);
     renderVoice(next);
@@ -1017,6 +1039,7 @@ function renderVisiblePanel(s: SettingsSnapshot, tabChanged: boolean): void {
 
   panelSignIn.hidden = !needSignIn;
   panelLocalSetup.hidden = !needLocalSetup;
+  panelOverview.hidden = gated || activeTab !== 'overview';
   panelPersonality.hidden = gated || activeTab !== 'personality';
   panelLook.hidden = gated || activeTab !== 'look';
   panelVoice.hidden = gated || activeTab !== 'voice';
@@ -1171,6 +1194,244 @@ function renderLocalQuickSetup(s: SettingsSnapshot): void {
   localQuickCancelBtn.hidden = !bundle.running;
   localQuickCancelBtn.disabled = !bundle.running;
   localQuickMoreBtn.disabled = working;
+}
+
+function navigateToTab(tab: SettingsTab): void {
+  const leavingQuickSetup = isLocalSetupRequired(snap);
+  if (leavingQuickSetup) localSetupDismissed = true;
+  if (tab === activeTab && !leavingQuickSetup) return;
+  activeTab = tab;
+  if (snap) {
+    renderRail(snap);
+    renderVisiblePanel(snap, true);
+    renderOverview(snap);
+    renderPersonality(snap);
+    renderLook(snap);
+    renderVoice(snap);
+    renderModules(snap);
+    renderEngine(snap);
+    syncJobPolling(snap);
+  }
+  void dispatch({ type: 'setTab', tab }, { quiet: true });
+}
+
+// ─── Tab 0: Overview ──────────────────────────────────────────
+function findCatalogModel(local: SettingsSnapshot['engine']['local'], modelName: string): HardwareModelOption | undefined {
+  const cur = modelName.trim().toLowerCase();
+  if (!cur) return undefined;
+  for (const tier of local.tiers) {
+    const found = tier.models.find((m) =>
+      m.ggufFilename.toLowerCase() === cur || m.ollamaTag.toLowerCase() === cur,
+    );
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function renderOverview(s: SettingsSnapshot): void {
+  const isHeySimp = s.mode === 'heysimp';
+  overviewHeySimp.hidden = !isHeySimp;
+  overviewLocal.hidden = isHeySimp;
+
+  // Summary Tile 1: AI Engine
+  if (isHeySimp) {
+    const hs = s.engine.heysimp;
+    if (hs.chatOverride === 'agent') {
+      ovEngineValue.textContent = 'CLI Agent';
+      ovEngineSub.textContent = hs.agentPaired ? 'Paired & active' : 'Not paired yet';
+    } else if (hs.chatOverride === 'compatible') {
+      ovEngineValue.textContent = hs.compatible.model || 'Custom API';
+      ovEngineSub.textContent = 'BYOK API override';
+    } else if (hs.chatOverride === 'ollama') {
+      ovEngineValue.textContent = hs.ollamaModel || 'Ollama';
+      ovEngineSub.textContent = 'Ollama override';
+    } else {
+      const m = hs.models.find((entry) => entry.id === hs.chatModel);
+      ovEngineValue.textContent = m?.name ?? hs.chatModel;
+      ovEngineSub.textContent = 'HeySimp Cloud';
+    }
+  } else {
+    const local = s.engine.local;
+    if (local.backend === 'agent') {
+      ovEngineValue.textContent = 'CLI Agent';
+      ovEngineSub.textContent = local.agentPaired ? 'Paired & active' : 'Waiting to pair';
+    } else if (local.backend === 'ollama') {
+      ovEngineValue.textContent = local.selectedModel || 'Ollama';
+      ovEngineSub.textContent = local.ollamaRunning ? 'Ollama running' : 'Ollama offline';
+    } else if (local.backend === 'compatible') {
+      ovEngineValue.textContent = local.compatible.model || 'Custom API';
+      ovEngineSub.textContent = 'OpenAI-compatible API';
+    } else {
+      const matched = findCatalogModel(local, local.selectedModel);
+      const ready = local.llamaServerInstalled && local.installedGgufs.length > 0;
+      ovEngineValue.textContent = matched?.name ?? (ready ? (local.selectedModel || local.installedGgufs[0]!) : 'Not installed');
+      ovEngineSub.textContent = ready ? 'Built-in local AI' : 'Choose or download a model';
+    }
+  }
+
+  // Summary Tile 2: Character
+  const activeChar = s.characters.find((c) => c.active || c.id === s.activeCharacterId);
+  ovCharValue.textContent = activeChar?.name ?? 'No character';
+  ovCharSub.textContent = activeChar?.tagline || 'Edit personality';
+
+  // Summary Tile 3: Voice
+  if (s.voice.muted) {
+    ovVoiceValue.textContent = 'Muted';
+    ovVoiceSub.textContent = 'Click to unmute';
+  } else {
+    const activeVoice = s.voice.voices.find((v) => v.id === s.voice.selectedVoiceId);
+    ovVoiceValue.textContent = activeVoice?.name ?? (s.voice.selectedVoiceId || 'Default');
+    ovVoiceSub.textContent = s.voice.provider === 'pocket'
+      ? 'Pocket TTS (local)'
+      : s.voice.provider === 'heysimp'
+        ? 'HeySimp Cloud'
+        : s.voice.provider === 'system'
+          ? 'System voice'
+          : 'Custom TTS';
+  }
+
+  if (isHeySimp) {
+    const hs = s.engine.heysimp;
+    ovHsEmail.textContent = s.signIn.email || 'Signed in';
+    const spend = hs.spending;
+    ovHsSpending.hidden = !spend;
+    if (spend) {
+      if (spend.capUsd !== null && spend.capUsd > 0) {
+        ovHsSpendingText.textContent = `$${spend.spentUsd.toFixed(2)} / $${spend.capUsd.toFixed(2)} today`;
+        ovHsSpendingBar.hidden = false;
+        ovHsSpendingBar.value = Math.min(100, Math.round((spend.spentUsd / spend.capUsd) * 100));
+      } else {
+        ovHsSpendingText.textContent = `$${spend.spentUsd.toFixed(2)} today`;
+        ovHsSpendingBar.hidden = true;
+      }
+    }
+    ovHsEngineNote.textContent = hs.chatOverride === 'agent'
+      ? (hs.agentPaired ? 'Chat is routed through your paired CLI agent.' : 'CLI agent selected — open AI Engine to copy the 1-line prompt.')
+      : 'Switch HeySimp cloud models or pair Codex, Claude Code, or Gemini CLI.';
+    return;
+  }
+
+  // Local Mode: Full Software & Models Checkmark Checklist
+  const local = s.engine.local;
+  const bundle = local.setupBundle;
+  const working = bundle.running || local.setupState === 'downloading' || local.setupState === 'starting';
+
+  const listFrag = document.createDocumentFragment();
+  let pendingGb = 0;
+  let pendingCount = 0;
+
+  for (const item of bundle.items) {
+    const checked = checkedBundleItems.has(item.id);
+    if (checked && !item.installed) {
+      pendingGb += item.sizeGb;
+      pendingCount += 1;
+    }
+
+    const row = document.createElement('div');
+    row.className = 'bundle-row' + (item.installed ? ' ready' : '');
+
+    const mainLabel = document.createElement('label');
+    mainLabel.className = 'bundle-row-main';
+
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = checked;
+    cb.disabled = working;
+    cb.addEventListener('change', () => {
+      if (cb.checked) checkedBundleItems.add(item.id);
+      else checkedBundleItems.delete(item.id);
+      if (snap) renderOverview(snap);
+    });
+
+    const copy = document.createElement('div');
+    copy.className = 'bundle-row-copy';
+
+    const head = document.createElement('div');
+    head.className = 'bundle-row-head';
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'bundle-row-title';
+    titleSpan.textContent = item.label;
+
+    const badges = document.createElement('span');
+    badges.className = 'bundle-row-badges';
+    const sizePill = document.createElement('span');
+    sizePill.className = 'pill';
+    sizePill.textContent = item.sizeLabel;
+    badges.append(sizePill);
+
+    const statusPill = document.createElement('span');
+    if (item.status === 'downloading') {
+      statusPill.className = 'pill accent';
+      statusPill.textContent = `${normalizeProgress(item.progress)}%`;
+    } else if (item.installed || item.status === 'ready') {
+      statusPill.className = 'pill ok';
+      statusPill.textContent = 'Ready';
+    } else if (item.status === 'needs_signin') {
+      statusPill.className = 'pill warn';
+      statusPill.textContent = 'Sign in once';
+    } else if (item.status === 'error') {
+      statusPill.className = 'pill danger';
+      statusPill.textContent = 'Retry';
+    } else {
+      statusPill.className = 'pill';
+      statusPill.textContent = 'Not installed';
+    }
+    badges.append(statusPill);
+    head.append(titleSpan, badges);
+
+    const detail = document.createElement('small');
+    detail.className = 'muted-xs';
+    detail.textContent = item.id === 'llm' && local.backend === 'agent'
+      ? `Optional with CLI Agent · ${item.detail}`
+      : item.detail;
+    copy.append(head, detail);
+
+    mainLabel.append(cb, copy);
+    row.append(mainLabel);
+
+    if (item.status === 'downloading') {
+      const bar = document.createElement('progress');
+      bar.className = 'bar';
+      bar.max = 100;
+      bar.value = normalizeProgress(item.progress);
+      row.append(bar);
+    }
+
+    if (item.note && (item.status === 'downloading' || item.status === 'needs_signin' || item.status === 'error')) {
+      const noteEl = document.createElement('small');
+      noteEl.className = 'bundle-row-note' + (item.status === 'needs_signin' ? ' warn' : item.status === 'error' ? ' error' : '');
+      noteEl.textContent = item.note;
+      row.append(noteEl);
+    }
+
+    listFrag.append(row);
+  }
+  overviewBundleList.replaceChildren(listFrag);
+
+  const formatSize = (gb: number) => (gb >= 1 ? `~${gb.toFixed(1)} GB` : `~${Math.max(10, Math.round(gb * 1000))} MB`);
+  overviewBundleSub.textContent = pendingCount > 0
+    ? `${pendingCount} selected to download (${formatSize(pendingGb)} total)`
+    : checkedBundleItems.size > 0
+      ? 'All checked local components are ready.'
+      : 'Check the components you want installed.';
+
+  overviewCancelBtn.hidden = !bundle.running;
+  overviewCancelBtn.disabled = !bundle.running;
+  overviewDownloadBtn.disabled = busy || working || checkedBundleItems.size === 0;
+  if (working) {
+    overviewDownloadBtn.textContent = 'Downloading…';
+    overviewDownloadBtn.className = 'btn primary sm';
+  } else if (pendingCount === 0 && checkedBundleItems.size > 0) {
+    overviewDownloadBtn.textContent = '✓ All ready';
+    overviewDownloadBtn.className = 'btn soft sm';
+  } else {
+    overviewDownloadBtn.textContent = `Download selected (${formatSize(pendingGb)})`;
+    overviewDownloadBtn.className = 'btn primary sm';
+  }
+
+  overviewHwText.textContent = local.hardware?.summary
+    ? `Detected: ${local.hardware.summary}`
+    : 'Detecting hardware…';
 }
 
 // ─── Tab 1: Personality ───────────────────────────────────────
@@ -1407,6 +1668,18 @@ function renderLook(s: SettingsSnapshot): void {
     btn.setAttribute('aria-pressed', String(Number(btn.dataset.size) === look.appearance.size));
   }
 
+  skydiveSettings.hidden = !s.skydive;
+  if (s.skydive) {
+    const { enabled, speak, status } = s.skydive;
+    skydiveEnabled.checked = enabled;
+    skydiveSpeech.hidden = skydivePrivacy.hidden = !enabled;
+    skydiveMuted.hidden = !s.voice.muted;
+    skydiveSpeak.checked = speak;
+    skydiveHelp.hidden = !enabled || !speak;
+    const message = enabled ? status : 'Show your avatar beside Skydive. ChatGPT keeps Ctrl+Shift+Space.';
+    if (skydiveStatus.textContent !== message) skydiveStatus.textContent = message;
+  }
+
   renderStageStatus();
 }
 
@@ -1621,6 +1894,7 @@ function renderLookControls(): void {
   lookTweakSendBtn.disabled = busy || !lookTweakInput.value.trim();
   lookCopyBar.hidden = !canCopy;
   lookCopyBtn.disabled = busy;
+  skydiveEnabled.disabled = skydiveSpeak.disabled = skydiveCopy.disabled = busy;
 }
 
 // ─── Tab 3: Voice ─────────────────────────────────────────────
@@ -2242,17 +2516,7 @@ function renderLocalEngine(s: SettingsSnapshot): void {
   const llmItem = bundle.items.find((item) => item.id === 'llm');
   const llmDownloading = llmItem?.status === 'downloading' || local.setupState === 'downloading' || local.setupState === 'starting';
   const working = bundle.running || local.setupState === 'downloading' || local.setupState === 'starting';
-
-  // Sync selected model when tier changes or on initial render
-  if (selectedSpec) {
-    const tierModels = selectedSpec.models.length ? selectedSpec.models : [selectedSpec.primary, selectedSpec.alternative];
-    const hasCurrent = tierModels.some((m) => m.id === selectedLocalModelId);
-    if (lastTierId !== local.selectedTier || !hasCurrent) {
-      lastTierId = local.selectedTier;
-      const activeInTier = tierModels.find((m) => isModelOptionActive(local, m, 'llama_server'));
-      selectedLocalModelId = activeInTier?.id ?? selectedSpec.primary.id;
-    }
-  }
+  if (!llmDownloading) downloadingModelId = null;
 
   // 4 Hardware Tier Tabs
   const tierFrag = document.createDocumentFragment();
@@ -2284,38 +2548,53 @@ function renderLocalEngine(s: SettingsSnapshot): void {
   }
   localTiers.replaceChildren(tierFrag);
 
-  // Compact Model Cards + Selected Model Inspector Panel
-  if (selectedSpec) {
-    localTierHint.textContent = selectedSpec.hardwareHint;
-    localTierSpeed.textContent = selectedSpec.estimatedTokPerSec || '';
-    localTierSpeed.hidden = !selectedSpec.estimatedTokPerSec;
+  // Filter buttons (All / Vision / Uncensored)
+  for (const btn of localModelFilters.querySelectorAll<HTMLButtonElement>('.seg-btn')) {
+    const f = btn.dataset.mfilter as LocalModelFilter | undefined;
+    btn.setAttribute('aria-pressed', String(f === localModelFilter));
+  }
 
-    const tierModels = selectedSpec.models.length ? selectedSpec.models : [selectedSpec.primary, selectedSpec.alternative];
-    const chosen = tierModels.find((m) => m.id === selectedLocalModelId) ?? selectedSpec.primary;
+  // Self-contained Model Cards (direct Download / Use button on every card; no second explainer box)
+  if (selectedSpec) {
+    const allTierModels = selectedSpec.models.length ? selectedSpec.models : [selectedSpec.primary, selectedSpec.alternative];
+    const filteredModels = allTierModels.filter((opt) => {
+      if (localModelFilter === 'vision') return opt.supportsVision;
+      if (localModelFilter === 'uncensored') return opt.uncensored === true;
+      return true;
+    });
     const isCpuTier = selectedSpec.id === 'no_gpu';
     const memUnit = isCpuTier ? 'RAM' : 'VRAM';
+    localFilterCount.textContent = `${filteredModels.length} ${filteredModels.length === 1 ? 'model' : 'models'}`;
 
     const cardFrag = document.createDocumentFragment();
-    for (let i = 0; i < tierModels.length; i++) {
-      const opt = tierModels[i]!;
-      const isSelectedCard = opt.id === chosen.id;
+    for (let i = 0; i < filteredModels.length; i++) {
+      const opt = filteredModels[i]!;
+      const isTopPick = opt.id === selectedSpec.primary.id;
       const installed = isModelOptionInstalled(local, opt, 'llama_server');
       const active = isLlama && installed && isModelOptionActive(local, opt, 'llama_server');
+      const isDownloadingThis = llmDownloading && (
+        downloadingModelId === opt.id ||
+        (!downloadingModelId && (llmItem?.note.includes(opt.name) || local.setupNote.includes(opt.name)))
+      );
 
-      const card = document.createElement('button');
-      card.type = 'button';
-      card.className = 'llm-card';
-      card.setAttribute('aria-pressed', String(isSelectedCard));
-      card.disabled = working;
+      const card = document.createElement('article');
+      card.className = 'llm-card' + (active ? ' active' : '');
 
       const head = document.createElement('div');
       head.className = 'llm-card-head';
       const nameEl = document.createElement('span');
       nameEl.className = 'llm-card-name';
       nameEl.textContent = opt.name;
+      nameEl.title = opt.name;
 
       const badges = document.createElement('span');
       badges.className = 'llm-card-badges';
+      if (opt.uncensored) {
+        const u = document.createElement('span');
+        u.className = 'pill uncensored';
+        u.textContent = 'Uncensored';
+        badges.append(u);
+      }
       if (active) {
         const b = document.createElement('span');
         b.className = 'pill ok';
@@ -2326,7 +2605,7 @@ function renderLocalEngine(s: SettingsSnapshot): void {
         b.className = 'pill ok';
         b.textContent = 'Installed';
         badges.append(b);
-      } else if (i === 0) {
+      } else if (isTopPick) {
         const b = document.createElement('span');
         b.className = 'pill accent';
         b.textContent = 'Top pick';
@@ -2362,234 +2641,105 @@ function renderLocalEngine(s: SettingsSnapshot): void {
       desc.className = 'llm-card-desc';
       desc.textContent = opt.notes;
 
+      const pcWrap = document.createElement('div');
+      pcWrap.className = 'llm-pros-cons';
+      for (const pro of (opt.pros ?? []).slice(0, 1)) {
+        const line = document.createElement('span');
+        line.className = 'llm-pro';
+        const mark = document.createElement('span');
+        mark.className = 'llm-pro-mark';
+        mark.setAttribute('aria-hidden', 'true');
+        mark.textContent = '+';
+        const txt = document.createElement('span');
+        txt.textContent = pro;
+        line.append(mark, txt);
+        pcWrap.append(line);
+      }
+      for (const con of (opt.cons ?? []).slice(0, 1)) {
+        const line = document.createElement('span');
+        line.className = 'llm-con';
+        const mark = document.createElement('span');
+        mark.className = 'llm-con-mark';
+        mark.setAttribute('aria-hidden', 'true');
+        mark.textContent = '−';
+        const txt = document.createElement('span');
+        txt.textContent = con;
+        line.append(mark, txt);
+        pcWrap.append(line);
+      }
+
       card.append(head, specs, desc);
-      card.addEventListener('click', () => {
-        selectedLocalModelId = opt.id;
-        if (snap) renderLocalEngine(snap);
-      });
+      if (pcWrap.childElementCount > 0) card.append(pcWrap);
+
+      if (isDownloadingThis) {
+        const bar = document.createElement('progress');
+        bar.className = 'bar';
+        bar.max = 100;
+        bar.value = llmItem?.status === 'downloading'
+          ? normalizeProgress(llmItem.progress)
+          : normalizeProgress(local.setupProgress);
+        card.append(bar);
+        const noteText = llmItem?.note || local.setupNote;
+        if (noteText) {
+          const noteEl = document.createElement('small');
+          noteEl.className = 'llm-card-note';
+          noteEl.textContent = noteText;
+          card.append(noteEl);
+        }
+      }
+
+      const foot = document.createElement('div');
+      foot.className = 'llm-card-foot';
+      if (isDownloadingThis) {
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'btn ghost xs';
+        cancelBtn.textContent = 'Cancel';
+        cancelBtn.addEventListener('click', () => {
+          void dispatch({ type: 'cancelLocalBundle' }, { quiet: true });
+        });
+        foot.append(cancelBtn);
+      }
+      const actionBtn = document.createElement('button');
+      actionBtn.type = 'button';
+      if (active) {
+        actionBtn.className = 'btn soft xs';
+        actionBtn.textContent = '✓ Active';
+        actionBtn.disabled = true;
+      } else if (isDownloadingThis) {
+        actionBtn.className = 'btn primary xs';
+        actionBtn.textContent = 'Downloading…';
+        actionBtn.disabled = true;
+      } else if (installed) {
+        actionBtn.className = 'btn primary xs';
+        actionBtn.textContent = 'Use model';
+        actionBtn.disabled = busy || working;
+        actionBtn.addEventListener('click', () => {
+          void dispatch({ type: 'selectLocalModel', model: opt.ggufFilename, backend: 'llama_server' });
+        });
+      } else {
+        actionBtn.className = 'btn secondary xs';
+        actionBtn.textContent = `Download (${opt.downloadGb.toFixed(1)} GB)`;
+        actionBtn.disabled = busy || working;
+        actionBtn.addEventListener('click', () => {
+          downloadingModelId = opt.id;
+          void dispatch({
+            type: 'downloadLocalBundle',
+            items: ['llm'],
+            tier: local.selectedTier,
+            modelId: opt.id,
+            backend: 'llama_server',
+          });
+        });
+      }
+      foot.append(actionBtn);
+      card.append(foot);
       cardFrag.append(card);
     }
     localModelCards.replaceChildren(cardFrag);
-
-    // Selected Model Inspector Panel (Pros, Cons, direct Download / Use button)
-    const chosenInstalled = isModelOptionInstalled(local, chosen, 'llama_server');
-    const chosenActive = isLlama && chosenInstalled && isModelOptionActive(local, chosen, 'llama_server');
-    localModelDetail.hidden = false;
-    localDetailName.textContent = chosen.name;
-
-    if (chosenActive) {
-      localDetailStatus.hidden = false;
-      localDetailStatus.className = 'pill ok';
-      localDetailStatus.textContent = 'Active';
-    } else if (chosenInstalled) {
-      localDetailStatus.hidden = false;
-      localDetailStatus.className = 'pill ok';
-      localDetailStatus.textContent = 'Installed';
-    } else {
-      localDetailStatus.hidden = true;
-    }
-
-    const detailParts = [
-      `~${chosen.downloadGb.toFixed(1)} GB download`,
-      `~${chosen.ramOrVramGb.toFixed(1)} GB ${memUnit}`,
-      chosen.supportsVision ? 'Screen Look vision' : 'Text only',
-    ];
-    localDetailMeta.textContent = detailParts.join(' · ');
-
-    localDetailCancelBtn.hidden = !bundle.running;
-    localDetailCancelBtn.disabled = !bundle.running;
-    localDetailActionBtn.disabled = busy || working || chosenActive;
-    if (llmDownloading) {
-      localDetailActionBtn.textContent = 'Downloading…';
-      localDetailActionBtn.className = 'btn primary sm';
-    } else if (chosenActive) {
-      localDetailActionBtn.textContent = '✓ Active model';
-      localDetailActionBtn.className = 'btn soft sm';
-    } else if (chosenInstalled) {
-      localDetailActionBtn.textContent = 'Use this model';
-      localDetailActionBtn.className = 'btn primary sm';
-    } else {
-      localDetailActionBtn.textContent = `Download & use (~${chosen.downloadGb.toFixed(1)} GB)`;
-      localDetailActionBtn.className = 'btn primary sm';
-    }
-
-    const detailProgressVal = llmItem?.status === 'downloading'
-      ? normalizeProgress(llmItem.progress)
-      : normalizeProgress(local.setupProgress);
-    localDetailProgress.hidden = !llmDownloading;
-    if (llmDownloading) localDetailProgress.value = detailProgressVal;
-
-    const detailNoteText = llmItem?.status === 'downloading' || llmItem?.status === 'error'
-      ? llmItem.note
-      : (!bundle.running ? local.setupNote : '');
-    localDetailNote.hidden = !detailNoteText;
-    localDetailNote.textContent = detailNoteText;
-    localDetailNote.classList.toggle('error', llmItem?.status === 'error');
-
-    const prosFrag = document.createDocumentFragment();
-    for (const pro of chosen.pros ?? []) {
-      const line = document.createElement('span');
-      line.className = 'llm-pro';
-      const mark = document.createElement('span');
-      mark.className = 'llm-pro-mark';
-      mark.setAttribute('aria-hidden', 'true');
-      mark.textContent = '+';
-      const txt = document.createElement('span');
-      txt.textContent = pro;
-      line.append(mark, txt);
-      prosFrag.append(line);
-    }
-    localDetailPros.replaceChildren(prosFrag);
-
-    const consFrag = document.createDocumentFragment();
-    for (const con of chosen.cons ?? []) {
-      const line = document.createElement('span');
-      line.className = 'llm-con';
-      const mark = document.createElement('span');
-      mark.className = 'llm-con-mark';
-      mark.setAttribute('aria-hidden', 'true');
-      mark.textContent = '−';
-      const txt = document.createElement('span');
-      txt.textContent = con;
-      line.append(mark, txt);
-      consFrag.append(line);
-    }
-    localDetailCons.replaceChildren(consFrag);
-    localDetailPc.hidden = localDetailPros.childElementCount === 0 && localDetailCons.childElementCount === 0;
   } else {
-    localTierHint.textContent = '';
-    localTierSpeed.hidden = true;
+    localFilterCount.textContent = '';
     localModelCards.replaceChildren();
-    localModelDetail.hidden = true;
-  }
-
-  // Collapsible Local Add-ons drawer (Whisper, Pocket TTS, Starter 2D Avatars)
-  const addonItems = bundle.items.filter((item) => ADDON_LOCAL_ITEMS.includes(item.id));
-  const addonsDownloading = addonItems.some((item) => item.status === 'downloading');
-  if (addonsDownloading) localAddons.open = true;
-
-  const readyAddonCount = addonItems.filter((item) => item.installed || item.status === 'ready').length;
-  if (addonsDownloading) {
-    localAddonsPill.textContent = 'Downloading…';
-    localAddonsPill.className = 'pill accent';
-  } else if (readyAddonCount === addonItems.length && addonItems.length > 0) {
-    localAddonsPill.textContent = 'All ready';
-    localAddonsPill.className = 'pill ok';
-  } else {
-    localAddonsPill.textContent = `${readyAddonCount}/${addonItems.length} ready`;
-    localAddonsPill.className = 'pill';
-  }
-
-  const listFrag = document.createDocumentFragment();
-  let pendingGb = 0;
-  let pendingCount = 0;
-
-  for (const item of addonItems) {
-    const checked = checkedAddonItems.has(item.id);
-    if (checked && !item.installed) {
-      pendingGb += item.sizeGb;
-      pendingCount += 1;
-    }
-
-    const row = document.createElement('div');
-    row.className = 'bundle-row' + (item.installed ? ' ready' : '');
-
-    const mainLabel = document.createElement('label');
-    mainLabel.className = 'bundle-row-main';
-
-    const cb = document.createElement('input');
-    cb.type = 'checkbox';
-    cb.checked = checked;
-    cb.disabled = working;
-    cb.addEventListener('change', () => {
-      if (cb.checked) checkedAddonItems.add(item.id);
-      else checkedAddonItems.delete(item.id);
-      if (snap) renderLocalEngine(snap);
-    });
-
-    const copy = document.createElement('div');
-    copy.className = 'bundle-row-copy';
-
-    const head = document.createElement('div');
-    head.className = 'bundle-row-head';
-    const titleSpan = document.createElement('span');
-    titleSpan.className = 'bundle-row-title';
-    titleSpan.textContent = item.label;
-
-    const badges = document.createElement('span');
-    badges.className = 'bundle-row-badges';
-    const sizePill = document.createElement('span');
-    sizePill.className = 'pill';
-    sizePill.textContent = item.sizeLabel;
-    badges.append(sizePill);
-
-    const statusPill = document.createElement('span');
-    if (item.status === 'downloading') {
-      statusPill.className = 'pill accent';
-      statusPill.textContent = `${normalizeProgress(item.progress)}%`;
-    } else if (item.installed || item.status === 'ready') {
-      statusPill.className = 'pill ok';
-      statusPill.textContent = 'Ready';
-    } else if (item.status === 'needs_signin') {
-      statusPill.className = 'pill warn';
-      statusPill.textContent = 'Sign in once';
-    } else if (item.status === 'error') {
-      statusPill.className = 'pill danger';
-      statusPill.textContent = 'Retry';
-    } else {
-      statusPill.className = 'pill';
-      statusPill.textContent = 'Not installed';
-    }
-    badges.append(statusPill);
-    head.append(titleSpan, badges);
-
-    const detail = document.createElement('small');
-    detail.className = 'muted-xs';
-    detail.textContent = item.detail;
-    copy.append(head, detail);
-
-    mainLabel.append(cb, copy);
-    row.append(mainLabel);
-
-    if (item.status === 'downloading') {
-      const bar = document.createElement('progress');
-      bar.className = 'bar';
-      bar.max = 100;
-      bar.value = normalizeProgress(item.progress);
-      row.append(bar);
-    }
-
-    if (item.note && (item.status === 'downloading' || item.status === 'needs_signin' || item.status === 'error')) {
-      const noteEl = document.createElement('small');
-      noteEl.className = 'bundle-row-note' + (item.status === 'needs_signin' ? ' warn' : item.status === 'error' ? ' error' : '');
-      noteEl.textContent = item.note;
-      row.append(noteEl);
-    }
-
-    listFrag.append(row);
-  }
-  localBundleList.replaceChildren(listFrag);
-
-  const formatSize = (gb: number) => (gb >= 1 ? `~${gb.toFixed(1)} GB` : `~${Math.max(10, Math.round(gb * 1000))} MB`);
-  localSelectedModelTitle.textContent = pendingCount > 0
-    ? `${pendingCount} add-on${pendingCount === 1 ? '' : 's'} to download (${formatSize(pendingGb)})`
-    : checkedAddonItems.size > 0
-      ? 'All selected add-ons are ready.'
-      : 'Check add-ons to download.';
-
-  localCancelBtn.hidden = !bundle.running;
-  localCancelBtn.disabled = !bundle.running;
-
-  localSetupBtn.disabled = busy || working || checkedAddonItems.size === 0;
-  if (working && addonsDownloading) {
-    localSetupBtn.textContent = 'Downloading…';
-    localSetupBtn.className = 'btn primary sm';
-  } else if (pendingCount === 0 && checkedAddonItems.size > 0) {
-    localSetupBtn.textContent = '✓ All ready';
-    localSetupBtn.className = 'btn soft sm';
-  } else {
-    localSetupBtn.textContent = `Download add-ons (${formatSize(pendingGb)})`;
-    localSetupBtn.className = 'btn primary sm';
   }
 
   // Installed Ollama model picker
@@ -2664,24 +2814,31 @@ function bindEvents(): void {
   for (const btn of document.querySelectorAll<HTMLButtonElement>('.nav-tab')) {
     btn.addEventListener('click', () => {
       const tab = btn.dataset.tab as SettingsTab | undefined;
-      if (!tab) return;
-      const leavingQuickSetup = isLocalSetupRequired(snap);
-      if (leavingQuickSetup) localSetupDismissed = true;
-      if (tab === activeTab && !leavingQuickSetup) return;
-      activeTab = tab;
-      if (snap) {
-        renderRail(snap);
-        renderVisiblePanel(snap, true);
-        renderPersonality(snap);
-        renderLook(snap);
-        renderVoice(snap);
-        renderModules(snap);
-        renderEngine(snap);
-        syncJobPolling(snap);
-      }
-      void dispatch({ type: 'setTab', tab }, { quiet: true });
+      if (tab) navigateToTab(tab);
     });
   }
+
+  // Overview navigation & checklist controls
+  ovTileEngine.addEventListener('click', () => navigateToTab('engine'));
+  ovTileChar.addEventListener('click', () => navigateToTab('personality'));
+  ovTileVoice.addEventListener('click', () => navigateToTab('voice'));
+  overviewOpenEngineBtn.addEventListener('click', () => navigateToTab('engine'));
+  ovHsOpenEngineBtn.addEventListener('click', () => navigateToTab('engine'));
+  ovHsSignOutBtn.addEventListener('click', () => void dispatch({ type: 'signOut' }));
+  overviewDownloadBtn.addEventListener('click', () => {
+    if (!snap || checkedBundleItems.size === 0) return;
+    const local = snap.engine.local;
+    const matched = findCatalogModel(local, local.selectedModel);
+    void dispatch({
+      type: 'downloadLocalBundle',
+      items: [...checkedBundleItems],
+      tier: local.selectedTier,
+      ...(matched ? { modelId: matched.id } : {}),
+    });
+  });
+  overviewCancelBtn.addEventListener('click', () => {
+    void dispatch({ type: 'cancelLocalBundle' }, { quiet: true });
+  });
 
   // First-screen Local Setup controls
   localQuickGoBtn.addEventListener('click', () => {
@@ -2977,6 +3134,15 @@ function bindEvents(): void {
     if (slug) void dispatch({ type: 'copyStarterModel', slug });
   });
 
+  skydiveEnabled.addEventListener('change', () => {
+    localSetupDismissed = true;
+    void dispatch({ type: 'setSkydive', enabled: skydiveEnabled.checked, speak: false });
+  });
+  skydiveSpeak.addEventListener('change', () => {
+    if (snap?.skydive?.enabled) void dispatch({ type: 'setSkydive', enabled: true, speak: skydiveSpeak.checked });
+  });
+  skydiveCopy.addEventListener('click', () => void dispatch({ type: 'copySkydiveInstruction' }));
+
   // Voice events
   voiceEnabled.addEventListener('change', () => {
     void dispatch({ type: 'setMuted', muted: !voiceEnabled.checked });
@@ -3174,41 +3340,14 @@ function bindEvents(): void {
       void dispatch({ type: 'setLocalBackend', backend: 'ollama' });
     }
   });
-  localDetailActionBtn.addEventListener('click', () => {
-    if (!snap) return;
-    const local = snap.engine.local;
-    const spec = local.tiers.find((t) => t.id === local.selectedTier) ?? local.tiers[0];
-    if (!spec) return;
-    const tierModels = spec.models.length ? spec.models : [spec.primary, spec.alternative];
-    const chosen = tierModels.find((m) => m.id === selectedLocalModelId) ?? spec.primary;
-    const installed = isModelOptionInstalled(local, chosen, 'llama_server');
-    if (installed) {
-      void dispatch({ type: 'selectLocalModel', model: chosen.ggufFilename, backend: 'llama_server' });
-    } else {
-      void dispatch({
-        type: 'downloadLocalBundle',
-        items: ['llm'],
-        tier: local.selectedTier,
-        modelId: chosen.id,
-        backend: 'llama_server',
-      });
-    }
-  });
-  localDetailCancelBtn.addEventListener('click', () => {
-    void dispatch({ type: 'cancelLocalBundle' }, { quiet: true });
-  });
-  localSetupBtn.addEventListener('click', () => {
-    if (!snap || checkedAddonItems.size === 0) return;
-    const local = snap.engine.local;
-    void dispatch({
-      type: 'downloadLocalBundle',
-      items: [...checkedAddonItems],
-      tier: local.selectedTier,
+  for (const btn of localModelFilters.querySelectorAll<HTMLButtonElement>('.seg-btn')) {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.mfilter as LocalModelFilter | undefined;
+      if (!next || next === localModelFilter) return;
+      localModelFilter = next;
+      if (snap) renderLocalEngine(snap);
     });
-  });
-  localCancelBtn.addEventListener('click', () => {
-    void dispatch({ type: 'cancelLocalBundle' }, { quiet: true });
-  });
+  }
   localOllamaSelect.addEventListener('change', () => {
     const model = localOllamaSelect.value;
     if (!model || !snap) return;
