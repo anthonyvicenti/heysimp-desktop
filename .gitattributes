@@ -1,1 +1,11 @@
-companion/fixtures/modules/example.json text eol=lf
+# Every text file is LF, in the repository and in every working folder, so that
+# Windows does not show files as changed when only their line endings differ.
+* text=auto eol=lf
+
+# cmd.exe can misread labels and multi-line blocks in LF files.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.gguf binary
+*.pro2d binary
+*.vrm binary
