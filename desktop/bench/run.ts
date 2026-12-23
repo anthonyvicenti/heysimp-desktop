@@ -74,6 +74,8 @@ export interface BenchResult {
   fullSpeed?: boolean;
   /** Missing in runs from before a voice could be chosen: the character's own. */
   voiceId?: string;
+  /** What else was using the PC, in the tester's words. Missing when nothing was. */
+  condition?: string;
   comparedWith: string | null;
   models: ModelResult[];
   voice: VoiceResult | null;
@@ -90,6 +92,7 @@ const { values: args } = parseArgs({
     download: { type: 'string' },
     voice: { type: 'string' },
     cpu: { type: 'boolean', default: false },
+    while: { type: 'string' },
     list: { type: 'boolean', default: false },
   },
 });
@@ -399,6 +402,7 @@ async function main(): Promise<void> {
   if (!files.length) throw new Error('No matching model is installed.');
   if (!llm.hasLlamaServer()) throw new Error('The built-in AI engine is not installed. Set it up in Settings first.');
   const repeats = Math.max(1, Math.round(Number(args.repeats)) || 1);
+  const condition = (args.while ?? '').trim();
 
   const pocket = new PocketTts(models, path.join(folder, 'local', 'voices'), undefined, { request, downloadPresets: false });
   const voice = pocket.isInstalled() ? pocket : null;
@@ -417,6 +421,7 @@ async function main(): Promise<void> {
     cpuOnly: args.cpu,
     voiceId,
     fullSpeed,
+    ...(condition ? { condition } : {}),
     comparedWith: null,
     models: [],
     voice: null,
@@ -434,7 +439,7 @@ async function main(): Promise<void> {
   for (const file of files) {
     console.log(`Testing ${findModelOptionByGguf(file)?.name ?? file}...`);
     const tested = await testModel(llm, voice, file, repeats, voiceId);
-    const old = earlier.find((run) => run.repeats === repeats && !!run.cpuOnly === args.cpu && !!run.fullSpeed === fullSpeed && (run.voiceId ?? seed.voiceId()) === voiceId && run.models.some((m) => m.file === file && !m.error));
+    const old = earlier.find((run) => run.repeats === repeats && (run.condition ?? '') === condition && !!run.cpuOnly === args.cpu && !!run.fullSpeed === fullSpeed && (run.voiceId ?? seed.voiceId()) === voiceId && run.models.some((m) => m.file === file && !m.error));
     if (old) {
       result.comparedWith ??= old.at;
       tested.regressions = regressions(old.models.find((m) => m.file === file)?.metrics ?? [], tested.metrics);

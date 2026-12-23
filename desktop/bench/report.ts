@@ -101,7 +101,7 @@ ul{list-style:none;padding:0;margin:0}li{border-top:1px solid var(--line);paddin
 summary{cursor:pointer;padding:12px 0;font-weight:600}
 </style></head><body><main>
 <h1>${esc(headline(models))}</h1>
-<p>${esc(when)}, ${esc(machine.gpu)}, ${esc(machine.cpu)}, ${machine.ramGb} GB of memory. Each question was asked ${result.repeats} ${result.repeats === 1 ? 'time' : 'times'}.${result.cpuOnly ? ' The graphics card was switched off.' : ''}${machine.vramBusyGb === null ? '' : ` Other apps were already using ${machine.vramBusyGb.toFixed(1)} GB of graphics memory.`}</p>
+<p>${esc(when)}, ${esc(machine.gpu)}, ${esc(machine.cpu)}, ${machine.ramGb} GB of memory. Each question was asked ${result.repeats} ${result.repeats === 1 ? 'time' : 'times'}.${result.cpuOnly ? ' The graphics card was switched off.' : ''}${result.condition ? ` Running at the same time: ${esc(result.condition)}.` : ''}${machine.vramBusyGb === null ? '' : ` Other apps were already using ${machine.vramBusyGb.toFixed(1)} GB of graphics memory.`}</p>
 <h2>How long you wait for a reply</h2>
 <p>The <span class="teal">model</span> writes its first words, then the <span class="claret">voice</span> has to get its first sentence ready.</p>
 ${waits(models)}
