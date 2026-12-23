@@ -41,7 +41,7 @@ test('every Settings tab opens its own page', () => withApp('tabs', { model }, a
   const settings = await app.settings();
   // Without speech software the app shows its setup card first.
   if (await settings.locator('#panel-local-setup').isVisible()) await settings.locator('#local-quick-more').click();
-  for (const tab of ['personality', 'look', 'voice', 'modules', 'engine']) {
+  for (const tab of ['overview', 'personality', 'look', 'voice', 'modules', 'engine']) {
     await settings.locator(`#tab-${tab}`).click();
     await settings.locator(`#panel-${tab}`).waitFor({ state: 'visible' });
     assert.equal(await settings.locator('.panel:visible').count(), 1, `${tab} shows one page`);
