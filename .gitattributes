@@ -7,5 +7,6 @@
 *.cmd text eol=crlf
 
 *.gguf binary
+*.heymod binary
 *.pro2d binary
 *.vrm binary
