@@ -15,7 +15,7 @@ Opens the real app, clicks through its windows, and talks to it through a fake m
 Each test uses a temporary profile, so your characters, chats and settings are not touched. The chat model is a script on this computer, no sound is played out loud, and the app's own services are pointed at an address where nothing answers.
 
 - `npm run test:app -- windows` or `-- microphone` runs one half.
-- The microphone tests copy Whisper and Pocket TTS from the installed app, and are skipped if they aren't there. The Phonon and Pocket 18M voices are tested too, once they have been downloaded in the app. `HEYSIMP_TEST_PROFILE=<folder>` uses another profile folder.
+- The microphone tests copy Whisper and Pocket TTS from the installed app, and are skipped if they aren't there. Talking over her is tested in a full Pocket TTS voice, and in the Phonon and Pocket 18M voices once they have been downloaded in the app. `HEYSIMP_TEST_PROFILE=<folder>` uses another profile folder.
 - A failed test saves a picture of each window in `results/`, and what she said if it was heard wrong, which Git ignores.
 - A test marked `todo` describes something the app doesn't do yet. It is listed but doesn't fail the run.
 - On Linux without a screen: `xvfb-run -a npm run test:app`.

@@ -104,7 +104,11 @@ test('a second question remembers the first', { skip: noSpeech }, async () => {
 async function interrupt(voice?: string): Promise<void> {
   const from = model.asked.length;
   await withApp(`interrupt-${voice ?? 'usual'}`, { model, speech: true, microphone: [SETTLE, 'story', 5, 'stop', 60] }, async (app) => {
-    if (voice) await pickVoice(app, voice);
+    if (voice) {
+      // She may already start with this voice, and then there is nothing to pick. So another one goes first.
+      if (voice !== 'fantine') await pickVoice(app, 'fantine');
+      await pickVoice(app, voice);
+    }
     await talkOn(app);
     await until('the story to be asked for', () => /story/i.test(model.asked[from]?.text ?? ''), 30_000);
     const second = await until('her to hear the interruption', () => model.asked[from + 1], 15_000);
@@ -127,7 +131,8 @@ async function pickVoice(app: TestApp, voice: string): Promise<void> {
 }
 
 test('talking over her stops her, and she answers the new question', { skip: noSpeech }, () => interrupt());
-for (const voice of ['phonon', 'pocket18m-fantine']) {
+// The first is a full Pocket TTS voice, as copied voices are.
+for (const voice of ['fantine', 'phonon', 'pocket18m-fantine']) {
   test(`the ${voice} voice can be picked, and talked over`, { skip: noLight(voice) }, () => interrupt(voice));
 }
 

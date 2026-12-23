@@ -44,7 +44,7 @@ const LIGHT: Record<string, string[]> = {
   'pocket18m-fantine': ['models/pocket-tts-18m', 'models/pocket-tts-18m-fantine'],
 };
 export const noLight = (voice: string): string | false =>
-  noSpeech || (LIGHT[voice]!.every((folder) => existsSync(path.join(speechProfile!, folder))) ? false : `the ${voice} voice is not downloaded`);
+  noSpeech || ((LIGHT[voice] ?? []).every((folder) => existsSync(path.join(speechProfile!, folder))) ? false : `the ${voice} voice is not downloaded`);
 
 export async function until<T>(what: string, check: () => T | Promise<T>, timeout = 15_000): Promise<Exclude<T, false | '' | 0 | null | undefined>> {
   const deadline = Date.now() + timeout;
