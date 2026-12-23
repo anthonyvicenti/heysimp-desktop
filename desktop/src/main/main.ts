@@ -65,6 +65,7 @@ import { Mind } from './mind/mind';
 import { type AiSettings, type Task } from './mind/providers';
 import type { WatchView } from './mind/screenSense';
 import { ModelCleanup } from './modelCleanup';
+import { ModuleCallouts } from './moduleCallouts';
 import { type ModuleAskResult, moduleContextSection } from './moduleContext';
 import { PocketTts } from './pocketTts';
 import { captureForWatch, captureScreen as captureScreenForOverlay } from './screenCapture';
@@ -203,7 +204,6 @@ let unsubscribeAccount: (() => void) | undefined;
 let embeddedModules: EmbeddedModulesHost | null = null;
 let focus: FocusSession | null = null;
 let focusAbort: AbortController | null = null;
-let moduleSpokenKey = '';
 let moduleAskRouting = false;
 let savedBeforeQuit = false;
 
@@ -1047,6 +1047,16 @@ async function localSpeak(sentence: string, voiceId: string, signal: AbortSignal
 
 // --- Chat & Focus routing -------------------------------------------------------------------
 
+const moduleCallouts = new ModuleCallouts({
+  held: () => moduleAskRouting || skydive.active,
+  parse: (caption) => (focus ? focus.recordCallout(caption) : parseEmotionPrefix(caption)),
+  speak: (callout, state) => {
+    const options = { aloud: !state.muted && settings.voice && !state.offline, skipIfSpeaking: true };
+    if (appMode === 'heysimp' && companion?.signedIn) void companion.speakFocusReply(callout.text, callout.emotion, options);
+    else void localCompanion.speakFocusReply(callout.text, callout.emotion, options);
+  },
+});
+
 async function handleFocusSay(message: string): Promise<void> {
   if (!focus?.active) return;
   focusAbort?.abort();
@@ -1065,7 +1075,7 @@ async function handleFocusSay(message: string): Promise<void> {
       return;
     }
     const state = embeddedModules?.state();
-    if (state) moduleSpokenKey = `${state.runId}:${state.caption.trim() || res.text}`;
+    if (state) moduleCallouts.answered(state, res.text);
     if (appMode === 'heysimp' && companion?.signedIn) {
       await companion.speakFocusReply(res.text, res.emotion, { aloud: settings.voice && !state?.offline });
     } else {
@@ -1125,7 +1135,7 @@ function ensureEmbeddedModules(): EmbeddedModulesHost | null {
       ) => EmbeddedModulesHost;
     };
     if (typeof loaded.startEmbeddedModules !== 'function') return null;
-    moduleSpokenKey = '';
+    moduleCallouts.reset();
     embeddedModules = loaded.startEmbeddedModules(electron, {
       distDir: directory,
       hasDesktopVoice: () => (appMode === 'heysimp' ? Boolean(companion?.signedIn && companion.voice) : settings.voice),
@@ -1188,28 +1198,7 @@ function ensureEmbeddedModules(): EmbeddedModulesHost | null {
         focus?.onModuleState(state);
         send({ type: 'module', module: state });
         pushSettingsSnapshot();
-        if (!state || state.status !== 'running') {
-          moduleSpokenKey = '';
-          return;
-        }
-        const rawCaption = state.caption.trim();
-        if (!rawCaption || moduleAskRouting || skydive.active) return;
-        const key = `${state.runId}:${rawCaption}`;
-        if (key === moduleSpokenKey) return;
-        moduleSpokenKey = key;
-        const parsed = focus ? focus.recordCallout(rawCaption) : parseEmotionPrefix(rawCaption);
-        if (!parsed.text) return;
-        if (appMode === 'heysimp' && companion?.signedIn) {
-          void companion.speakFocusReply(parsed.text, parsed.emotion, {
-            aloud: !state.muted && settings.voice && !state.offline,
-            skipIfSpeaking: true,
-          });
-        } else {
-          void localCompanion.speakFocusReply(parsed.text, parsed.emotion, {
-            aloud: !state.muted && settings.voice && !state.offline,
-            skipIfSpeaking: true,
-          });
-        }
+        moduleCallouts.changed(state);
       },
     });
     return embeddedModules;
@@ -1468,7 +1457,7 @@ async function startHeySimpSession(userId: string, userName: string, email: stri
         const res = await focus.reply(words, signal);
         if (!res?.text || signal.aborted) return null;
         const state = embeddedModules?.state();
-        if (state) moduleSpokenKey = `${state.runId}:${state.caption.trim() || res.text}`;
+        if (state) moduleCallouts.answered(state, res.text);
         await companion?.speakFocusReply(res.text, res.emotion, { aloud: settings.voice && !state?.offline });
         return res.text;
       } finally {
