@@ -17,7 +17,7 @@ for (const end of ['signed out', 'switched', 'failed after switching'] as const)
     let core: object | null = original;
     const router = new ListenAudioRouter({
       appSound: { start: async () => { audio += 1; return true; }, stop: () => undefined },
-      callAppSound: { start: async () => { audio += 1; return null; }, stop: () => undefined },
+      callAppSound: { start: async () => { audio += 1; return { kind: 'all-but-us' }; }, stop: () => undefined },
       isActive: () => started > 0,
       view: () => assert.fail('no audio timer expected'),
       setWindowLoopback: (on) => { if (on) audio += 1; },

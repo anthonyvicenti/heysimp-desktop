@@ -92,7 +92,11 @@ test('CLI init, check, replay and pack use only module.json and reproduce Studio
   assert.equal(reviewAgentEdit(draft, draft, encodeModule(broken)).canApply, false)
   assert.deepEqual(readFileSync(output), before)
   rmSync(file)
-  symlinkSync(output, file)
+  try { symlinkSync(output, file) } catch (error) {
+    // Windows needs a privilege for file links, but not for a junction.
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+    symlinkSync(dir, file, 'junction')
+  }
   run('pack', 1)
   assert.deepEqual(readFileSync(output), before)
 })

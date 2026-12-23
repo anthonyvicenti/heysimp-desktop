@@ -9,6 +9,8 @@ function print(message) { writeSync(1, message + '\n') }
 function printError(message) { writeSync(2, message + '\n') }
 
 function read(path) {
+  // Windows has no O_NOFOLLOW, so refuse links before opening too.
+  if (!lstatSync(path).isFile()) throw new PackError('$', 'Choose a regular JSON file up to 256 KiB.')
   const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
   try {
     const stat = fstatSync(fd)

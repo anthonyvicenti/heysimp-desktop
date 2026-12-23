@@ -30,8 +30,15 @@ test('missing preload, symlinks and undeclared startup URLs fail before the head
   writeFileSync(join(dir, 'main.cjs'), 'fetch("https://example.invalid/catalog")')
   assert.throws(() => validateBundle(dir), /Undeclared external address/)
   const child = scratch(t)
-  symlinkSync(join(dir, 'main.cjs'), join(child, 'main.cjs'))
+  try { symlinkSync(join(dir, 'main.cjs'), join(child, 'main.cjs')) } catch (error) {
+    // Windows needs a privilege for file links, but not for a junction.
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+    symlinkSync(dir, join(child, 'main.cjs'), 'junction')
+  }
   assert.throws(() => requireTree(child, ['main.cjs']), /regular files/)
+  const nested = scratch(t)
+  symlinkSync(dir, join(nested, 'dist'), 'junction')
+  assert.throws(() => requireTree(nested, ['dist/main.cjs']), /real directory/)
 })
 
 test('the main UI page keeps a strict CSP and cannot ship local checkout paths', t => {
@@ -49,13 +56,15 @@ test('the main UI page keeps a strict CSP and cannot ship local checkout paths',
 test('matching file lengths cannot hide changed bytes or executable permissions', async t => {
   const dir = scratch(t)
   const path = join(dir, 'electron')
+  // Windows keeps only the write bit of a mode.
+  const [mode, changed] = process.platform === 'win32' ? [0o666, 0o444] : [0o755, 0o644]
   writeFileSync(path, 'original')
-  chmodSync(path, 0o755)
-  const expected = [{ path: 'electron', mode: 0o755, bytes: 8, sha256: sha256('original') }]
+  chmodSync(path, mode)
+  const expected = [{ path: 'electron', mode, bytes: 8, sha256: sha256('original') }]
   await verifyFiles(dir, expected)
-  chmodSync(path, 0o644)
+  chmodSync(path, changed)
   await assert.rejects(verifyFiles(dir, expected), /Mode mismatch/)
-  chmodSync(path, 0o755)
+  chmodSync(path, mode)
   writeFileSync(path, 'modified')
   await assert.rejects(verifyFiles(dir, expected), /Digest mismatch/)
 })
