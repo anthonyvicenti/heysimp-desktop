@@ -29,14 +29,14 @@ function fixture() {
 
 test('opening an account preset is read only and saving a copy leaves selection and original untouched', async () => {
   const { store, studio } = fixture();
-  const preset = await addPreset(store, 'nova');
+  const preset = await addPreset(store, 'hina');
   await store.updateProfile({ activeCharacterId: preset.id });
   const editor = studio(preset);
   const { draft, canUpdate, sourceName } = await editor.load();
   assert.equal(sourceName, preset.name);
   assert.equal(canUpdate, false);
   assert.equal(draft.personality, preset.personality);
-  draft.name = 'My Nova';
+  draft.name = 'My Hina';
   await assert.rejects(editor.save(draft, false), /copy/);
   assert.deepEqual(await store.listCharacters(), [preset]);
   const copy = await editor.save(draft, true);
@@ -46,7 +46,7 @@ test('opening an account preset is read only and saving a copy leaves selection 
   assert.equal(copy.avatar, preset.avatar);
   assert.equal(sheetTold(copy), renderPersona(draft));
   assert.equal((await store.getProfile()).activeCharacterId, preset.id);
-  assert.equal((await store.getCharacter(preset.id))?.preset, 'nova');
+  assert.equal((await store.getCharacter(preset.id))?.preset, 'hina');
   await assert.rejects(editor.save(draft, true));
   assert.equal((await store.listCharacters()).length, 2);
 });
