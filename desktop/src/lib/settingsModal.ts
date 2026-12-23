@@ -7,7 +7,7 @@
  */
 import type { AvatarFormat, AvatarMapping } from '../../../engine/core/contract/avatars.ts';
 import type { Appearance } from './appearance';
-import type { HardwareProfile, HardwareTierId, HardwareTierSpec, LocalLlmBackend } from './hardware';
+import type { HardwareProfile, HardwareTierId, HardwareTierSpec, LocalLlmBackend, ModelRecommendation } from './hardware';
 import type { SelectionView } from './models';
 import type { ProviderOptions } from './providers';
 import type { StudioDraft } from './studio';
@@ -181,6 +181,8 @@ export interface LocalSetupBundleState {
 export interface LocalEngineState {
   backend: LocalLlmBackend | 'compatible' | 'agent';
   hardware: HardwareProfile | null;
+  /** Null until the hardware has been read. */
+  recommendation: ModelRecommendation | null;
   tiers: readonly HardwareTierSpec[];
   selectedTier: HardwareTierId;
   ollamaRunning: boolean;

@@ -124,7 +124,7 @@ export interface HardwareTierSpec {
   hardwareHint: string;
   primary: HardwareModelOption;
   alternative: HardwareModelOption;
-  /** Full ordered list of curated models for this tier (`models[0] === primary`). */
+  /** Full ordered list of curated models for this tier (`models[0] === primary`). A model can be in several tiers. */
   models: readonly HardwareModelOption[];
   estimatedTokPerSec: string;
   recommendedForGames: boolean;
@@ -172,7 +172,47 @@ export const BACKEND_COMPARISON: readonly BackendComparison[] = [
   },
 ];
 
+/** Measured best on small cards and with no card. Listed in several tiers. */
+const GEMMA4_E2B: HardwareModelOption = {
+  id: 'gemma4-e2b',
+  name: 'Gemma 4 E2B',
+  ollamaTag: 'gemma4:e2b',
+  ggufFilename: 'gemma-4-e2b-it-Q4_K_M.gguf',
+  ggufUrl: 'https://huggingface.co/bartowski/google_gemma-4-E2B-it-GGUF/resolve/main/google_gemma-4-E2B-it-Q4_K_M.gguf',
+  mmprojFilename: 'mmproj-google_gemma-4-E2B-it-f16.gguf',
+  mmprojUrl: 'https://huggingface.co/bartowski/google_gemma-4-E2B-it-GGUF/resolve/main/mmproj-google_gemma-4-E2B-it-f16.gguf',
+  downloadGb: 3.2,
+  ramOrVramGb: 4.4,
+  supportsVision: true,
+  ctxSize: 8192,
+  estimatedTokPerSec: '25–55 tok/s',
+  notes: 'Best pick for smaller cards, PCs without one, and gaming: warm, quick, and reads the screen.',
+  pros: ['Warm, expressive character voice and strong vision', 'Leaves about 1.5 GB more graphics memory for games than E4B'],
+  cons: ['Weaker at arithmetic than E4B', 'Less coding depth than 8B–12B models'],
+};
+
+/** Measured best on an 8 GB card. Listed in several tiers. */
+const GEMMA4_E4B: HardwareModelOption = {
+  id: 'gemma4-e4b',
+  name: 'Gemma 4 E4B',
+  ollamaTag: 'gemma4:e4b',
+  ggufFilename: 'gemma-4-e4b-it-Q4_K_M.gguf',
+  ggufUrl: 'https://huggingface.co/bartowski/google_gemma-4-E4B-it-GGUF/resolve/main/google_gemma-4-E4B-it-Q4_K_M.gguf',
+  mmprojFilename: 'mmproj-google_gemma-4-E4B-it-f16.gguf',
+  mmprojUrl: 'https://huggingface.co/bartowski/google_gemma-4-E4B-it-GGUF/resolve/main/mmproj-google_gemma-4-E4B-it-f16.gguf',
+  downloadGb: 5.0,
+  ramOrVramGb: 6.0,
+  supportsVision: true,
+  ctxSize: 8192,
+  estimatedTokPerSec: '55–105 tok/s',
+  notes: 'Best 8 GB daily driver: expressive character voice, native Screen Look vision, fast replies.',
+  pros: ['Natural roleplay personality + built-in Screen Look vision', 'Fits comfortably in 8 GB VRAM with room to spare'],
+  cons: ['Smaller knowledge base than 9B–12B models', 'Slightly lighter on complex coding tasks'],
+};
+
 const NO_GPU_MODELS: readonly HardwareModelOption[] = [
+  // The speed on its own card is for a graphics card, so the tier's is shown.
+  { ...GEMMA4_E2B, estimatedTokPerSec: undefined },
   {
     id: 'qwen3.5-2b',
     name: 'Qwen3.5 2B',
@@ -254,6 +294,7 @@ const NO_GPU_MODELS: readonly HardwareModelOption[] = [
 ];
 
 const WEAK_GPU_MODELS: readonly HardwareModelOption[] = [
+  GEMMA4_E2B,
   {
     id: 'qwen3.5-4b',
     name: 'Qwen3.5 4B',
@@ -270,23 +311,6 @@ const WEAK_GPU_MODELS: readonly HardwareModelOption[] = [
     notes: 'Fits comfortably inside 4–6 GB VRAM alongside the avatar stage, with Screen Look vision.',
     pros: ['Built-in Screen Look vision in a 4–6 GB GPU footprint', 'Balanced everyday chat, coding, and module accuracy'],
     cons: ['Slightly more formal tone than Gemma 4', 'Needs ~4.5 GB VRAM with vision projector loaded'],
-  },
-  {
-    id: 'gemma4-e2b',
-    name: 'Gemma 4 E2B',
-    ollamaTag: 'gemma4:e2b',
-    ggufFilename: 'gemma-4-e2b-it-Q4_K_M.gguf',
-    ggufUrl: 'https://huggingface.co/bartowski/google_gemma-4-E2B-it-GGUF/resolve/main/google_gemma-4-E2B-it-Q4_K_M.gguf',
-    mmprojFilename: 'mmproj-google_gemma-4-E2B-it-f16.gguf',
-    mmprojUrl: 'https://huggingface.co/bartowski/google_gemma-4-E2B-it-GGUF/resolve/main/mmproj-google_gemma-4-E2B-it-f16.gguf',
-    downloadGb: 3.2,
-    ramOrVramGb: 4.4,
-    supportsVision: true,
-    ctxSize: 8192,
-    estimatedTokPerSec: '25–55 tok/s',
-    notes: 'Expressive multimodal companion model with native Screen Look vision.',
-    pros: ['Warm, expressive character voice and strong vision', 'Runs cleanly on 4–6 GB GPUs and 8 GB Apple Silicon'],
-    cons: ['Slightly larger download than Qwen3.5 4B', 'Less coding depth than 8B–12B models'],
   },
   {
     id: 'gemma3-4b',
@@ -341,23 +365,8 @@ const WEAK_GPU_MODELS: readonly HardwareModelOption[] = [
 ];
 
 const MODERATE_GPU_MODELS: readonly HardwareModelOption[] = [
-  {
-    id: 'gemma4-e4b',
-    name: 'Gemma 4 E4B',
-    ollamaTag: 'gemma4:e4b',
-    ggufFilename: 'gemma-4-e4b-it-Q4_K_M.gguf',
-    ggufUrl: 'https://huggingface.co/bartowski/google_gemma-4-E4B-it-GGUF/resolve/main/google_gemma-4-E4B-it-Q4_K_M.gguf',
-    mmprojFilename: 'mmproj-google_gemma-4-E4B-it-f16.gguf',
-    mmprojUrl: 'https://huggingface.co/bartowski/google_gemma-4-E4B-it-GGUF/resolve/main/mmproj-google_gemma-4-E4B-it-f16.gguf',
-    downloadGb: 5.0,
-    ramOrVramGb: 6.0,
-    supportsVision: true,
-    ctxSize: 8192,
-    estimatedTokPerSec: '55–105 tok/s',
-    notes: 'Best 8 GB daily driver: expressive character voice, native Screen Look vision, fast replies.',
-    pros: ['Natural roleplay personality + built-in Screen Look vision', 'Fits comfortably in 8 GB VRAM with room to spare'],
-    cons: ['Smaller knowledge base than 9B–12B models', 'Slightly lighter on complex coding tasks'],
-  },
+  GEMMA4_E4B,
+  GEMMA4_E2B,
   {
     id: 'qwen3.5-9b',
     name: 'Qwen3.5 9B',
@@ -446,6 +455,7 @@ const MODERATE_GPU_MODELS: readonly HardwareModelOption[] = [
 ];
 
 const STRONG_GPU_MODELS: readonly HardwareModelOption[] = [
+  GEMMA4_E4B,
   {
     id: 'gemma4-26b-moe',
     name: 'Gemma 4 26B MoE',
@@ -592,7 +602,7 @@ export const HARDWARE_TIERS: readonly HardwareTierSpec[] = [
     badge: 'Lite',
     hardwareHint: 'CPU-only, integrated graphics, or under 4 GB VRAM (8–16 GB RAM)',
     primary: NO_GPU_MODELS[0]!,
-    alternative: NO_GPU_MODELS[2]!,
+    alternative: NO_GPU_MODELS.find((m) => m.id === 'llama3.2-3b')!,
     models: NO_GPU_MODELS,
     estimatedTokPerSec: '10–35 tok/s',
     recommendedForGames: true,
@@ -614,7 +624,7 @@ export const HARDWARE_TIERS: readonly HardwareTierSpec[] = [
     badge: 'Balanced',
     hardwareHint: '8–12 GB VRAM (RTX 3060/4060/4070, RX 6600/7600) or 16 GB Apple Silicon',
     primary: MODERATE_GPU_MODELS[0]!,
-    alternative: MODERATE_GPU_MODELS[1]!,
+    alternative: MODERATE_GPU_MODELS.find((m) => m.id === 'qwen3.5-9b')!,
     models: MODERATE_GPU_MODELS,
     estimatedTokPerSec: '35–105 tok/s',
     recommendedForGames: false,
@@ -636,9 +646,13 @@ export function tierSpec(id: HardwareTierId): HardwareTierSpec {
   return HARDWARE_TIERS.find((t) => t.id === id) ?? HARDWARE_TIERS[0]!;
 }
 
-/** Returns every curated model option across all hardware tiers. */
+/** Returns every curated model option once, although some are listed in several hardware tiers. */
 export function allModelOptions(): HardwareModelOption[] {
-  return HARDWARE_TIERS.flatMap((tier) => tier.models);
+  const byId = new Map<string, HardwareModelOption>([GEMMA4_E2B, GEMMA4_E4B].map((m) => [m.id, m]));
+  for (const model of HARDWARE_TIERS.flatMap((tier) => tier.models)) {
+    if (!byId.has(model.id)) byId.set(model.id, model);
+  }
+  return [...byId.values()];
 }
 
 /** Looks up a curated model option by its stable catalog ID. */
@@ -758,6 +772,55 @@ export function classifyHardware(raw: RawHardwareInput): HardwareProfile {
     freeDiskGb,
     recommendedTier,
     summary,
+  };
+}
+
+export interface ModelRecommendation {
+  modelId: string;
+  /** What to pick instead when a game needs the graphics card, if that differs. */
+  gamingModelId: string;
+  /** One sentence for the person. */
+  reason: string;
+}
+
+/** Free disk space to leave alone after a download, in GB. */
+const DISK_RESERVE_GB = 2;
+/** Both Gemma 4 picture readers are about 1 GB, on top of `downloadGb`. */
+const PICTURE_READER_GB = 1;
+/** Below this, Gemma 4 E2B and Windows do not fit in memory together. */
+const MIN_RAM_FOR_E2B_GB = 6;
+/** Below this, a game and Gemma 4 E4B compete for graphics memory. */
+const ROOMY_VRAM_GB = 12;
+
+/**
+ * The model to suggest for a PC, from the runs in `bench/`. Zero memory or disk
+ * means it could not be read, and is not held against the PC.
+ */
+export function recommendModel(
+  hardware: Pick<HardwareProfile, 'recommendedTier' | 'ramGb' | 'vramGb' | 'freeDiskGb'>,
+): ModelRecommendation {
+  const { recommendedTier, ramGb, vramGb, freeDiskGb } = hardware;
+  const fits = (model: HardwareModelOption): boolean =>
+    freeDiskGb <= 0 || freeDiskGb >= model.downloadGb + PICTURE_READER_GB + DISK_RESERVE_GB;
+  const small = (reason: string): ModelRecommendation => ({ modelId: 'llama3.2-3b', gamingModelId: 'llama3.2-3b', reason });
+
+  if (!fits(GEMMA4_E2B)) {
+    return small('Llama 3.2 3B fits the free space on this PC. It is text only, so it cannot look at your screen.');
+  }
+  const onCard = recommendedTier !== 'no_gpu';
+  if (!onCard && ramGb > 0 && ramGb < MIN_RAM_FOR_E2B_GB) {
+    return small('Llama 3.2 3B fits the memory on this PC. It is text only, so it cannot look at your screen.');
+  }
+  const e2b = { modelId: GEMMA4_E2B.id, gamingModelId: GEMMA4_E2B.id };
+  if (!onCard) return { ...e2b, reason: 'Gemma 4 E2B runs without a graphics card and can look at your screen.' };
+  if (recommendedTier === 'weak_gpu') return { ...e2b, reason: 'Gemma 4 E2B fits your graphics card and can look at your screen.' };
+  if (!fits(GEMMA4_E4B)) return { ...e2b, reason: 'Gemma 4 E2B fits the free space on this PC and can look at your screen.' };
+  return {
+    modelId: GEMMA4_E4B.id,
+    gamingModelId: vramGb > 0 && vramGb < ROOMY_VRAM_GB ? GEMMA4_E2B.id : GEMMA4_E4B.id,
+    reason: recommendedTier === 'strong_gpu'
+      ? 'Gemma 4 E4B is the best model tested with HeySimp so far. Your card can also run the larger ones below.'
+      : 'Gemma 4 E4B gave the best answers on a card like yours and can look at your screen.',
   };
 }
 

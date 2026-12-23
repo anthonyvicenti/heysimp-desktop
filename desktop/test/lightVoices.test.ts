@@ -151,8 +151,16 @@ test('PocketTts lists the light voices, uses a stand-in until one is there, and 
   assert.equal(samples.length, 0.5 * RATE);
   assert.equal(asked.length, 1);
 
+  // The light voice stops working: the full model says the line in the closest voice.
+  t.mock.method(light, 'speak', async () => { throw new Error('out of memory'); });
+  await tts.speak('Hello.', { voiceId: 'phonon' });
+  assert.equal(asked.length, 2);
+  t.mock.restoreAll();
+  asked.length = 0;
+  loads = 0;
+
   const fresh = new PocketTts(models, path.join(root, 'voices'), undefined, ports);
   await fresh.warmup('phonon');
   await fresh.speak('Hello.', { voiceId: 'phonon' });
-  assert.equal(loads, 1, 'a light voice never loads the full model');
+  assert.equal(loads, 0, 'a light voice never loads the full model');
 });

@@ -1143,8 +1143,13 @@ export class PocketTts {
         else download.catch(() => {});
       }
       if (this.light.isInstalled(light.id)) {
-        const { samples, sampleRate } = await this.light.speak(cleaned, light.id, active);
-        return encodeWavPcm16(samples, sampleRate).toString('base64');
+        try {
+          const { samples, sampleRate } = await this.light.speak(cleaned, light.id, active);
+          return encodeWavPcm16(samples, sampleRate).toString('base64');
+        } catch (err) {
+          // Say the line in the closest full voice when there is one, instead of not at all.
+          if (active.aborted || options.requirePresetSample || !this.isInstalled()) throw err;
+        }
       }
       requestedVoiceId = light.standIn;
     }

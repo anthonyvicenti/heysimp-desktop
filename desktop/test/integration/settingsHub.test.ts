@@ -14,10 +14,10 @@ import { Connections } from '../../src/main/connections';
 import { LocalCompanion } from '../../src/main/localCompanion';
 import { LocalLlm } from '../../src/main/localLlm';
 import { encodeWavPcm16, PocketTts } from '../../src/main/pocketTts';
-import { SettingsHub } from '../../src/main/settingsHub';
+import { SettingsHub, type SettingsHubDeps } from '../../src/main/settingsHub';
 import { Welcome } from '../../src/main/welcome';
 
-function setupHub(t: TestContext, skydive?: SkydiveSettings) {
+function setupHub(t: TestContext, skydive?: SkydiveSettings, overrides: Partial<SettingsHubDeps> = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'heysimp-settingshub-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -157,6 +157,7 @@ function setupHub(t: TestContext, skydive?: SkydiveSettings) {
     confirmDeleteModel: async () => true,
     push: (snap) => { pushed.push(snap); },
     close: () => undefined,
+    ...overrides,
   });
 
   t.after(() => {
@@ -168,8 +169,75 @@ function setupHub(t: TestContext, skydive?: SkydiveSettings) {
     pocket.close();
   });
 
-  return { hub, local, pocket, welcome, connections, clips, pushed, speechCalls, getMode: () => mode, getStarterCalls: () => starterCalls };
+  return { root, hub, local, pocket, welcome, connections, clips, pushed, speechCalls, getMode: () => mode, getStarterCalls: () => starterCalls };
 }
+
+test('SettingsHub suggests a model for the PC, and keeps one that is already installed', async (t) => {
+  const { hub, root } = setupHub(t);
+  const model = async (): Promise<string> => {
+    const { snapshot } = await hub.act({ type: 'snapshot' });
+    return snapshot.engine.local.setupBundle.items.find((i) => i.id === 'llm')!.detail;
+  };
+  const { snapshot } = await hub.act({ type: 'snapshot' });
+  assert.equal(snapshot.engine.local.recommendation?.modelId, 'gemma4-e4b');
+  assert.equal(snapshot.engine.local.recommendation?.gamingModelId, 'gemma4-e2b');
+  assert.match(await model(), /Gemma 4 E4B/);
+
+  mkdirSync(path.join(root, 'models', 'llm'), { recursive: true });
+  writeFileSync(path.join(root, 'models', 'llm', 'Qwen3.5-4B-Q4_K_M.gguf'), 'stub');
+  assert.match(await model(), /Qwen3\.5 4B/);
+});
+
+/** Settings signed in to an account that has one character with a tagline and traits. */
+async function setupAccountHub(t: TestContext) {
+  const store = new MemoryStore();
+  const row = await store.createCharacter({
+    name: 'Mika', tagline: 'Always first to the arcade', personality: 'Loud and loyal.', backstory: 'Grew up by the sea.',
+    speakingStyle: 'Short sentences.', traits: ['playful', 'slangy'], voice: 'elowen', avatar: 'ayaka',
+  });
+  const core = {
+    store,
+    worker: {
+      listVoices: async () => [],
+      spending: async () => null,
+      pro2d: async () => ({ jobs: [], avatars: [] }),
+      avatars: { catalog: async () => ({ imports: [], models: [] }) },
+    },
+  } as unknown as Core;
+  const { hub } = setupHub(t, undefined, {
+    getMode: () => 'heysimp',
+    getSignIn: () => ({ signedIn: true, email: 'user@example.com', busy: false, note: '' }),
+    accountCore: () => core,
+    accountCharacterId: () => row.id,
+  });
+  const { snapshot } = await hub.act({ type: 'snapshot' });
+  return { hub, row, draft: snapshot.personality!.draft, saved: async () => (await store.listCharacters()).find((c) => c.id === row.id)! };
+}
+
+test('renaming an account character keeps her voice, look and personality', async (t) => {
+  const { hub, row, draft, saved } = await setupAccountHub(t);
+  const result = await hub.act({ type: 'savePersonality', draft: { ...draft, name: 'Mio' }, createNew: false });
+  assert.equal(result.snapshot.error, '');
+  const after = await saved();
+  assert.equal(after.name, 'Mio');
+  assert.equal(after.voice, row.voice);
+  assert.equal(after.avatar, row.avatar);
+  assert.equal(after.personality, row.personality);
+  assert.equal(after.backstory, row.backstory);
+});
+
+test(
+  'renaming an account character keeps her tagline and traits',
+  { todo: 'Renaming is fixed with the character work of a later release' },
+  async (t) => {
+    const { hub, row, draft, saved } = await setupAccountHub(t);
+    await hub.act({ type: 'savePersonality', draft: { ...draft, name: 'Mio' }, createNew: false });
+    const after = await saved();
+    assert.equal(after.name, 'Mio');
+    assert.equal(after.tagline, row.tagline);
+    assert.deepEqual(after.traits, row.traits);
+  },
+);
 
 test('Skydive requires a Windows host and separate opt-in for speech', async (t) => {
   const unsupported = setupHub(t).hub;
@@ -271,10 +339,10 @@ test('SettingsHub downloadLocalBundle downloads checked local items and graceful
 test('SettingsHub adapts local voice list and previews to the active voice provider (Pocket TTS vs System vs Compatible)', async (t) => {
   const { hub, speechCalls } = setupHub(t);
 
-  // Local Mode defaults straight to built-in Pocket TTS with Fantine as the default voice.
+  // Local Mode defaults straight to built-in Pocket TTS with Fantine on Pocket 18M as the default voice.
   const initial = await hub.act({ type: 'snapshot' });
   assert.equal(initial.snapshot.voice.provider, 'pocket');
-  assert.equal(initial.snapshot.voice.selectedVoiceId, 'fantine');
+  assert.equal(initial.snapshot.voice.selectedVoiceId, 'pocket18m-fantine');
   assert.ok(initial.snapshot.voice.voices.some((v) => v.id === 'fantine' && v.gender === 'female'));
   assert.ok(initial.snapshot.voice.voices.some((v) => v.id === 'alba' && v.gender === 'female'));
   assert.ok(initial.snapshot.voice.voices.some((v) => v.id === 'marius' && v.gender === 'male'));

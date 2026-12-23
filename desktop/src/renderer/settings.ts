@@ -2556,7 +2556,14 @@ function renderLocalEngine(s: SettingsSnapshot): void {
 
   // Self-contained Model Cards (direct Download / Use button on every card; no second explainer box)
   if (selectedSpec) {
-    const allTierModels = selectedSpec.models.length ? selectedSpec.models : [selectedSpec.primary, selectedSpec.alternative];
+    // The suggestion for this PC. Another tier shows that tier's own first choice.
+    const suggested = hw?.recommendedTier === selectedSpec.id ? local.recommendation : null;
+    const topPickId = suggested?.modelId ?? selectedSpec.primary.id;
+    const topPick = selectedSpec.models.find((m) => m.id === topPickId)
+      ?? local.tiers.flatMap((t) => t.models).find((m) => m.id === topPickId);
+    const allTierModels = topPick
+      ? [topPick, ...selectedSpec.models.filter((m) => m.id !== topPickId)]
+      : selectedSpec.models;
     const filteredModels = allTierModels.filter((opt) => {
       if (localModelFilter === 'vision') return opt.supportsVision;
       if (localModelFilter === 'uncensored') return opt.uncensored === true;
@@ -2569,7 +2576,8 @@ function renderLocalEngine(s: SettingsSnapshot): void {
     const cardFrag = document.createDocumentFragment();
     for (let i = 0; i < filteredModels.length; i++) {
       const opt = filteredModels[i]!;
-      const isTopPick = opt.id === selectedSpec.primary.id;
+      const isTopPick = opt.id === topPickId;
+      const isGamingPick = suggested !== null && suggested.gamingModelId === opt.id && !isTopPick;
       const installed = isModelOptionInstalled(local, opt, 'llama_server');
       const active = isLlama && installed && isModelOptionActive(local, opt, 'llama_server');
       const isDownloadingThis = llmDownloading && (
@@ -2611,6 +2619,12 @@ function renderLocalEngine(s: SettingsSnapshot): void {
         b.textContent = 'Top pick';
         badges.append(b);
       }
+      if (isGamingPick) {
+        const b = document.createElement('span');
+        b.className = 'pill accent';
+        b.textContent = 'Best while gaming';
+        badges.append(b);
+      }
       head.append(nameEl, badges);
 
       const specs = document.createElement('div');
@@ -2639,7 +2653,7 @@ function renderLocalEngine(s: SettingsSnapshot): void {
 
       const desc = document.createElement('p');
       desc.className = 'llm-card-desc';
-      desc.textContent = opt.notes;
+      desc.textContent = isTopPick && suggested ? suggested.reason : opt.notes;
 
       const pcWrap = document.createElement('div');
       pcWrap.className = 'llm-pros-cons';

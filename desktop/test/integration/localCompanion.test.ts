@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -13,6 +13,7 @@ import {
 } from '../../src/lib/localStore.ts';
 import { blankDraft, renderPersona } from '../../src/lib/studio.ts';
 import { AvatarAssets } from '../../src/main/avatarAssets.ts';
+import { lightVoice } from '../../src/main/lightVoices.ts';
 import {
   LocalCompanion,
   type LocalChatMessage,
@@ -357,6 +358,49 @@ test('imports .vrm and .zip local models, serves via selectLocalPackage, renames
   assert.equal(reopened.deleteModel(folderRec.slug), true);
 });
 
+test('a fresh install starts with Pocket 18M voices and writes them down', (t) => {
+  const { open, folder } = setup(t);
+  const companion = open();
+  assert.deepEqual(companion.listCharacters().map((c) => c.voice), STARTER_BODIES.map((b) => b.pocketVoice));
+  assert.ok(STARTER_BODIES.every((b) => lightVoice(b.pocketVoice)));
+  assert.equal(companion.createCharacter({ name: 'Mika', personality: 'Kind.' }).voice, 'pocket18m-fantine');
+  const file = path.join(folder, 'characters.json');
+  assert.ok(existsSync(file));
+  companion.close();
+  assert.equal(open().listCharacters().find((c) => c.id === 'hina')?.voice, 'pocket18m-eve');
+});
+
+test('an upgrade keeps the voices, characters and chats that were there', async (t) => {
+  const { open, folder } = setup(t);
+  const first = open();
+  await first.say('Hey Ayaka!');
+  first.updateCharacter('hina', { voice: 'jane' });
+  first.close();
+  // Before 0.5.28, a voice was only in the file once a character had been changed.
+  const file = path.join(folder, 'characters.json');
+  const saved = JSON.parse(readFileSync(file, 'utf8')) as { characters: { id: string; voice?: string }[] };
+  for (const c of saved.characters) if (c.id !== 'hina') c.voice = 'marius';
+  delete saved.characters.find((c) => c.id === 'rin')!.voice;
+  writeFileSync(file, JSON.stringify(saved));
+  const upgraded = open();
+  const voices = Object.fromEntries(upgraded.listCharacters().map((c) => [c.id, c.voice]));
+  assert.deepEqual(voices, { ayaka: 'marius', hina: 'jane', rin: 'fantine', yui: 'marius', rei: 'marius' });
+  assert.equal(upgraded.history()[0]?.text, 'Hey Ayaka!');
+  upgraded.close();
+
+  // An install that was used without ever changing a character has chats and no characters file.
+  rmSync(file);
+  assert.deepEqual(open().listCharacters().map((c) => c.voice), ['fantine', 'eve', 'jane', 'alba', 'anna']);
+});
+
+test('a characters file that cannot be read is left as it is', (t) => {
+  const { open, folder } = setup(t);
+  const file = path.join(folder, 'characters.json');
+  writeFileSync(file, '{"characters": [{"id": "ayaka", "na');
+  assert.equal(open().characterId, 'ayaka');
+  assert.equal(readFileSync(file, 'utf8'), '{"characters": [{"id": "ayaka", "na');
+});
+
 test('say() streams deltas, saves persistent paginated history, speaks audio, and hush() aborts mid-reply', async (t) => {
   const { open, views, writings, said, spoken, prompts } = setup(t);
   const companion = open();
@@ -367,8 +411,8 @@ test('say() streams deltas, saves persistent paginated history, speaks audio, an
   assert.equal(said.length, 1);
   assert.equal(said[0]?.text, 'Hello there!');
   assert.equal(said[0]?.emotion, 'happy');
-  assert.equal(said[0]?.audio, Buffer.from('audio:fantine:Hello there!').toString('base64'));
-  assert.deepEqual(spoken, [{ text: 'Hello there!', voice: 'fantine' }]);
+  assert.equal(said[0]?.audio, Buffer.from('audio:pocket18m-fantine:Hello there!').toString('base64'));
+  assert.deepEqual(spoken, [{ text: 'Hello there!', voice: 'pocket18m-fantine' }]);
   assert.equal(views.some((v) => v.busy), true);
   assert.equal(views.at(-1)?.busy, false);
 

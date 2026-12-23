@@ -26,12 +26,14 @@ import {
   defaultLocalCharacters,
   LocalModelProblem,
   MAX_LOCAL_HISTORY,
+  NEW_CHARACTER_VOICE_ID,
   type LocalCharacterRecord,
   type LocalChatRecord,
   type LocalModelRecord,
 } from '../lib/localStore';
 import { LIMITS, LOCAL_BUDGET, readDraft, renderPersona, type StudioDraft } from '../lib/studio';
 import { AvatarAssets } from './avatarAssets';
+import { lightVoice } from './lightVoices';
 import { DEFAULT_POCKET_VOICE_ID } from './pocketTts';
 import { collectModelTextures } from './starterCache';
 
@@ -443,18 +445,38 @@ export class LocalCompanion {
       }
     }
     const hasActive = loaded.some((c) => !c.archived);
-    this.characters = hasActive ? loaded : defaultLocalCharacters(stamp);
+    this.characters = hasActive ? loaded : this.starterCharacters(stamp);
 
     const savedActive = isObject(raw) && typeof raw.activeCharacterId === 'string' ? raw.activeCharacterId : '';
     const picked = this.characters.find((c) => c.id === savedActive && !c.archived)
       ?? this.characters.find((c) => c.id === DEFAULT_LOCAL_CHARACTER_ID && !c.archived)
       ?? this.characters.find((c) => !c.archived);
     if (!picked) {
-      this.characters = defaultLocalCharacters(stamp);
+      this.characters = this.starterCharacters(stamp);
       this.activeId = this.characters[0]!.id;
     } else {
       this.activeId = picked.id;
     }
+    // Kept from the first start on, so that a later change of the starters' defaults cannot reach them.
+    // A file that is there but cannot be read is left for the person to rescue.
+    if (!existsSync(this.charactersFile)) {
+      try {
+        this.saveCharacters();
+      } catch {
+        // Written with the next change instead.
+      }
+    }
+  }
+
+  /**
+   * The starters. Until 0.5.27 they were only written once something about
+   * them changed, so a folder with chats and no characters is an earlier
+   * install, whose starters keep the full Pocket TTS voices they spoke with.
+   */
+  private starterCharacters(stamp: string): LocalCharacterRecord[] {
+    const starters = defaultLocalCharacters(stamp);
+    if (!existsSync(this.historyDir)) return starters;
+    return starters.map((c) => ({ ...c, voice: lightVoice(c.voice)?.standIn ?? c.voice }));
   }
 
   private saveCharacters(): void {
@@ -694,8 +716,8 @@ export class LocalCompanion {
 
     const avatar = input.avatar !== undefined ? cleanAvatarSlug(input.avatar) : DEFAULT_LOCAL_CHARACTER_ID;
     const voice = input.voice !== undefined
-      ? cleanSingleLine(input.voice, MAX_VOICE_CHARS, 'Voice', false) || DEFAULT_POCKET_VOICE_ID
-      : DEFAULT_POCKET_VOICE_ID;
+      ? cleanSingleLine(input.voice, MAX_VOICE_CHARS, 'Voice', false) || NEW_CHARACTER_VOICE_ID
+      : NEW_CHARACTER_VOICE_ID;
     const preset = input.preset !== undefined && SAFE_ID_RE.test(input.preset) ? input.preset : null;
     const tagline = input.tagline !== undefined ? cleanSingleLine(input.tagline, MAX_TAGLINE_CHARS, 'Tagline', false) : '';
     const backstory = input.backstory !== undefined ? cleanMultiline(input.backstory, LOCAL_BUDGET, 'Backstory') : '';

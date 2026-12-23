@@ -9,6 +9,7 @@ import {
   findModelOptionByGguf,
   findModelOptionById,
   HARDWARE_TIERS,
+  recommendModel,
   resolveTierModel,
   selectLlamaCppAsset,
   splitSpeakableSentences,
@@ -23,29 +24,29 @@ test('hardware catalog exposes all 4 GPU tiers and llama_server default backend 
   assert.equal(DEFAULT_LOCAL_LLM_BACKEND, 'llama_server');
   assert.deepEqual(BACKEND_COMPARISON.map((b) => b.id), ['llama_server', 'ollama']);
   assert.equal(tierSpec('moderate_gpu').primary.supportsVision, true);
-  const seenIds = new Set<string>();
-  const seenGgufs = new Set<string>();
-  const seenMmprojs = new Set<string>();
+  // A model can be offered in several tiers, but two models never share a file.
+  const ggufOwner = new Map<string, string>();
+  const mmprojOwner = new Map<string, string>();
   for (const tier of HARDWARE_TIERS) {
     assert.ok(tier.models.length >= 5, `tier ${tier.id} should offer at least 5 models`);
     assert.ok(tier.models.some((m) => m.uncensored === true), `tier ${tier.id} should include an uncensored (abliterated) option`);
     assert.equal(tier.models[0]?.id, tier.primary.id);
+    assert.equal(new Set(tier.models.map((m) => m.id)).size, tier.models.length, `duplicate model in ${tier.id}`);
     for (const opt of tier.models) {
-      assert.equal(seenIds.has(opt.id), false, `duplicate model id: ${opt.id}`);
-      seenIds.add(opt.id);
-      assert.equal(seenGgufs.has(opt.ggufFilename), false, `duplicate gguf filename: ${opt.ggufFilename}`);
-      seenGgufs.add(opt.ggufFilename);
+      assert.equal(ggufOwner.get(opt.ggufFilename) ?? opt.id, opt.id, `duplicate gguf filename: ${opt.ggufFilename}`);
+      ggufOwner.set(opt.ggufFilename, opt.id);
       assert.ok(opt.pros.length >= 1, `${opt.id} should list pros`);
       assert.ok(opt.cons.length >= 1, `${opt.id} should list cons`);
       if (opt.supportsVision) {
         assert.match(opt.mmprojFilename ?? '', /^mmproj-.*\.gguf$/i);
         assert.match(opt.mmprojUrl ?? '', /^https:\/\/huggingface\.co\/.*mmproj-.*\.gguf$/i);
-        assert.equal(seenMmprojs.has(opt.mmprojFilename!), false, `duplicate local mmproj filename: ${opt.mmprojFilename}`);
-        seenMmprojs.add(opt.mmprojFilename!);
+        assert.equal(mmprojOwner.get(opt.mmprojFilename!) ?? opt.id, opt.id, `duplicate local mmproj filename: ${opt.mmprojFilename}`);
+        mmprojOwner.set(opt.mmprojFilename!, opt.id);
       }
     }
   }
   assert.ok(allModelOptions().length >= 23);
+  assert.equal(new Set(allModelOptions().map((m) => m.id)).size, allModelOptions().length);
   assert.equal(findModelOptionById('huihui-qwen3.5-9b-abliterated')?.uncensored, true);
   assert.equal(findModelOptionById('qwen4-35b-a3b-abliterated')?.extraShards?.length, 1);
   assert.equal(findModelOptionById('gpt-oss-20b')?.isMoE, true);
@@ -125,6 +126,32 @@ test('classifyHardware routes CPU-only, weak GPU, moderate GPU, strong GPU, and 
     ramGb: 36, gpuName: 'Apple M4 Max', vramGb: 0, freeDiskGb: 400,
   });
   assert.equal(mac32.recommendedTier, 'strong_gpu');
+});
+
+test('recommendModel follows the benchmark for each kind of PC, its free memory and its free space', () => {
+  const pick = (vramGb: number, ramGb = 16, freeDiskGb = 200) => {
+    const { recommendedTier } = classifyHardware({
+      platform: 'win32', arch: 'x64', cpuModel: 'CPU', cpuCores: 8, ramGb,
+      gpuName: vramGb ? 'NVIDIA GeForce RTX' : 'Intel UHD Graphics', vramGb, freeDiskGb,
+    });
+    const { modelId, gamingModelId } = recommendModel({ recommendedTier, ramGb, vramGb, freeDiskGb });
+    return [modelId, gamingModelId];
+  };
+  assert.deepEqual(pick(0), ['gemma4-e2b', 'gemma4-e2b']);
+  assert.deepEqual(pick(4), ['gemma4-e2b', 'gemma4-e2b']);
+  assert.deepEqual(pick(6), ['gemma4-e2b', 'gemma4-e2b']);
+  assert.deepEqual(pick(8), ['gemma4-e4b', 'gemma4-e2b']);
+  assert.deepEqual(pick(12), ['gemma4-e4b', 'gemma4-e4b']);
+  assert.deepEqual(pick(24, 64), ['gemma4-e4b', 'gemma4-e4b']);
+  assert.deepEqual(pick(8, 16, 7), ['gemma4-e2b', 'gemma4-e2b'], 'no room on the disk for E4B');
+  assert.deepEqual(pick(8, 16, 5), ['llama3.2-3b', 'llama3.2-3b'], 'no room on the disk for E2B');
+  assert.deepEqual(pick(0, 4), ['llama3.2-3b', 'llama3.2-3b'], 'too little memory for E2B');
+  assert.deepEqual(pick(8, 0, 0), ['gemma4-e4b', 'gemma4-e2b'], 'memory and disk that could not be read');
+  // With room to spare, the suggestion is the one the tier lists first.
+  for (const tier of HARDWARE_TIERS) {
+    const { modelId } = recommendModel({ recommendedTier: tier.id, ramGb: 32, vramGb: 0, freeDiskGb: 200 });
+    assert.equal(modelId, tier.primary.id);
+  }
 });
 
 test('splitSpeakableSentences emits streaming clauses cleanly without breaking abbreviations', () => {

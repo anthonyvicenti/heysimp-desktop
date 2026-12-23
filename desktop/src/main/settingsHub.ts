@@ -56,14 +56,16 @@ import {
   findModelOptionByGguf,
   HARDWARE_TIERS,
   isHardwareTierId,
+  recommendModel,
   resolveTierModel,
   tierSpec,
+  type HardwareModelOption,
   type HardwareProfile,
   type HardwareTierId,
   type LocalLlmBackend,
 } from '../lib/hardware';
 import type { ModelView } from '../lib/ipc';
-import { isStarterBody, STARTER_BODIES } from '../lib/localStore';
+import { isStarterBody, NEW_CHARACTER_VOICE_ID, STARTER_BODIES } from '../lib/localStore';
 import type { SelectionView } from '../lib/models';
 import type { ProviderUpdate } from '../lib/providers';
 import type {
@@ -775,6 +777,20 @@ export class SettingsHub {
     return { available: true, ...mod.snapshot() };
   }
 
+  /** The model to set up in a tier when nobody has picked one. */
+  private suggestedModel(tier: HardwareTierId): HardwareModelOption {
+    const cfg = this.deps.getLocalLlmConfig();
+    // A model that is already here keeps working, even if another would be suggested today.
+    if (cfg.backend !== 'ollama' && !cfg.model) {
+      for (const file of this.deps.localLlm().status().installedGgufs) {
+        const present = findModelOptionByGguf(file);
+        if (present) return present;
+      }
+    }
+    const id = this.hardware?.recommendedTier === tier ? recommendModel(this.hardware).modelId : undefined;
+    return resolveTierModel(tierSpec(tier), id);
+  }
+
   private buildSetupBundle(): SettingsSnapshot['engine']['local']['setupBundle'] {
     const localCfg = this.deps.getLocalLlmConfig();
     const llmStatus = this.deps.localLlm().status();
@@ -789,7 +805,7 @@ export class SettingsHub {
         ? m.ollamaTag.toLowerCase() === localCfg.model.toLowerCase()
         : m.ggufFilename.toLowerCase() === localCfg.model.toLowerCase(),
     );
-    const opt = activeOpt ?? spec.primary;
+    const opt = activeOpt ?? this.suggestedModel(localCfg.tier);
 
     const llmInstalled = localCfg.backend === 'ollama'
       ? llmStatus.ollamaRunning && llmStatus.ollamaModels.some((m) => m === opt.ollamaTag || m.startsWith(`${opt.ollamaTag}:`))
@@ -852,8 +868,8 @@ export class SettingsHub {
         mergeState('pocket_tts', pocketInstalled, {
           label: 'Text to speech',
           detail: 'Pocket TTS · built-in local voices',
-          sizeLabel: '~150 MB',
-          sizeGb: 0.15,
+          sizeLabel: '~270 MB',
+          sizeGb: 0.27,
         }),
         mergeState('starters', startersInstalled, {
           label: 'Starter 2D avatars',
@@ -890,6 +906,7 @@ export class SettingsHub {
       local: {
         backend: localCfg.backend,
         hardware: this.hardware,
+        recommendation: this.hardware ? recommendModel(this.hardware) : null,
         tiers: HARDWARE_TIERS,
         selectedTier: localCfg.tier,
         ollamaRunning: llmStatus.ollamaRunning,
@@ -1320,7 +1337,7 @@ export class SettingsHub {
                   name: preset.name,
                   personality: preset.personality,
                   avatar: preset.avatar,
-                  voice: STARTER_BODIES.find((b) => b.slug === preset.id)?.pocketVoice ?? DEFAULT_POCKET_VOICE_ID,
+                  voice: STARTER_BODIES.find((b) => b.slug === preset.id)?.pocketVoice ?? NEW_CHARACTER_VOICE_ID,
                   preset: preset.id,
                   tagline: preset.tagline,
                   traits: [...preset.traits],
@@ -1332,7 +1349,7 @@ export class SettingsHub {
                 name: action.name.trim(),
                 personality: action.personality.trim() || 'Warm, curious and friendly.',
                 avatar: action.avatar || 'ayaka',
-                voice: DEFAULT_POCKET_VOICE_ID,
+                voice: NEW_CHARACTER_VOICE_ID,
               });
               local.chooseCharacter(created.id);
             }
@@ -2091,7 +2108,9 @@ export class SettingsHub {
         }
         case 'setupLocalTier': {
           const spec = tierSpec(action.tier);
-          const opt = resolveTierModel(spec, action.modelId, action.useAlternative);
+          const opt = action.modelId || action.useAlternative
+            ? resolveTierModel(spec, action.modelId, action.useAlternative)
+            : this.suggestedModel(action.tier);
           const llm = this.deps.localLlm();
           llm.setBackend(action.backend);
           this.deps.saveLocalLlmConfig({ backend: action.backend, tier: action.tier });
@@ -2200,6 +2219,13 @@ export class SettingsHub {
                     this.emit();
                   }, signal);
                   ensurePocketActive();
+                  const voice = lightVoice(this.deps.localCompanion().characterVoice);
+                  if (voice) {
+                    this.bundleProgress.pocket_tts = { status: 'downloading', progress: 0.99, note: `Downloading ${voice.name}…` };
+                    this.emit();
+                    // Without it she speaks in the closest Pocket TTS voice, and it is tried again then.
+                    await pocket.ensurePresetVoice(voice.id, signal).catch(() => undefined);
+                  }
                   this.bundleProgress.pocket_tts = { status: 'ready', progress: 1, note: 'Ready' };
                   finished.push('Pocket TTS');
                 } catch (err) {
@@ -2278,7 +2304,9 @@ export class SettingsHub {
               const cfg = this.deps.getLocalLlmConfig();
               const backend: LocalLlmBackend = action.backend ?? (cfg.backend === 'ollama' ? 'ollama' : 'llama_server');
               const spec = tierSpec(action.tier);
-              const opt = resolveTierModel(spec, action.modelId, action.useAlternative);
+              const opt = action.modelId || action.useAlternative
+                ? resolveTierModel(spec, action.modelId, action.useAlternative)
+                : this.suggestedModel(action.tier);
               const llm = this.deps.localLlm();
               llm.setBackend(backend);
               this.deps.saveLocalLlmConfig({ backend, tier: action.tier });
