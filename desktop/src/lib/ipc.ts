@@ -164,6 +164,7 @@ export interface ListenPayload {
 /** Discriminated union of every event sent from main → overlay (`desk:event`). */
 export type OverlayEvent =
   | { type: 'status'; signedIn: boolean; voice: boolean; watchesHover: boolean; shortcut: string; frame: Appearance['frame'] }
+  | { type: 'skydive'; active: boolean }
   | ({ type: 'view' } & OverlayView)
   | ({ type: 'live' } & LiveView)
   | { type: 'writing'; text: string }

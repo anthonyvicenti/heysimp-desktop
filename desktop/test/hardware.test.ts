@@ -24,13 +24,17 @@ test('hardware catalog exposes all 4 GPU tiers and llama_server default backend 
   assert.deepEqual(BACKEND_COMPARISON.map((b) => b.id), ['llama_server', 'ollama']);
   assert.equal(tierSpec('moderate_gpu').primary.supportsVision, true);
   const seenIds = new Set<string>();
+  const seenGgufs = new Set<string>();
   const seenMmprojs = new Set<string>();
   for (const tier of HARDWARE_TIERS) {
-    assert.ok(tier.models.length >= 4, `tier ${tier.id} should offer at least 4 models`);
+    assert.ok(tier.models.length >= 5, `tier ${tier.id} should offer at least 5 models`);
+    assert.ok(tier.models.some((m) => m.uncensored === true), `tier ${tier.id} should include an uncensored (abliterated) option`);
     assert.equal(tier.models[0]?.id, tier.primary.id);
     for (const opt of tier.models) {
       assert.equal(seenIds.has(opt.id), false, `duplicate model id: ${opt.id}`);
       seenIds.add(opt.id);
+      assert.equal(seenGgufs.has(opt.ggufFilename), false, `duplicate gguf filename: ${opt.ggufFilename}`);
+      seenGgufs.add(opt.ggufFilename);
       assert.ok(opt.pros.length >= 1, `${opt.id} should list pros`);
       assert.ok(opt.cons.length >= 1, `${opt.id} should list cons`);
       if (opt.supportsVision) {
@@ -41,7 +45,9 @@ test('hardware catalog exposes all 4 GPU tiers and llama_server default backend 
       }
     }
   }
-  assert.ok(allModelOptions().length >= 17);
+  assert.ok(allModelOptions().length >= 23);
+  assert.equal(findModelOptionById('huihui-qwen3.5-9b-abliterated')?.uncensored, true);
+  assert.equal(findModelOptionById('qwen4-35b-a3b-abliterated')?.extraShards?.length, 1);
   assert.equal(findModelOptionById('gpt-oss-20b')?.isMoE, true);
   assert.equal(findModelOptionById('qwen4-35b-a3b')?.extraShards?.length, 1);
   assert.equal(resolveTierModel(tierSpec('strong_gpu'), 'qwen3.8-27b').id, 'qwen3.8-27b');

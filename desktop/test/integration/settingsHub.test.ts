@@ -9,7 +9,7 @@ import { addPreset, AvatarLibrary, type Core, WorkerError } from '../../shared/i
 
 import type { Appearance } from '../../src/lib/appearance';
 import { classifyHardware } from '../../src/lib/hardware';
-import type { AppMode, SettingsSnapshot } from '../../src/lib/settingsModal';
+import type { AppMode, SettingsSnapshot, SkydiveSettings } from '../../src/lib/settingsModal';
 import { Connections } from '../../src/main/connections';
 import { LocalCompanion } from '../../src/main/localCompanion';
 import { LocalLlm } from '../../src/main/localLlm';
@@ -17,7 +17,7 @@ import { encodeWavPcm16, PocketTts } from '../../src/main/pocketTts';
 import { SettingsHub } from '../../src/main/settingsHub';
 import { Welcome } from '../../src/main/welcome';
 
-function setupHub(t: TestContext) {
+function setupHub(t: TestContext, skydive?: SkydiveSettings) {
   const root = mkdtempSync(path.join(tmpdir(), 'heysimp-settingshub-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -106,6 +106,9 @@ function setupHub(t: TestContext) {
     signOut: async () => undefined,
     getAppearance: () => appearance,
     setAppearance: (next) => { appearance = next; },
+    getSkydive: () => skydive,
+    setSkydive: (enabled, speak) => { skydive = { enabled, speak, status: enabled ? 'Waiting for Skydive' : '' }; },
+    copySetup: copy,
     getVoiceEnabled: () => voiceEnabled,
     setVoiceEnabled: (v) => { voiceEnabled = v; },
     accountCore: () => null,
@@ -168,12 +171,38 @@ function setupHub(t: TestContext) {
   return { hub, local, pocket, welcome, connections, clips, pushed, speechCalls, getMode: () => mode, getStarterCalls: () => starterCalls };
 }
 
+test('Skydive requires a Windows host and separate opt-in for speech', async (t) => {
+  const unsupported = setupHub(t).hub;
+  const follow = { type: 'setSkydive', enabled: true, speak: false } as const;
+  const rejected = await unsupported.act(follow);
+  assert.match(rejected.snapshot.error, /Windows/);
+  assert.equal(rejected.snapshot.skydive, undefined);
+
+  const off = { enabled: false, speak: false, status: '' };
+  const { hub, clips, pushed } = setupHub(t, off);
+  const on = await hub.act(follow);
+  assert.deepEqual(on.snapshot.skydive, { enabled: true, speak: false, status: 'Waiting for Skydive' });
+  assert.deepEqual(pushed.at(-1)?.skydive, on.snapshot.skydive);
+  const invalid = await hub.act({ ...follow, speak: 'false' as unknown as boolean });
+  assert.match(invalid.snapshot.error, /Invalid Skydive/);
+  assert.equal(invalid.snapshot.skydive?.speak, false);
+  await hub.act({ type: 'copySkydiveInstruction' });
+  assert.equal(clips.length, 0);
+
+  const speech = await hub.act({ ...follow, speak: true });
+  assert.equal(speech.snapshot.skydive?.speak, true);
+  await hub.act({ type: 'copySkydiveInstruction' });
+  assert.match(clips[0], /HeySimp says:/);
+  const disabled = await hub.act({ type: 'setSkydive', enabled: false, speak: true });
+  assert.deepEqual(disabled.snapshot.skydive, off);
+});
+
 test('SettingsHub serves 5 starter bodies, local character switching, local VRM import, Pocket TTS voice cloning, and 4-tier hardware detection', async (t) => {
   const { hub, local, getMode } = setupHub(t);
 
   const initial = await hub.act({ type: 'snapshot' });
   assert.equal(initial.snapshot.mode, 'local');
-  assert.equal(initial.snapshot.tab, 'engine');
+  assert.equal(initial.snapshot.tab, 'overview');
   assert.equal(initial.snapshot.activeCharacterId, 'ayaka');
   assert.deepEqual(
     initial.snapshot.look.models.slice(0, 5).map((m) => m.slug),

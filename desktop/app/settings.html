@@ -55,7 +55,11 @@
   <div class="shell">
     <aside class="rail">
       <nav class="rail-nav" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
-        <button type="button" class="nav-tab" role="tab" id="tab-engine" data-tab="engine" aria-selected="true" aria-controls="panel-engine">
+        <button type="button" class="nav-tab" role="tab" id="tab-overview" data-tab="overview" aria-selected="true" aria-controls="panel-overview">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="17" height="7" rx="1.5"/></svg>
+          <span>Overview</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="tab-engine" data-tab="engine" aria-selected="false" aria-controls="panel-engine">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"/></svg>
           <span>AI Engine</span>
         </button>
@@ -128,6 +132,75 @@
             <div class="local-quick-actions gap-sm">
               <button type="button" id="local-quick-cancel" class="btn ghost sm" hidden>Cancel</button>
               <button type="button" id="local-quick-more" class="btn link sm">Or use Codex / CLI agent &amp; choose models</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 0: Overview -->
+      <section id="panel-overview" class="panel" role="tabpanel" aria-labelledby="tab-overview" hidden>
+        <div class="stack">
+          <div class="overview-summary">
+            <button type="button" id="ov-tile-engine" class="overview-tile">
+              <span class="overview-tile-label">AI Engine</span>
+              <strong id="ov-engine-value" class="truncate">—</strong>
+              <span id="ov-engine-sub" class="muted-xs truncate"></span>
+            </button>
+            <button type="button" id="ov-tile-character" class="overview-tile">
+              <span class="overview-tile-label">Character</span>
+              <strong id="ov-char-value" class="truncate">—</strong>
+              <span id="ov-char-sub" class="muted-xs truncate"></span>
+            </button>
+            <button type="button" id="ov-tile-voice" class="overview-tile">
+              <span class="overview-tile-label">Voice</span>
+              <strong id="ov-voice-value" class="truncate">—</strong>
+              <span id="ov-voice-sub" class="muted-xs truncate"></span>
+            </button>
+          </div>
+
+          <!-- Local Mode Overview: Full Software & Models Checklist -->
+          <div id="overview-local" class="stack" hidden>
+            <div class="card stack-sm">
+              <div class="row-between wrap gap-sm">
+                <div class="stack-2xs">
+                  <strong>Local software &amp; models</strong>
+                  <span id="overview-bundle-sub" class="muted-xs">Check what you want installed on this PC.</span>
+                </div>
+                <div class="row gap-xs">
+                  <button type="button" id="overview-cancel-btn" class="btn ghost sm" hidden>Cancel</button>
+                  <button type="button" id="overview-download-btn" class="btn primary sm">Download selected</button>
+                </div>
+              </div>
+
+              <div id="overview-bundle-list" class="bundle-list" role="group" aria-label="Local software and models checklist"></div>
+
+              <div class="row-between wrap gap-sm border-top">
+                <span id="overview-hw-text" class="muted-xs truncate">Detecting hardware…</span>
+                <button type="button" id="overview-open-engine" class="btn soft xs">Browse models or connect CLI agent →</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- HeySimp Mode Overview -->
+          <div id="overview-heysimp" class="stack" hidden>
+            <div class="account-strip">
+              <div class="account-strip-id">
+                <span class="muted-xs">Account</span>
+                <strong id="ov-hs-email" class="truncate"></strong>
+              </div>
+              <div id="ov-hs-spending" class="account-strip-usage" hidden>
+                <span id="ov-hs-spending-text" class="count-pill"></span>
+                <progress id="ov-hs-spending-bar" class="bar bar-mini" max="100" value="0" hidden></progress>
+              </div>
+              <button type="button" id="ov-hs-signout" class="btn ghost xs">Sign out</button>
+            </div>
+
+            <div class="card row-between wrap gap-sm">
+              <div class="stack-2xs">
+                <strong>Cloud models &amp; CLI agents</strong>
+                <span id="ov-hs-engine-note" class="muted-xs">Switch HeySimp cloud models or pair Codex, Claude Code, or Gemini CLI.</span>
+              </div>
+              <button type="button" id="ov-hs-open-engine" class="btn soft sm">Open AI Engine →</button>
             </div>
           </div>
         </div>
@@ -375,6 +448,28 @@
             </div>
           </div>
         </div>
+
+        <section id="skydive-settings" class="mini-card stack-xs" aria-label="Skydive companion" hidden>
+          <div class="row gap-md">
+            <label class="switch-row">
+              <input id="skydive-enabled" type="checkbox" role="switch" aria-describedby="skydive-status">
+              <strong>Skydive companion</strong>
+            </label>
+            <p id="skydive-status" class="muted-xs grow" role="status"></p>
+            <label id="skydive-speech" class="switch-row" hidden>
+              <input id="skydive-speak" type="checkbox" role="switch" aria-describedby="skydive-privacy">
+              <strong>Speak replies</strong>
+            </label>
+          </div>
+          <p id="skydive-privacy" class="muted-xs" hidden>
+            <strong id="skydive-muted" hidden>Turn on Voice replies in the Voice tab to hear Skydive.</strong>
+            Speech uses Windows accessibility. Your selected voice provider receives the reply text.
+          </p>
+          <div id="skydive-help" class="row-between gap-sm" hidden>
+            <p class="muted-xs">Missing replies? Copy the instruction into Skydive’s <strong>Custom instructions</strong>, or copy a reply and choose <strong>Read copied reply</strong> from the tray.</p>
+            <button id="skydive-copy" class="btn soft xs" type="button">Copy instruction</button>
+          </div>
+        </section>
       </section>
 
       <!-- Tab 3: Voice -->
@@ -695,52 +790,26 @@
 
             <div class="tier-browser stack-sm">
               <div id="local-tiers" class="tier-tabs" role="tablist" aria-label="Hardware tier"></div>
-              <div id="local-tier-summary" class="tier-summary">
-                <span id="local-tier-hint" class="muted-xs"></span>
-                <span id="local-tier-speed" class="pill"></span>
+              <div class="model-filter-bar">
+                <div id="local-model-filters" class="seg-pills" role="group" aria-label="Filter local models">
+                  <button type="button" class="seg-btn" data-mfilter="all" aria-pressed="true">All</button>
+                  <button type="button" class="seg-btn" data-mfilter="vision" aria-pressed="false">Vision</button>
+                  <button type="button" class="seg-btn" data-mfilter="uncensored" aria-pressed="false">Uncensored</button>
+                </div>
+                <span id="local-filter-count" class="muted-xs"></span>
               </div>
               <div id="local-model-cards" class="llm-card-grid" role="tabpanel" aria-label="Models for selected hardware tier"></div>
             </div>
 
-            <section id="local-model-detail" class="card model-detail-card stack-sm" aria-label="Selected model details">
-              <div class="row-between wrap gap-sm">
-                <div class="stack-2xs">
-                  <div class="row gap-xs wrap">
-                    <strong id="local-detail-name"></strong>
-                    <span id="local-detail-status" class="pill" hidden></span>
-                  </div>
-                  <span id="local-detail-meta" class="muted-xs"></span>
-                </div>
-                <div class="row gap-xs">
-                  <button type="button" id="local-detail-cancel" class="btn ghost sm" hidden>Cancel</button>
-                  <button type="button" id="local-detail-action" class="btn primary sm">Download &amp; use</button>
-                </div>
-              </div>
-
-              <progress id="local-detail-progress" class="bar" max="100" value="0" hidden></progress>
-              <p id="local-detail-note" class="muted-xs" hidden></p>
-
-              <div id="local-detail-pc" class="detail-pros-cons">
-                <div class="detail-pc-col">
-                  <span class="detail-pc-label">Strengths</span>
-                  <div id="local-detail-pros" class="detail-pc-list"></div>
-                </div>
-                <div class="detail-pc-col">
-                  <span class="detail-pc-label">Tradeoffs</span>
-                  <div id="local-detail-cons" class="detail-pc-list"></div>
-                </div>
-              </div>
-
-              <div class="border-top">
-                <label class="switch-row">
-                  <input id="local-game-sleep" type="checkbox" role="switch">
-                  <span>
-                    <strong>Save GPU for games</strong>
-                    <small class="muted-xs block">Unloads the built-in engine while idle so games get full VRAM.</small>
-                  </span>
-                </label>
-              </div>
-            </section>
+            <div class="card">
+              <label class="switch-row">
+                <input id="local-game-sleep" type="checkbox" role="switch">
+                <span>
+                  <strong>Save GPU for games</strong>
+                  <small class="muted-xs block">Unloads the built-in engine while idle so games get full VRAM.</small>
+                </span>
+              </label>
+            </div>
           </div>
 
           <!-- Local Pane 3: Custom API & Ollama -->
@@ -786,26 +855,6 @@
               </div>
             </div>
           </div>
-
-          <!-- Shared slim collapsible Local Add-ons (Whisper, Pocket TTS, Starter Avatars) -->
-          <details id="local-addons" class="card details-card">
-            <summary class="details-summary">
-              <span class="details-title">Local add-ons</span>
-              <span class="muted-xs">Speech (Whisper), Voice (Pocket TTS) &amp; Starter Avatars</span>
-              <span id="local-addons-pill" class="pill"></span>
-              <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-            </summary>
-            <div class="details-body stack-sm">
-              <div class="row-between wrap gap-sm">
-                <span id="local-selected-model-title" class="muted-xs"></span>
-                <div class="row gap-xs">
-                  <button type="button" id="local-cancel-btn" class="btn ghost sm" hidden>Cancel</button>
-                  <button type="button" id="local-setup-btn" class="btn primary sm">Download add-ons</button>
-                </div>
-              </div>
-              <div id="local-bundle-list" class="bundle-list" role="group" aria-label="Local add-ons to download"></div>
-            </div>
-          </details>
         </div>
       </section>
     </main>

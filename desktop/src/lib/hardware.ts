@@ -108,6 +108,8 @@ export interface HardwareModelOption {
   ramOrVramGb: number;
   supportsVision: boolean;
   isMoE?: boolean;
+  /** True for community refusal-removed (abliterated) open-weight variants. */
+  uncensored?: boolean;
   ctxSize: number;
   estimatedTokPerSec?: string;
   notes: string;
@@ -231,6 +233,24 @@ const NO_GPU_MODELS: readonly HardwareModelOption[] = [
     pros: ['Punches above its size on logic, study help, and modules', 'Strong instruction adherence in 2.3 GB'],
     cons: ['Text-only (no Screen Look vision)', 'Slightly more formal tone than Llama or Gemma'],
   },
+  {
+    id: 'huihui-qwen3.5-2b-abliterated',
+    name: 'Qwen3.5 2B Abliterated',
+    ollamaTag: 'huihui_ai/qwen3.5-abliterated:2b',
+    ggufFilename: 'Huihui-Qwen3.5-2B-abliterated.Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/mradermacher/Huihui-Qwen3.5-2B-abliterated-GGUF/resolve/main/Huihui-Qwen3.5-2B-abliterated.Q4_K_M.gguf',
+    mmprojFilename: 'mmproj-Huihui-Qwen3.5-2B-abliterated-Q8_0.gguf',
+    mmprojUrl: 'https://huggingface.co/mradermacher/Huihui-Qwen3.5-2B-abliterated-GGUF/resolve/main/Huihui-Qwen3.5-2B-abliterated.mmproj-Q8_0.gguf',
+    downloadGb: 1.3,
+    ramOrVramGb: 2.5,
+    supportsVision: true,
+    uncensored: true,
+    ctxSize: 4096,
+    estimatedTokPerSec: '15–35 tok/s',
+    notes: 'Refusal-removed Qwen3.5 2B for unfiltered CPU roleplay plus lightweight vision.',
+    pros: ['Unfiltered roleplay in a tiny 1.3 GB footprint with vision', 'Fast on CPU-only PCs and thin laptops'],
+    cons: ['Lighter depth than 4B–9B models', 'Abliteration can loosen strict formatting'],
+  },
 ];
 
 const WEAK_GPU_MODELS: readonly HardwareModelOption[] = [
@@ -300,6 +320,24 @@ const WEAK_GPU_MODELS: readonly HardwareModelOption[] = [
     pros: ['No vision projector overhead — great for 4 GB cards', 'Sharp reasoning and module callouts at high speed'],
     cons: ['Text-only (no Screen Look vision)', 'Less playful tone than Gemma models'],
   },
+  {
+    id: 'huihui-qwen3.5-4b-abliterated',
+    name: 'Qwen3.5 4B Abliterated',
+    ollamaTag: 'huihui_ai/qwen3.5-abliterated:4b',
+    ggufFilename: 'Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF/resolve/main/Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf',
+    mmprojFilename: 'mmproj-Huihui-Qwen3.5-4B-abliterated-Q8_0.gguf',
+    mmprojUrl: 'https://huggingface.co/mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF/resolve/main/Huihui-Qwen3.5-4B-abliterated.mmproj-Q8_0.gguf',
+    downloadGb: 2.7,
+    ramOrVramGb: 4.0,
+    supportsVision: true,
+    uncensored: true,
+    ctxSize: 8192,
+    estimatedTokPerSec: '30–60 tok/s',
+    notes: 'Popular refusal-removed Qwen3.5 4B with native vision in a 4–6 GB VRAM budget.',
+    pros: ['Avoids false refusals in character roleplay + Screen Look vision', 'Compact 2.7 GB download fits 4–6 GB GPUs'],
+    cons: ['Less nuanced than 9B–12B uncensored models', 'Slightly looser tool/format adherence'],
+  },
 ];
 
 const MODERATE_GPU_MODELS: readonly HardwareModelOption[] = [
@@ -368,6 +406,42 @@ const MODERATE_GPU_MODELS: readonly HardwareModelOption[] = [
     notes: 'Classic conversational companion favorite with low VRAM usage and relaxed tone.',
     pros: ['Fast, natural chat style with fewer rigid refusals', 'Small 4.6 GB footprint leaves extra VRAM while gaming'],
     cons: ['Text-only (no Screen Look vision)', 'Older architecture than Qwen3.5 and Gemma 4'],
+  },
+  {
+    id: 'huihui-qwen3.5-9b-abliterated',
+    name: 'Qwen3.5 9B Abliterated',
+    ollamaTag: 'huihui_ai/qwen3.5-abliterated:9b',
+    ggufFilename: 'Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF/resolve/main/Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf',
+    mmprojFilename: 'mmproj-Huihui-Qwen3.5-9B-abliterated-Q8_0.gguf',
+    mmprojUrl: 'https://huggingface.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF/resolve/main/Huihui-Qwen3.5-9B-abliterated.mmproj-Q8_0.gguf',
+    downloadGb: 5.6,
+    ramOrVramGb: 7.5,
+    supportsVision: true,
+    uncensored: true,
+    ctxSize: 8192,
+    estimatedTokPerSec: '35–80 tok/s',
+    notes: 'Most-downloaded 8–12 GB abliterated model: strong reasoning, roleplay, and vision.',
+    pros: ['Zero preachy refusals with strong Qwen3.5 intelligence + vision', 'Fits 8–12 GB GPUs cleanly'],
+    cons: ['Tight alongside heavy 3D games on 8 GB VRAM', 'Slightly looser strict formatting'],
+  },
+  {
+    id: 'gemma4-12b-abliterated',
+    name: 'Gemma 4 12B Abliterated',
+    ollamaTag: 'gemma4:12b-abliterated',
+    ggufFilename: 'gemma-4-12b-heretic-Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/culturerevolt/gemma-4-12b-heretic-abliterated-GGUF/resolve/main/gemma-4-12b-heretic-Q4_K_M.gguf',
+    mmprojFilename: 'mmproj-gemma-4-12b-heretic-f16.gguf',
+    mmprojUrl: 'https://huggingface.co/culturerevolt/gemma-4-12b-heretic-abliterated-GGUF/resolve/main/gemma-4-12b-heretic-mmproj-f16.gguf',
+    downloadGb: 7.4,
+    ramOrVramGb: 9.2,
+    supportsVision: true,
+    uncensored: true,
+    ctxSize: 8192,
+    estimatedTokPerSec: '30–65 tok/s',
+    notes: 'Expressive, unfiltered Gemma 4 12B Heretic build with tiny 180 MB vision projector.',
+    pros: ['Rich, warm character roleplay without refusals + vision', 'Great fit for 12 GB GPUs and 16 GB Macs'],
+    cons: ['Too tight for 8 GB VRAM cards', 'Larger 7.4 GB download'],
   },
 ];
 
@@ -464,6 +538,50 @@ const STRONG_GPU_MODELS: readonly HardwareModelOption[] = [
     notes: 'Flagship next-gen 3B-active MoE for 32 GB+ GPUs (RTX 5090) and high-RAM Macs.',
     pros: ['Highest local intelligence for chat, agents, coding, and vision', 'Fast 3B-active MoE; 10.7 GB engram shard can offload to RAM'],
     cons: ['Very large 32.8 GB two-part download', 'Best on 32 GB+ VRAM or 48 GB+ Apple Silicon'],
+  },
+  {
+    id: 'huihui-gemma4-26b-abliterated',
+    name: 'Gemma 4 26B MoE Abliterated',
+    ollamaTag: 'huihui_ai/gemma4-abliterated:26b',
+    ggufFilename: 'Huihui-gemma-4-26B-A4B-it-abliterated-UD-Q4_K_M.gguf',
+    ggufUrl: 'https://huggingface.co/groxaxo/Huihui-gemma-4-26B-A4B-it-abliterated-GGUF/resolve/main/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf',
+    mmprojFilename: 'mmproj-Huihui-gemma-4-26B-A4B-abliterated-F16.gguf',
+    mmprojUrl: 'https://huggingface.co/groxaxo/Huihui-gemma-4-26B-A4B-it-abliterated-GGUF/resolve/main/mmproj-F16.gguf',
+    downloadGb: 16.9,
+    ramOrVramGb: 18.0,
+    supportsVision: true,
+    isMoE: true,
+    uncensored: true,
+    ctxSize: 16384,
+    estimatedTokPerSec: '90–170 tok/s',
+    notes: 'Refusal-removed Gemma 4 26B MoE: fast, expressive unfiltered roleplay + vision.',
+    pros: ['Blazing fast MoE roleplay with zero false refusals + vision', 'Great fit for 20–24 GB GPUs and 32 GB Macs'],
+    cons: ['16.9 GB download (+1.2 GB vision projector)', 'Tight on 16 GB cards while gaming'],
+  },
+  {
+    id: 'qwen4-35b-a3b-abliterated',
+    name: 'Qwen4 35B-A3B Abliterated',
+    ollamaTag: 'huihui_ai/qwen4-abliterated:35b-a3b',
+    ggufFilename: 'Qwen4-35B-A3B-abliterated-UD-Q4_K_M-00001-of-00002.gguf',
+    ggufUrl: 'https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-abliterated-UD-Q4_K_M-00001-of-00002.gguf',
+    extraShards: [
+      {
+        filename: 'Qwen4-35B-A3B-abliterated-UD-Q4_K_M-00002-of-00002.gguf',
+        url: 'https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-abliterated-UD-Q4_K_M-00002-of-00002.gguf',
+      },
+    ],
+    mmprojFilename: 'mmproj-Qwen4-35B-A3B-abliterated-BF16.gguf',
+    mmprojUrl: 'https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF/resolve/main/mmproj-BF16.gguf',
+    downloadGb: 35.2,
+    ramOrVramGb: 29.0,
+    supportsVision: true,
+    isMoE: true,
+    uncensored: true,
+    ctxSize: 16384,
+    estimatedTokPerSec: '85–165 tok/s',
+    notes: 'Flagship refusal-removed Qwen4 MoE (7M+ HF downloads) for 32 GB+ GPUs and high-RAM Macs.',
+    pros: ['Top-tier unfiltered intelligence, coding, and Screen Look vision', 'Fast 3B-active MoE generation'],
+    cons: ['Large 35.2 GB two-part download', 'Best on 32 GB+ VRAM or 48 GB+ Apple Silicon'],
   },
 ];
 
